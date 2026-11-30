@@ -1042,7 +1042,9 @@ async def voice_health():
                 r = await client.get(f"{WHISPER_URL}/health")
                 results["whisper"] = r.json() if r.status_code == 200 else {"status": "error", "code": r.status_code}
             except Exception as exc:
-                results["whisper"] = {"status": "unreachable", "error": str(exc)}
+                # The exception's text can name hosts and paths: log it, show only its type.
+                log.warning("voice health: whisper unreachable: %r", exc)
+                results["whisper"] = {"status": "unreachable", "error": type(exc).__name__}
         else:
             results["whisper"] = {"status": "not_configured"}
 
@@ -1051,7 +1053,8 @@ async def voice_health():
                 r = await client.get(f"{url}/health")
                 results["engines"][name] = r.json() if r.status_code == 200 else {"status": "error", "code": r.status_code}
             except Exception as exc:
-                results["engines"][name] = {"status": "unreachable", "error": str(exc)}
+                log.warning("voice health: engine %s unreachable: %r", name, exc)
+                results["engines"][name] = {"status": "unreachable", "error": type(exc).__name__}
 
     def _ok(entry) -> bool:
         return isinstance(entry, dict) and entry.get("status") in ("ok", "not_configured")

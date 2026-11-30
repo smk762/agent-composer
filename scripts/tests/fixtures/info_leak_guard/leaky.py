@@ -82,3 +82,11 @@ def unpacked(op):
     except Exception:
         _, err, _ = sys.exc_info()
         return Response(content=f"failed: {err}", status_code=503)  # exception text in a plain Response
+
+
+def via_local(raw):
+    try:
+        return int(raw)
+    except Exception as exc:
+        message = str(exc)
+        raise HTTPException(status_code=500, detail=message) from exc  # exception text through a local name

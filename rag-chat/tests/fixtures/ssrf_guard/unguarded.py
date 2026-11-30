@@ -56,3 +56,8 @@ def raw(host: str):
 async def aio(url: str):
     async with aiohttp.ClientSession() as session:  # aiohttp
         return await session.get(url)
+
+
+def indirect(payload: dict):
+    fetch = httpx.get
+    return fetch(payload["callback_url"])  # through a local name for the client
