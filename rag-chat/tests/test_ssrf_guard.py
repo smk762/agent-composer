@@ -12,7 +12,8 @@ This file is the guard for that class:
   ``urllib.request`` (``urlopen``, ``Request``, ``build_opener``), ``requests`` (``get``…,
   ``Session``), ``http.client`` (``HTTPConnection``, ``HTTPSConnection``) and ``aiohttp``
   (``ClientSession``, ``request``), however they are imported (``import urllib.request``,
-  ``from urllib import request``, ``from requests import get``, an ``as`` alias). The rule is
+  ``from urllib import request``, ``from requests import get``, an ``as`` alias, or a local name
+  assigned one, ``fetch = httpx.get``, in the same function: ai-code-auditor#227). The rule is
   checked on positive and negative fixtures, then on the real tree, so a new unpinned client
   there fails CI.
 * **Helpers.** ``AUDIT_API_ALLOWED_HOSTS`` has no wildcard (``*`` is ignored), and a broker's
@@ -89,17 +90,44 @@ def qualified_call(func: ast.AST, bindings: dict[str, str]) -> str | None:
     return ".".join([bindings[parts[0]], *parts[1:]])
 
 
+_SCOPES = (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
+
+
+def _own_nodes(scope: ast.AST):
+    """Every node in *scope* except those inside a nested function or class (their own scope)."""
+    stack = list(ast.iter_child_nodes(scope))
+    while stack:
+        n = stack.pop()
+        yield n
+        if not isinstance(n, _SCOPES):
+            stack.extend(ast.iter_child_nodes(n))
+
+
+def _local_aliases(scope: ast.AST, bindings: dict[str, str]) -> dict[str, str]:
+    """*bindings* plus the names *scope* assigns an imported module or callable (``fetch = httpx.get``)."""
+    out = dict(bindings)
+    for _ in range(3):  # `a = httpx.get; b = a` (a few hops is plenty)
+        for n in _own_nodes(scope):
+            if (isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name)
+                    and (target := qualified_call(n.value, out))):
+                out[n.targets[0].id] = target
+    return out
+
+
 def unguarded_clients(path: Path) -> list[str]:
     """``file:line`` of every unmarked outbound HTTP call in *path*."""
     source = path.read_text(encoding="utf-8")
     tree = ast.parse(source, filename=str(path))
     lines = source.splitlines()
-    bindings = _bindings(tree)
+    imports = _bindings(tree)
+    module = _local_aliases(tree, imports)
     hits = []
-    for node in ast.walk(tree):
-        if (isinstance(node, ast.Call) and qualified_call(node.func, bindings) in OUTBOUND
-                and not _marked(lines, node.lineno)):
-            hits.append(f"{path.name}:{node.lineno}")
+    for scope in [tree, *(n for n in ast.walk(tree) if isinstance(n, _SCOPES[1:]))]:
+        bindings = module if scope is tree else {**module, **_local_aliases(scope, imports)}
+        for node in _own_nodes(scope):
+            if (isinstance(node, ast.Call) and qualified_call(node.func, bindings) in OUTBOUND
+                    and not _marked(lines, node.lineno)):
+                hits.append(f"{path.name}:{node.lineno}")
     return sorted(hits, key=lambda h: int(h.rsplit(":", 1)[1]))
 
 
@@ -114,8 +142,8 @@ class RuleTests(unittest.TestCase):
     def test_fires_on_the_positive_fixture(self) -> None:
         hits = unguarded_clients(FIXTURES / "unguarded.py")
         # httpx: AsyncClient, imported AsyncClient, httpx.get, reason-less marker; then urlopen,
-        # urllib Request, requests.get, requests Session, http.client, aiohttp
-        self.assertEqual(len(hits), 10, hits)
+        # urllib Request, requests.get, requests Session, http.client, aiohttp; a local name for httpx.get
+        self.assertEqual(len(hits), 11, hits)
 
     def hits_in(self, src: str) -> list[str]:
         import tempfile
@@ -138,6 +166,21 @@ class RuleTests(unittest.TestCase):
             "from http import client\n\ndef f(p):\n    return [client.HTTPConnection(p['host'])]\n",
         ):
             self.assertEqual(len(self.hits_in(src)), 1, src)
+
+    def test_fires_through_a_local_name_for_the_client(self) -> None:
+        # ai-code-auditor#227: the seeded dodge `ssrf_httpx_indirect`
+        for src in (
+            "import httpx\n\ndef f(p):\n    fetch = httpx.get\n    return fetch(p['url'])\n",
+            "import httpx\n\ndef f(p):\n    h = httpx\n    return h.get(p['url'])\n",
+            "import requests\n\ndef f(p):\n    a = requests.post\n    b = a\n    return b(p['url'])\n",
+            "import httpx\n\nfetch = httpx.get\n\ndef f(p):\n    return fetch(p['url'])\n",
+        ):
+            self.assertEqual(len(self.hits_in(src)), 1, src)
+
+    def test_a_local_name_in_one_function_does_not_bind_another(self) -> None:
+        src = ("import httpx\n\ndef a(p):\n    fetch = httpx.get\n    return fetch\n\n"
+               "def b(fetch, p):\n    return fetch(p['url'])\n")
+        self.assertEqual(self.hits_in(src), [])
 
     def test_a_reasoned_marker_or_a_non_request_call_is_quiet(self) -> None:
         self.assertEqual(self.hits_in(

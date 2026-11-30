@@ -11,10 +11,12 @@ classes) must not carry:
   internals; relay its status with a fixed message and log the body.
 * **exception text in a server error**: the bound name of an enclosing ``except … as exc``
   (``str(exc)``, ``f"…{exc}"``, ``exc.args``) in a response whose status is 5xx or not a
-  literal. Exception messages carry paths, hosts, SQL and stack internals. A 4xx may echo the
+  literal, directly or through a name assigned from it (``message = str(exc)``,
+  ai-code-auditor#227). Exception messages carry paths, hosts, SQL and stack internals. A 4xx may echo the
   exception: those are our own validation messages, raised for the client to read.
   ``exc.status_code``, ``exc.detail`` and ``exc.retry_after`` are fine: they are the fields
-  our own ``HTTPException``/error types set for the client. Exception text reached without an
+  our own ``HTTPException``/error types set for the client, and so is the exception's type name
+  (``type(exc).__name__``). Exception text reached without an
   ``as`` name counts the same: ``sys.exc_info()`` / ``sys.exception()``, directly or through a
   name assigned from them (``_, err, _ = sys.exc_info()``).
 * **a traceback**, at any status: anything from the ``traceback`` module (``format_exc()``,
@@ -36,7 +38,7 @@ REPO = Path(__file__).resolve().parents[2]
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "info_leak_guard"
 SERVICES = ["rag-chat/app", "rag-ingest/app", "modernbert/app", "infinity-manager"]
 SKIP_DIRS = {"tests", "fixtures", "__pycache__", ".venv", "venv"}
-SAFE_ATTRS = {"status_code", "detail", "retry_after"}
+SAFE_ATTRS = {"status_code", "detail", "retry_after", "__name__", "__qualname__"}  # the last two: type(exc).__name__
 _MARKER = re.compile(r"#\s*info-leak:\s*(.*)$")
 MIN_REASON = 10
 
@@ -74,8 +76,12 @@ def _server_error(status: ast.AST | None) -> bool:
 
 
 def _uses(payload: ast.AST, names: set[str]) -> bool:
-    """Does *payload* use an exception name other than through a client-facing attribute?"""
-    safe = {id(n.value) for n in ast.walk(payload) if isinstance(n, ast.Attribute) and n.attr in SAFE_ATTRS}
+    """Does *payload* use an exception name other than through a client-facing attribute?
+
+    The attribute may end a chain: ``exc.response.status_code`` is a number, not the exception's text.
+    """
+    safe = {id(m) for n in ast.walk(payload) if isinstance(n, ast.Attribute) and n.attr in SAFE_ATTRS
+            for m in ast.walk(n.value)}
     return any(isinstance(n, ast.Name) and n.id in names and id(n) not in safe for n in ast.walk(payload))
 
 
@@ -133,6 +139,9 @@ class _Sources:
         """(traceback names, exception-text names) assigned in *scope*, flow-insensitively."""
         tb: set[str] = set()
         exc: set[str] = set()
+        # The scope's own `except … as exc` names seed it: `message = str(exc)` carries the text.
+        # They aren't returned, so the handler name itself stays bound only inside its handler.
+        handlers = {n.name for n in _own_nodes(scope) if isinstance(n, ast.ExceptHandler) and n.name}
         for _ in range(3):  # a name assigned from a tainted name is tainted (a few hops is plenty)
             for n in _own_nodes(scope):
                 if isinstance(n, ast.Call):  # print_exc(file=buf) writes a traceback into buf
@@ -147,7 +156,7 @@ class _Sources:
                 names = {t.id for tgt in targets for t in ast.walk(tgt) if isinstance(t, ast.Name)}
                 if self.traceback(value, tb):
                     tb |= names
-                elif self.exc_info_call(value) or _uses(value, exc):
+                elif self.exc_info_call(value) or _uses(value, exc | handlers):
                     exc |= names
         return tb, exc
 
@@ -191,7 +200,7 @@ def service_files() -> list[Path]:
 class InfoLeakGuardTests(unittest.TestCase):
     def test_fires_on_the_leaky_fixture(self) -> None:
         kinds = sorted(h.split(" ", 1)[1] for h in findings(FIXTURES / "leaky.py"))
-        self.assertEqual(kinds, ["exception text"] * 5 + ["traceback"] * 3 + ["upstream body"] * 2,
+        self.assertEqual(kinds, ["exception text"] * 6 + ["traceback"] * 3 + ["upstream body"] * 2,
                          findings(FIXTURES / "leaky.py"))
 
     def hits_in(self, src: str) -> list[str]:
@@ -208,6 +217,25 @@ class InfoLeakGuardTests(unittest.TestCase):
         self.assertEqual(self.hits_in(head.replace("import traceback", "from traceback import format_exc as fe")
                                       + "        msg = fe()\n        raise HTTPException(500, msg) from None\n"),
                          ["9 traceback"])
+
+    def test_exception_text_through_a_local_name(self) -> None:
+        # ai-code-auditor#227: the seeded dodge `leak_exc_via_variable`
+        head = "from fastapi import HTTPException\n\ndef f(raw):\n    try:\n        return int(raw)\n    except Exception as exc:\n"
+        for body in ("        message = str(exc)\n", "        message = repr(exc)\n", "        message = exc.args\n",
+                     "        message = f'failed: {exc}'\n", "        text = str(exc)\n        message = text.strip()\n"):
+            self.assertEqual(self.hits_in(head + body + "        raise HTTPException(status_code=500, detail=message) from exc\n"),
+                             [f"{8 + body.count(chr(10)) - 1} exception text"], body)
+        quiet = (head + "        kind = type(exc).__name__\n        raise HTTPException(status_code=500, detail=f'failed: {kind}') from exc\n",
+                 head + "        code = exc.response.status_code\n        raise HTTPException(status_code=502, detail=f'upstream {code}') from exc\n",
+                 head + "        code = exc.status_code\n        raise HTTPException(status_code=500, detail=f'upstream {code}') from exc\n",
+                 head + "        message = str(exc)\n        raise HTTPException(status_code=422, detail=message) from exc\n")
+        for src in quiet:
+            self.assertEqual(self.hits_in(src), [], src)
+
+    def test_exception_text_stored_in_a_container(self) -> None:
+        src = ("from fastapi.responses import JSONResponse\n\ndef f(op):\n    out = {}\n    try:\n        op()\n"
+               "    except Exception as exc:\n        out['error'] = str(exc)\n    return JSONResponse(status_code=503, content=out)\n")
+        self.assertEqual(self.hits_in(src), ["9 exception text"])
 
     def test_names_assigned_in_one_function_do_not_taint_another(self) -> None:
         src = ("import sys\nfrom fastapi import HTTPException\n\ndef a():\n    err = sys.exc_info()[1]\n    return err\n\n"

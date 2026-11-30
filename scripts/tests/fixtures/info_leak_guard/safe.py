@@ -72,3 +72,11 @@ def ok() -> Response:
 
 def parse(payload):
     return payload
+
+
+def validation_echo(raw: str):
+    try:
+        return int(raw)
+    except ValueError as exc:
+        message = str(exc)
+        raise HTTPException(status_code=422, detail=message) from exc  # a 4xx: our own validation message

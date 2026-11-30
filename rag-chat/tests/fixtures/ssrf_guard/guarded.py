@@ -42,3 +42,8 @@ def host_of(url: str) -> str:
 
 def is_net_error(exc: Exception) -> bool:
     return isinstance(exc, requests.RequestException)  # a type, not a call
+
+
+def configured_fetch() -> int:
+    fetch = requests.get
+    return fetch(f"{OLLAMA_URL}/api/version", timeout=5).status_code  # outbound: operator-configured OLLAMA_URL
