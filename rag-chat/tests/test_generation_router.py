@@ -133,6 +133,55 @@ class StoreFailureTests(_GenerationDB):
         self.assertEqual(row.status, "failed")
         self.assertIn("No space left", row.error_message)
 
+    async def test_a_rollback_that_raises_still_deletes_the_files_and_marks_failed(self) -> None:
+        async with self.Session() as db:
+            gen = await self._running_gen(db)
+            gen_id = gen.id
+
+            async def dead_connection():
+                raise ConnectionError("connection dropped")
+
+            db.commit = dead_connection  # the connection is gone: commit and rollback both fail
+            db.rollback = dead_connection
+            result = await _Provider().generate_image("p")
+            with self.assertLogs(generation.log, "ERROR") as logs:
+                with self.assertRaises(HTTPException) as cm:
+                    await generation._store_results(db, gen, result, user_id="u1", media_type="image")
+        self.assertEqual(cm.exception.status_code, 500)
+        self.assertTrue(any("rollback" in line for line in logs.output))
+        row, assets = await self._row(gen_id)
+        self.assertEqual((row.status, assets), ("failed", []))
+        self.assertTrue(self.store.saved)
+        self.assertEqual(self.store.deleted, self.store.saved)
+
+    async def test_cancelling_during_cleanup_waits_for_the_cleanup(self) -> None:
+        deleting = asyncio.Event()
+        release = asyncio.Event()
+
+        async def slow_delete(file_path):
+            deleting.set()
+            await release.wait()
+            self.store.deleted.append(file_path)
+
+        self.store.delete = slow_delete
+        async with self.Session() as db:
+            gen = await self._running_gen(db)
+            gen_id = gen.id
+            result = await _Provider().generate_image("p")
+            task = asyncio.ensure_future(
+                generation._store_results(db, gen, result, user_id="u1", media_type="image"))
+            await deleting.wait()
+            task.cancel()  # the client goes away while the cleanup is still deleting
+            for _ in range(3):
+                await asyncio.sleep(0)
+            self.assertFalse(task.done())  # still waiting for the cleanup, so the session stays open
+            release.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            self.assertEqual(self.store.deleted, self.store.saved)
+        row, assets = await self._row(gen_id)
+        self.assertEqual((row.status, assets), ("failed", []))
+
     async def _running_gen(self, db) -> Generation:
         gen = Generation(user_id="u1", provider_name="fake", capability="image", status="running")
         db.add(gen)

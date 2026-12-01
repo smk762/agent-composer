@@ -93,7 +93,13 @@ async def _store_results(db: AsyncSession, gen: Generation, result, *, user_id: 
         error = f"storing results failed: {e!r}"
 
         async def cleanup() -> None:
-            await db.rollback()
+            # A rollback that raises (likely when the commit lost the connection) must not skip
+            # deleting the files or marking the generation failed.
+            try:
+                await db.rollback()
+            except Exception as rollback_err:
+                log.error("generation %s: rollback after the store failure failed: %r",
+                          gen_id, rollback_err, exc_info=True)
             for rel_path in saved:
                 try:
                     await media_store.delete(rel_path)
@@ -101,10 +107,21 @@ async def _store_results(db: AsyncSession, gen: Generation, result, *, user_id: 
                     log.warning("generation %s: could not delete %s: %s", gen_id, rel_path, cleanup_err)
             await _mark_failed_after_store_error(db, gen, gen_id, error)
 
-        # Shielded: a cancellation (client gone, shutdown) must not cut the cleanup short.
-        await asyncio.shield(asyncio.ensure_future(cleanup()))
+        # Shielded: a cancellation (client gone, shutdown) must not cut the cleanup short. Wait for
+        # it to finish even then, so it never runs on ``db`` after the caller has closed the session.
+        cleanup_task = asyncio.ensure_future(cleanup())
+        cancelled = isinstance(e, asyncio.CancelledError)
+        while not cleanup_task.done():
+            try:
+                await asyncio.shield(cleanup_task)
+            except asyncio.CancelledError:
+                if cleanup_task.cancelled():
+                    break
+                cancelled = True
         if isinstance(e, asyncio.CancelledError):
             raise
+        if cancelled:
+            raise asyncio.CancelledError()
         raise HTTPException(500, f"Generation succeeded but storing its results failed (generation {gen_id}); see server logs")
     # Committed: the assets and the completed generation are stored, so a failure from here on
     # must not delete their media or mark the generation failed.
