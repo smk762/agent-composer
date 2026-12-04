@@ -102,6 +102,25 @@ class ComfyUICancelTests(unittest.TestCase):
                 asyncio.run(self.provider.generate_image("a cat"))
         self.assertIn(("queue", {"delete": ["p1"]}), self._posts())
 
+    # pack-agent-composer-fb976abcfe
+    def test_queue_timeout_after_acceptance_cancels_the_prompt(self):
+        """ComfyUI may have queued the prompt even though its /prompt response never arrived."""
+        real_post = _Client.post
+
+        async def lost_response_post(self, url, json=None, **kw):
+            if url.endswith("/prompt"):
+                _Client.calls.append(("POST", url, json))
+                raise comfyui.httpx.ReadTimeout("accepted, response lost")
+            return await real_post(self, url, json=json, **kw)
+
+        with mock.patch.object(_Client, "post", lost_response_post):
+            with self.assertRaises(comfyui.httpx.ReadTimeout):
+                asyncio.run(self.provider.generate_image("a cat"))
+        posts = self._posts()
+        sent_id = next(body for name, body in posts if name == "prompt").get("prompt_id")
+        self.assertTrue(sent_id)
+        self.assertIn(("queue", {"delete": [sent_id]}), posts)
+
     def test_failed_workflow_is_not_cancelled(self):
         async def error_get(self, url, **kw):
             _Client.calls.append(("GET", url, None))

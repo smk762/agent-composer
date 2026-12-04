@@ -1,7 +1,8 @@
 """Media routes: serve stored generated assets and report the status of the user's image/video generation jobs."""
 
+import json
 import logging
-from typing import List
+from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
@@ -32,6 +33,16 @@ def _asset_out(a: MediaAsset) -> MediaAssetOut:
         duration_seconds=a.duration_seconds,
         created_at=a.created_at,
     )
+
+
+def _request_prompt(gen: Generation) -> Optional[str]:
+    """The prompt stored in the generation's request params, or None when it has none."""
+    try:
+        params = json.loads(gen.request_params_json or "null")
+    except ValueError:
+        return None
+    prompt = params.get("prompt") if isinstance(params, dict) else None
+    return prompt if isinstance(prompt, str) and prompt else None
 
 
 @router.get("/api/media/{asset_id}")
@@ -127,5 +138,6 @@ async def list_generations(
             error=gen.error_message,
             created_at=gen.created_at,
             completed_at=gen.completed_at,
+            prompt=_request_prompt(gen),
         ))
     return out

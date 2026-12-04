@@ -393,3 +393,33 @@ class PinnedTransportTests(unittest.IsolatedAsyncioTestCase):
             ctx = await pack_client.fetch_pack_context("pack-x", "http://rebind.example:8765", timeout_s=2)
         self.assertFalse(ctx.ok)
         self.assertIn("link-local", ctx.warning)
+
+
+class PinnedTransportPoolTests(unittest.IsolatedAsyncioTestCase):
+    """Two names on one address never share a pooled connection: the pool is keyed by the
+    pinned IP, and SNI/certificate checks run only when a connection opens (bf5fa69157)."""
+
+    async def test_each_name_gets_its_own_pool(self) -> None:
+        pools: list[list[httpx.Request]] = []
+
+        def make_pool(*args, **kwargs):
+            seen: list[httpx.Request] = []
+            pools.append(seen)
+
+            def handler(request: httpx.Request) -> httpx.Response:
+                seen.append(request)
+                return httpx.Response(200, json={})
+
+            return httpx.MockTransport(handler)
+
+        async def resolve(host, port):
+            return ["192.0.2.10"]
+
+        with patch.object(url_policy, "_resolve", resolve), \
+                patch.object(url_policy.httpx, "AsyncHTTPTransport", make_pool):
+            async with url_policy.audit_client() as client:
+                await client.get("https://a.example:8765/x")
+                await client.get("https://b.example:8765/x")
+                await client.get("https://a.example:8765/y")
+        used = [[(q.extensions["sni_hostname"], q.url.path) for q in seen] for seen in pools if seen]
+        self.assertEqual(sorted(used), [[("a.example", "/x"), ("a.example", "/y")], [("b.example", "/x")]])

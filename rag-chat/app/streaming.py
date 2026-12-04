@@ -169,14 +169,16 @@ async def stream_ollama_chat(
                             conversation_id=conversation_id,
                         )
                     else:
-                        # Regular completion
+                        # Regular completion. Ollama's done_reason "length" means the
+                        # answer was cut off (num_predict or context limit): say so.
+                        finish_reason = "length" if chunk_data.get("done_reason") == "length" else "stop"
                         yield StreamChunk(
                             id=chunk_id,
                             created=created,
                             model=model,
                             choices=[StreamChoice(
                                 delta=StreamDelta(),
-                                finish_reason="stop",
+                                finish_reason=finish_reason,
                                 index=0,
                             )],
                             conversation_id=conversation_id,

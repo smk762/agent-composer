@@ -901,18 +901,21 @@ def generate_ui():
               if (url) img.src = url;
               img.alt = m.filename || "";
               item.append(img, meta);
-              const btn = document.createElement("button");
-              btn.type = "button";
-              btn.textContent = "Check image";
-              btn.style.cssText = "margin:0 10px 8px; font-size:12px; padding:4px 10px;";
-              const note = document.createElement("div");
-              note.className = "meta";
-              btn.addEventListener("click", (ev) => {{
-                ev.stopPropagation();
-                checkOutputImage(url, prompt || "", btn, note);
-              }});
-              item.appendChild(btn);
-              item.appendChild(note);
+              // The guard compares the image with the prompt that made it: no prompt, no check.
+              if (prompt) {{
+                const btn = document.createElement("button");
+                btn.type = "button";
+                btn.textContent = "Check image";
+                btn.style.cssText = "margin:0 10px 8px; font-size:12px; padding:4px 10px;";
+                const note = document.createElement("div");
+                note.className = "meta";
+                btn.addEventListener("click", (ev) => {{
+                  ev.stopPropagation();
+                  checkOutputImage(url, prompt, btn, note);
+                }});
+                item.appendChild(btn);
+                item.appendChild(note);
+              }}
             }}
             item.addEventListener("click", () => {{ if (url) window.open(url, "_blank", "noopener"); }});
             gal.appendChild(item);
@@ -1095,7 +1098,7 @@ def generate_ui():
             statusEl.textContent = gens.length + " generation(s)";
             gens.forEach(g => {{
               if (g.media && g.media.length) {{
-                renderMedia("hist-gallery", g.media);
+                renderMedia("hist-gallery", g.media, g.prompt);
               }}
             }});
           }} catch(e) {{
@@ -2465,11 +2468,12 @@ def pipeline_ui():
           const topK = (_stageCfg[1]||{{}}).top_k || 5;
           body.innerHTML += '<div class="cfg-row"><label>Top-K results <span class="help-ico" id="tipTopK">?</span></label>' +
             '<input type="number" id="cfgTopK" value="'+esc(topK)+'" min="1" max="20" style="width:80px;" /></div>';
-          bindTip("tipTopK","How many top-scoring labels to return from the classifier. Higher values show more of the score distribution.");
         }}
         if (target===2||isAll) body.innerHTML += mkSel(2);
         if (target===3||isAll) body.innerHTML += mkSel(3);
         if (target===4||isAll) body.innerHTML += mkSel(4);
+        // Bind only after the last innerHTML +=: each one re-creates the nodes and drops listeners.
+        bindTip("tipTopK","How many top-scoring labels to return from the classifier. Higher values show more of the score distribution.");
 
         document.getElementById("cfgModal").style.display = "flex";
       }}
@@ -2600,7 +2604,7 @@ def pipeline_ui():
           document.getElementById("stage4Model").textContent = "· " + (stageModel(4)||DEFAULT_MODEL);
           const reader = r.body.getReader();
           const dec = new TextDecoder();
-          let buf = "", streamErr = "";
+          let buf = "", streamErr = "", sawDone = false;
           while (true) {{
             const {{done, value}} = await reader.read();
             if (done) break;
@@ -2610,13 +2614,15 @@ def pipeline_ui():
               const t = line.trim();
               if (!t || !t.startsWith("data: ")) continue;
               const pl = t.slice(6);
-              if (pl === "[DONE]") continue;
+              if (pl === "[DONE]") {{ sawDone = true; continue; }}
               let c; try {{ c = JSON.parse(pl); }} catch(_) {{ continue; }}
               if (c.error) {{ streamErr = c.error; continue; }}
               if (c.token) {{ prose += c.token; textEl.textContent = prose; }}
             }}
           }}
-          // A broken stream is an error, not a shorter answer: don't keep the partial prose.
+          // A broken stream is an error, not a shorter answer: don't keep the partial prose. The
+          // server always ends with [DONE], so a stream that closed without it was cut short.
+          if (!streamErr && !sawDone) streamErr = "The prose stream ended before it finished.";
           if (streamErr) {{ setStageState(4, "error"); showErr("stage4Error", streamErr); return; }}
           _runData.stage4 = {{model: stageModel(4)||DEFAULT_MODEL, response: prose}};
           setStageState(4, "complete");
@@ -3230,12 +3236,17 @@ def voice_ui():
       // ── Load engines, then speakers + clones for the selected engine ──
       function currentEngine() { return ttsEngine.value || ""; }
 
+      // Each call bumps the token; a response for an older call (the user switched engine while it
+      // was in flight) is dropped so it can't fill the list with another engine's voices.
+      let voicesReq = 0;
       function loadVoices(engine) {
+        const token = ++voicesReq;
         const q = engine ? ("?engine=" + encodeURIComponent(engine)) : "";
         ttsSpeaker.innerHTML = '<option value="">Loading speakers...</option>';
         fetch("/api/voice/speakers" + q)
           .then(r => r.json())
           .then(d => {
+            if (token !== voicesReq) return;
             const sel = ttsSpeaker;
             sel.innerHTML = '';
             const list = d.speakers || [];
@@ -3248,12 +3259,15 @@ def voice_ui():
             });
             if (!list.length) sel.innerHTML = '<option value="">No speakers available</option>';
           })
-          .catch(() => { ttsSpeaker.innerHTML = '<option value="">Failed to load speakers</option>'; })
+          .catch(() => { if (token === voicesReq) ttsSpeaker.innerHTML = '<option value="">Failed to load speakers</option>'; })
           .finally(() => {
+            if (token !== voicesReq) return;
             // Prepend any cloned voices (value prefixed "clone:" → sent as voice_clone_id).
             fetch("/api/voice/clones" + q)
               .then(r => r.json())
               .then(d => {
+                if (token !== voicesReq) return;
+                ttsSpeaker.querySelectorAll('optgroup[label="Cloned voices"]').forEach(g => g.remove());
                 const clones = d.clones || [];
                 if (!clones.length) return;
                 const grp = document.createElement("optgroup");
@@ -3293,8 +3307,14 @@ def voice_ui():
       ttsEngine.addEventListener("change", () => loadVoices(currentEngine()));
 
       // ── Recording ──
+      // Set while getUserMedia is pending, so a second click (e.g. during the permission prompt)
+      // can't start a second recorder that overwrites the first and leaves its mic live.
+      let recStarting = false;
       function startRecording() {
+        if (recStarting) return;
+        recStarting = true;
         navigator.mediaDevices.getUserMedia({ audio: true }).then(stream => {
+          recStarting = false;
           audioChunks = [];
           // Safari can't record WebM/Opus: use the browser's default there. If the recorder still
           // can't be built, stop the tracks so the microphone doesn't stay live.
@@ -3325,6 +3345,7 @@ def voice_ui():
             recTimer.textContent = s + "s";
           }, 100);
         }).catch(err => {
+          recStarting = false;
           recLabel.textContent = "Mic access denied: " + err.message;
         });
       }

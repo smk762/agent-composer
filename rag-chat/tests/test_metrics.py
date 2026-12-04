@@ -51,6 +51,21 @@ class RouteLabelTests(unittest.TestCase):
         self.assertEqual(_count("GET", "<unmatched>", "404") - before, 2)
         self.assertFalse(any("nope-" in p for p in _paths()))
 
+    # pack-agent-composer-bd9a560709
+    def test_unknown_methods_share_one_series(self) -> None:
+        before = _count("OTHER", "<unmatched>", "404")
+        for method in ("FOO1", "FOO2", "BREW"):
+            self.client.request(method, "/test-metrics/nope-m")
+        self.assertEqual(_count("OTHER", "<unmatched>", "404") - before, 3)
+        methods = {
+            sample.labels["method"]
+            for metric in REGISTRY.collect()
+            if metric.name == "http_requests"
+            for sample in metric.samples
+            if "method" in sample.labels
+        }
+        self.assertFalse(methods & {"FOO1", "FOO2", "BREW"})
+
 
 if __name__ == "__main__":
     unittest.main()

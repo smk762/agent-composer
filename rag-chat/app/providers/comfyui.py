@@ -24,7 +24,7 @@ log = logging.getLogger("rag-chat.provider.comfyui")
 _COMFYUI_URL = os.getenv("COMFYUI_URL", "http://comfyui:8188")
 _POLL_INTERVAL = 2
 _MAX_POLLS = 150  # 5 min at 2s interval
-# Bounds on one request against the shared ComfyUI worker (each image is a 30-step job).
+# Bounds on one request against the shared ComfyUI worker (each image is up to a 30-step job).
 _MIN_EDGE, _MAX_EDGE = 256, 2048
 _MAX_IMAGES = 4
 
@@ -74,15 +74,16 @@ class ComfyUIProvider(ImageProvider, VideoProvider):
             return ["stable-diffusion-xl", "flux-dev", "flux-schnell"]
         return []
 
-    async def _queue_prompt(self, workflow: dict) -> str:
-        """Queue a workflow and return the prompt_id."""
+    async def _queue_prompt(self, workflow: dict, prompt_id: str) -> str:
+        """Queue a workflow under a prompt_id we chose, so it can be cancelled even if
+        ComfyUI accepts the prompt but its response never reaches us."""
         async with httpx.AsyncClient(timeout=30) as c:
             r = await c.post(
                 f"{self.base_url}/prompt",
-                json={"prompt": workflow, "client_id": uuid4().hex},
+                json={"prompt": workflow, "client_id": uuid4().hex, "prompt_id": prompt_id},
             )
         r.raise_for_status()
-        return r.json()["prompt_id"]
+        return r.json().get("prompt_id") or prompt_id
 
     async def _poll_result(self, prompt_id: str) -> dict:
         """Poll /history until the prompt completes."""
@@ -130,27 +131,43 @@ class ComfyUIProvider(ImageProvider, VideoProvider):
 
         ComfyUI's KSampler rejects a negative seed (-1 is an A1111 convention, not
         "random" here), so each call gets a fresh non-negative one unless given.
+
+        Sampler settings come from ``_SAMPLER_SETTINGS``: Flux is guidance-distilled, so it
+        runs at cfg 1.0 (the negative prompt has no effect there and is dropped), with
+        dev's guidance applied through a FluxGuidance node on the positive conditioning.
         """
         if seed is None:
             seed = secrets.randbits(63)
         ckpt = _CHECKPOINT_MAP[model]
-        return {
+        cfg = _SAMPLER_SETTINGS[model]
+        flux = model.startswith("flux-")
+        positive = ["2", 0]
+        workflow = {
             "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": ckpt}},
             "2": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": ["1", 1]}},
-            "3": {"class_type": "CLIPTextEncode", "inputs": {"text": negative, "clip": ["1", 1]}},
+            "3": {"class_type": "CLIPTextEncode", "inputs": {"text": "" if flux else negative, "clip": ["1", 1]}},
             "4": {"class_type": "EmptyLatentImage", "inputs": {"width": width, "height": height, "batch_size": 1}},
+        }
+        if cfg.get("guidance") is not None:
+            workflow["8"] = {
+                "class_type": "FluxGuidance",
+                "inputs": {"conditioning": ["2", 0], "guidance": cfg["guidance"]},
+            }
+            positive = ["8", 0]
+        workflow.update({
             "5": {
                 "class_type": "KSampler",
                 "inputs": {
-                    "model": ["1", 0], "positive": ["2", 0], "negative": ["3", 0],
-                    "latent_image": ["4", 0], "seed": seed, "steps": 30,
-                    "cfg": 7.5, "sampler_name": "euler_ancestral", "scheduler": "normal",
+                    "model": ["1", 0], "positive": positive, "negative": ["3", 0],
+                    "latent_image": ["4", 0], "seed": seed, "steps": cfg["steps"],
+                    "cfg": cfg["cfg"], "sampler_name": cfg["sampler"], "scheduler": cfg["scheduler"],
                     "denoise": 1.0,
                 },
             },
             "6": {"class_type": "VAEDecode", "inputs": {"samples": ["5", 0], "vae": ["1", 2]}},
             "7": {"class_type": "SaveImage", "inputs": {"images": ["6", 0], "filename_prefix": "gen"}},
-        }
+        })
+        return workflow
 
     async def generate_image(
         self,
@@ -174,14 +191,16 @@ class ComfyUIProvider(ImageProvider, VideoProvider):
         all_media: list[GeneratedMedia] = []
         for _ in range(n):
             workflow = self._build_txt2img_workflow(prompt, negative, w, h, model)
-            prompt_id = await self._queue_prompt(workflow)
+            prompt_id = uuid4().hex
             try:
+                prompt_id = await self._queue_prompt(workflow, prompt_id)
                 result = await self._poll_result(prompt_id)
             except _WorkflowFailed:
                 raise  # the prompt already finished (with an error); nothing to cancel
             except BaseException:
-                # Timeout, cancellation, a network blip or a bad /history body: drop the
-                # prompt so it doesn't keep the shared GPU queue busy for nobody.
+                # Timeout, cancellation, a network blip or a bad /history body, including one
+                # on /prompt after ComfyUI may already have accepted it: drop the prompt so it
+                # doesn't keep the shared GPU queue busy for nobody.
                 await self._cancel_prompt(prompt_id)
                 raise
             outputs = result.get("outputs", {})
@@ -232,6 +251,14 @@ _CHECKPOINT_MAP = {
     "stable-diffusion-xl": "sd_xl_base_1.0.safetensors",
     "flux-dev": "flux1-dev.safetensors",
     "flux-schnell": "flux1-schnell.safetensors",
+}
+
+# Per-model KSampler settings. SDXL is a classic CFG model; Flux is guidance-distilled and
+# must run at cfg 1.0 (dev takes its guidance through FluxGuidance; schnell needs ~4 steps).
+_SAMPLER_SETTINGS = {
+    "stable-diffusion-xl": {"steps": 30, "cfg": 7.5, "sampler": "euler_ancestral", "scheduler": "normal"},
+    "flux-dev": {"steps": 20, "cfg": 1.0, "sampler": "euler", "scheduler": "simple", "guidance": 3.5},
+    "flux-schnell": {"steps": 4, "cfg": 1.0, "sampler": "euler", "scheduler": "simple"},
 }
 
 

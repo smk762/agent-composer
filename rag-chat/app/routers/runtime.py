@@ -119,7 +119,8 @@ async def ollama_evict(req: RuntimeModelRequest):
             })
         evicted.append(model)
     if not evicted:
-        return {"state": "already_idle", "evicted": evicted}
+        # The named model wasn't resident, but others may be: "already_idle" only when none are.
+        return {"state": "loaded" if loaded else "already_idle", "evicted": evicted, "loaded": loaded}
     # Evicting one model leaves the others resident: report what is still loaded.
     remaining = [m for m in loaded if m not in evicted]
     return {"state": "loaded" if remaining else "idle", "evicted": evicted, "loaded": remaining}

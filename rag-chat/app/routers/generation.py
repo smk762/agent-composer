@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import require_user
@@ -58,17 +58,21 @@ async def _store_results(db: AsyncSession, gen: Generation, result, *, user_id: 
 
     If saving or committing fails, or the task is cancelled first, the files written so far are
     deleted and ``gen`` is marked failed (500), so a generation never stays ``running`` with
-    orphaned files. Once the commit has succeeded the media is never deleted."""
+    orphaned files. Once the commit has succeeded the media is never deleted: a commit that raises
+    (or is interrupted) may still have landed, so its outcome is checked before anything is deleted."""
     gen_id = gen.id  # read before a rollback expires ``gen``
     saved: list[str] = []
+    write: Optional[asyncio.Future] = None  # the media write in flight, if any
+    commit: Optional[asyncio.Future] = None
     try:
         await asyncio.to_thread(media_store.ensure_dirs)  # blocking on MinIO (first call only)
         assets = []
         for gm in result.media:
-            rel_path = await media_store.save_bytes(
-                gm.data, user_id=user_id, generation_id=gen.id, filename=gm.filename,
-            )
+            # Record the path before writing, so a write cancelled or failing part-way is cleaned up.
+            rel_path = media_store.new_path(user_id=user_id, generation_id=gen.id, filename=gm.filename)
             saved.append(rel_path)
+            write = asyncio.ensure_future(media_store.write_bytes(rel_path, gm.data))
+            await asyncio.shield(write)
             if media_type == "video":
                 extra = {"duration_seconds": gm.duration_seconds}
             else:
@@ -87,12 +91,25 @@ async def _store_results(db: AsyncSession, gen: Generation, result, *, user_id: 
         gen.completed_at = datetime.now(tz=UTC)
         if record_result:
             gen.result_json = json.dumps({"model": result.model, "count": len(assets)})
-        await db.commit()
+        # Shielded: a cancellation must not leave the commit's outcome unknown.
+        commit = asyncio.ensure_future(db.commit())
+        await asyncio.shield(commit)
     except (Exception, asyncio.CancelledError) as e:
         log.error("generation %s: storing results failed: %r", gen_id, e, exc_info=True)
         error = f"storing results failed: {e!r}"
+        # Decided inside the shielded task below: True = the commit landed, None = unknown.
+        outcome: dict = {}
 
         async def cleanup() -> None:
+            if commit is not None:
+                await asyncio.wait([commit])
+                if not commit.cancelled() and commit.exception() is None:
+                    outcome["committed"] = True
+                    return
+                # The commit raised, but the COMMIT may still have reached the database.
+                outcome["committed"] = await _commit_landed(db, gen_id)
+                if outcome["committed"] is not False:
+                    return
             # A rollback that raises (likely when the commit lost the connection) must not skip
             # deleting the files or marking the generation failed.
             try:
@@ -100,6 +117,8 @@ async def _store_results(db: AsyncSession, gen: Generation, result, *, user_id: 
             except Exception as rollback_err:
                 log.error("generation %s: rollback after the store failure failed: %r",
                           gen_id, rollback_err, exc_info=True)
+            if write is not None:
+                await asyncio.wait([write])  # a write still running in its thread would outlive the delete
             for rel_path in saved:
                 try:
                     await media_store.delete(rel_path)
@@ -118,6 +137,15 @@ async def _store_results(db: AsyncSession, gen: Generation, result, *, user_id: 
                 if cleanup_task.cancelled():
                     break
                 cancelled = True
+        committed = outcome.get("committed", False)
+        if committed and not cancelled:
+            # The commit landed although it reported an error: return what it stored.
+            stored = await _committed_assets(db, gen_id)
+            if stored is not None:
+                return stored
+        if committed is None:
+            log.error("generation %s: storing results failed (%r) and whether the commit landed is "
+                      "unknown; its media is kept", gen_id, e)
         if isinstance(e, asyncio.CancelledError):
             raise
         if cancelled:
@@ -128,6 +156,31 @@ async def _store_results(db: AsyncSession, gen: Generation, result, *, user_id: 
     for a in assets:
         await db.refresh(a)
     return assets
+
+
+async def _commit_landed(db: AsyncSession, gen_id: str) -> Optional[bool]:
+    """Whether the commit that marked ``gen_id`` completed reached the database, read on a fresh
+    session; None if that can't be told (the database is unreachable)."""
+    try:
+        async with AsyncSession(db.bind) as fresh:
+            status = (await fresh.execute(
+                select(Generation.status).where(Generation.id == gen_id))).scalar_one_or_none()
+    except Exception as check_err:
+        log.error("generation %s: could not check whether the commit landed: %r", gen_id, check_err)
+        return None
+    return status == "completed"
+
+
+async def _committed_assets(db: AsyncSession, gen_id: str) -> Optional[list]:
+    """The stored assets of ``gen_id``, read on a fresh session, or None if they can't be read."""
+    try:
+        async with AsyncSession(db.bind, expire_on_commit=False) as fresh:
+            return list((await fresh.execute(
+                select(MediaAsset).where(MediaAsset.generation_id == gen_id)
+                .order_by(MediaAsset.created_at))).scalars().all())
+    except Exception as read_err:
+        log.error("generation %s: committed, but its assets could not be read back: %r", gen_id, read_err)
+        return None
 
 
 async def _mark_failed_after_store_error(db: AsyncSession, gen: Generation, gen_id: str, error: str) -> None:

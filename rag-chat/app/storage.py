@@ -105,11 +105,19 @@ class LocalMediaStore:
         if p is not None:
             Path(p).unlink(missing_ok=True)
 
+    def new_path(self, *, user_id: str, generation_id: str, filename: str) -> str:
+        """A fresh path for ``write_bytes``: callers can record it before writing, so a write that is
+        cancelled or fails part-way never leaves a file they don't know about."""
+        return _rel_path(user_id=user_id, generation_id=generation_id,
+                         name=f"{uuid.uuid4().hex}{_safe_ext(filename)}")
+
     # File I/O runs in a thread so large media never blocks the event loop.
-    async def save_bytes(self, data: bytes, *, user_id: str, generation_id: str, filename: str) -> str:
-        rel_path = _rel_path(user_id=user_id, generation_id=generation_id,
-                             name=f"{uuid.uuid4().hex}{_safe_ext(filename)}")
+    async def write_bytes(self, rel_path: str, data: bytes) -> None:
         await asyncio.to_thread(self._write, rel_path, data)
+
+    async def save_bytes(self, data: bytes, *, user_id: str, generation_id: str, filename: str) -> str:
+        rel_path = self.new_path(user_id=user_id, generation_id=generation_id, filename=filename)
+        await self.write_bytes(rel_path, data)
         return rel_path
 
     def resolve_path(self, file_path: str, *, user_id: Optional[str] = None) -> Optional[str]:
@@ -171,6 +179,10 @@ class MinioMediaStore:
                     raise
         self._bucket_ready = True
 
+    def new_path(self, *, user_id: str, generation_id: str, filename: str) -> str:
+        """A fresh key for ``write_bytes`` (see ``LocalMediaStore.new_path``)."""
+        return self._object_key(user_id=user_id, generation_id=generation_id, filename=filename)
+
     def _object_key(self, *, user_id: str, generation_id: str, filename: str) -> str:
         rel = _rel_path(user_id=user_id, generation_id=generation_id,
                         name=f"{uuid.uuid4().hex}-{_safe_filename(filename)}")
@@ -201,9 +213,14 @@ class MinioMediaStore:
             return None
         return out["Body"].read()
 
-    async def save_bytes(self, data: bytes, *, user_id: str, generation_id: str, filename: str) -> str:
-        key = self._object_key(user_id=user_id, generation_id=generation_id, filename=filename)
+    async def write_bytes(self, key: str, data: bytes) -> None:
+        if self._confined_key(key) is None:
+            raise ValueError("media key escapes the store's prefix")
         await asyncio.to_thread(self._put, key, data)
+
+    async def save_bytes(self, data: bytes, *, user_id: str, generation_id: str, filename: str) -> str:
+        key = self.new_path(user_id=user_id, generation_id=generation_id, filename=filename)
+        await self.write_bytes(key, data)
         return key
 
     def resolve_path(self, file_path: str, *, user_id: Optional[str] = None) -> Optional[str]:
