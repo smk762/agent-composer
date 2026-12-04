@@ -172,16 +172,33 @@ class PinnedTransport(httpx.AsyncBaseTransport):
     """
 
     def __init__(self, inner: Optional[httpx.AsyncBaseTransport] = None) -> None:
-        self._inner = inner or httpx.AsyncHTTPTransport()
+        # Without ``inner``, one connection pool per (scheme, name, port). The pinned request's
+        # URL host is the IP, and httpcore keys pooled connections by that, while SNI and the
+        # certificate check run only when a connection opens: one shared pool would send a
+        # request for name B over a keep-alive connection opened (and verified) for name A
+        # when both resolve to the same address. An ``inner`` given here is used for every
+        # name (tests pass a mock).
+        self._inner = inner
+        self._pools: dict[tuple[str, str, int], httpx.AsyncBaseTransport] = {}
+
+    def _pool(self, scheme: str, host: str, port: int) -> httpx.AsyncBaseTransport:
+        if self._inner is not None:
+            return self._inner
+        key = (scheme, host.lower(), port)
+        pool = self._pools.get(key)
+        if pool is None:
+            pool = self._pools[key] = httpx.AsyncHTTPTransport()
+        return pool
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         host = request.url.host
+        port = request.url.port or _DEFAULT_PORTS.get(request.url.scheme, 80)
+        inner = self._pool(request.url.scheme, host, port)
         literal = _ip_literal(host)
         if literal is not None:
             if _address_is_link_local(literal):
                 raise httpx.ConnectError(f"link-local host {host} is never allowed", request=request)
-            return await self._inner.handle_async_request(request)
-        port = request.url.port or _DEFAULT_PORTS.get(request.url.scheme, 80)
+            return await inner.handle_async_request(request)
         try:
             addresses = await _resolve(host, port)
         except (OSError, UnicodeError) as exc:
@@ -207,10 +224,13 @@ class PinnedTransport(httpx.AsyncBaseTransport):
             stream=request.stream,
             extensions={**request.extensions, "sni_hostname": host},
         )
-        return await self._inner.handle_async_request(pinned)
+        return await inner.handle_async_request(pinned)
 
     async def aclose(self) -> None:
-        await self._inner.aclose()
+        pools = list(self._pools.values()) + ([self._inner] if self._inner is not None else [])
+        self._pools.clear()
+        for pool in pools:
+            await pool.aclose()
 
 
 def audit_client(**kwargs) -> httpx.AsyncClient:
