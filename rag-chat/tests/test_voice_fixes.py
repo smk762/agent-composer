@@ -224,6 +224,43 @@ class PcmCleanupTests(_Base):
         self.assertEqual(self.closed, ["client"])
 
 
+    def test_pcm_falls_back_when_an_engine_answers_404_or_5xx(self) -> None:
+        for status in (404, 503):
+            seen = []
+
+            def handler(req):
+                seen.append(req.url.host)
+                if req.url.host == "tts-internal-host":
+                    return httpx.Response(status, text="no stream here")
+                return httpx.Response(200, content=b"\x01" * 8)
+
+            self._route(handler)
+            with patch.object(voice, "tts_engine_chain", lambda e: [("tts", BASE), ("alt", ALT)]):
+                r = self.client.post("/api/voice/synthesise/pcm", json={"text": "hi"})
+            self.assertEqual(r.status_code, 200, (status, r.text))
+            self.assertEqual(r.content, b"\x01" * 8)
+            self.assertEqual(seen, ["tts-internal-host", "fallback-host"])
+
+    def test_pcm_last_engine_error_is_relayed(self) -> None:
+        self._route(lambda req: httpx.Response(503, text="busy"))
+        with patch.object(voice, "tts_engine_chain", lambda e: [("tts", BASE), ("alt", ALT)]):
+            r = self.client.post("/api/voice/synthesise/pcm", json={"text": "hi"})
+        self.assertEqual(r.status_code, 503)
+
+    def test_pcm_bad_request_is_not_retried(self) -> None:
+        seen = []
+
+        def handler(req):
+            seen.append(req.url.host)
+            return httpx.Response(422, text="bad")
+
+        self._route(handler)
+        with patch.object(voice, "tts_engine_chain", lambda e: [("tts", BASE), ("alt", ALT)]):
+            r = self.client.post("/api/voice/synthesise/pcm", json={"text": "hi"})
+        self.assertEqual(r.status_code, 422)
+        self.assertEqual(seen, ["tts-internal-host"])
+
+
 class PacedFetchTests(_Base):
     def test_unreachable_audio_host_tries_next_engine(self) -> None:
         import asyncio

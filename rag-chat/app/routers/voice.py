@@ -661,7 +661,8 @@ async def synthesise_pcm(req: SynthesiseRequest):
     `pcm_f32le`) so the browser can begin playback on the first chunk (~0.2 s)
     instead of waiting for whole-sentence WAVs. Forwards the upstream audio
     layout headers. The XTTS-v2 and Miso sidecars implement this; an engine that
-    doesn't returns 404, which surfaces here as an upstream error.
+    doesn't returns 404, and that (or a 5xx) moves on to the next engine in the
+    chain. The last engine's error surfaces here as an upstream error.
     """
     _require_tts()
     chain = tts_engine_chain(req.engine)
@@ -686,7 +687,6 @@ async def synthesise_pcm(req: SynthesiseRequest):
             try:
                 upstream_req = client.build_request("POST", f"{url}/synthesise/stream", json=body)
                 upstream = await client.send(upstream_req, stream=True)
-                break
             except _UNREACHABLE as exc:
                 last_exc = exc
                 await slots.drop(name)
@@ -694,6 +694,18 @@ async def synthesise_pcm(req: SynthesiseRequest):
                 continue
             except httpx.HTTPError as exc:
                 raise _upstream_error(exc, "TTS engine")
+            # An engine without streaming (404) or failing (5xx) hands over to the
+            # next one; the last engine's error is relayed below. Other statuses
+            # (e.g. a 4xx for a bad request) would fail on every engine alike.
+            status = upstream.status_code
+            if idx < len(chain) - 1 and (status == 404 or status >= 500):
+                await upstream.aclose()
+                upstream = None
+                last_exc = HTTPException(status, detail="TTS stream error")
+                await slots.drop(name)
+                log.warning("voice: pcm engine=%s answered %d, trying next", name, status)
+                continue
+            break
         if upstream is None:
             raise _no_engine_error(last_exc, slots)
         if upstream.status_code != 200:
