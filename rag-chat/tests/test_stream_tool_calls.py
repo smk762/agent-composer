@@ -96,6 +96,18 @@ class StreamToolCallTests(unittest.TestCase):
         ]
         self.assertEqual(_collect(lines)[-1].choices[0].finish_reason, "stop")
 
+    # pack-agent-composer-1e4fb7f494
+    def test_truncated_stream_ends_with_length(self) -> None:
+        lines = [
+            json.dumps({"message": {"content": "hi"}, "done": False}),
+            json.dumps({"message": {}, "done": True, "done_reason": "length"}),
+        ]
+        self.assertEqual(_collect(lines)[-1].choices[0].finish_reason, "length")
+
+    def test_other_done_reasons_end_with_stop(self) -> None:
+        lines = [json.dumps({"message": {}, "done": True, "done_reason": "unload"})]
+        self.assertEqual(_collect(lines)[-1].choices[0].finish_reason, "stop")
+
     def test_pydantic_tool_calls_serialise(self) -> None:
         tc = ToolCall(id="c1", type="function", function=ToolCallFunction(name="f", arguments="{}"))
         stored = json.loads(_tool_calls_json([tc]))
