@@ -58,15 +58,22 @@ class _FlakyStore:
     def ensure_dirs(self) -> None:
         pass
 
-    async def save_bytes(self, data, *, user_id, generation_id, filename):
+    def new_path(self, *, user_id, generation_id, filename):
+        return f"{user_id}/{generation_id}/{filename}"
+
+    async def write_bytes(self, rel_path, data):
         if self.saved:
             raise OSError(28, "No space left on device")
-        path = f"{user_id}/{generation_id}/{filename}"
-        self.saved.append(path)
+        self.saved.append(rel_path)
+
+    async def save_bytes(self, data, *, user_id, generation_id, filename):
+        path = self.new_path(user_id=user_id, generation_id=generation_id, filename=filename)
+        await self.write_bytes(path, data)
         return path
 
     async def delete(self, file_path):
-        self.deleted.append(file_path)
+        if file_path in self.saved:  # deleting what was never written is a no-op
+            self.deleted.append(file_path)
 
 
 class _Provider:
@@ -161,7 +168,8 @@ class StoreFailureTests(_GenerationDB):
         async def slow_delete(file_path):
             deleting.set()
             await release.wait()
-            self.store.deleted.append(file_path)
+            if file_path in self.store.saved:
+                self.store.deleted.append(file_path)
 
         self.store.delete = slow_delete
         async with self.Session() as db:
@@ -195,11 +203,10 @@ class StoreFailureTests(_GenerationDB):
         return row, assets
 
     async def test_a_failure_after_the_commit_keeps_the_stored_media(self) -> None:
-        async def save(data, *, user_id, generation_id, filename):
-            self.store.saved.append(f"{user_id}/{generation_id}/{filename}")
-            return self.store.saved[-1]
+        async def write(rel_path, data):
+            self.store.saved.append(rel_path)
 
-        self.store.save_bytes = save
+        self.store.write_bytes = write
         async with self.Session() as db:
             gen = await self._running_gen(db)
             gen_id = gen.id
@@ -215,14 +222,12 @@ class StoreFailureTests(_GenerationDB):
         self.assertEqual((row.status, len(assets), self.store.deleted), ("completed", 2, []))
 
     async def test_cancellation_while_storing_cleans_up_and_marks_failed(self) -> None:
-        async def cancelled_save(data, *, user_id, generation_id, filename):
+        async def cancelled_write(rel_path, data):
             if self.store.saved:
                 raise asyncio.CancelledError()
-            path = f"{user_id}/{generation_id}/{filename}"
-            self.store.saved.append(path)
-            return path
+            self.store.saved.append(rel_path)
 
-        self.store.save_bytes = cancelled_save
+        self.store.write_bytes = cancelled_write
         async with self.Session() as db:
             gen = await self._running_gen(db)
             gen_id = gen.id
@@ -231,6 +236,78 @@ class StoreFailureTests(_GenerationDB):
                 await generation._store_results(db, gen, result, user_id="u1", media_type="image")
         row, assets = await self._row(gen_id)
         self.assertEqual((row.status, assets, self.store.deleted), ("failed", [], self.store.saved))
+
+    async def test_a_write_interrupted_after_it_wrote_is_still_deleted(self) -> None:
+        async def write_then_cancelled(rel_path, data):
+            self.store.saved.append(rel_path)  # the object is written...
+            if len(self.store.saved) == 2:
+                raise asyncio.CancelledError()  # ...then the client goes away before the call returns
+
+        self.store.write_bytes = write_then_cancelled
+        async with self.Session() as db:
+            gen = await self._running_gen(db)
+            gen_id = gen.id
+            result = await _Provider().generate_image("p")
+            with self.assertRaises(asyncio.CancelledError):
+                await generation._store_results(db, gen, result, user_id="u1", media_type="image")
+        row, assets = await self._row(gen_id)
+        self.assertEqual(len(self.store.saved), 2)
+        self.assertEqual((row.status, assets, self.store.deleted), ("failed", [], self.store.saved))
+
+    def _all_writes_succeed(self) -> None:
+        async def write(rel_path, data):
+            self.store.saved.append(rel_path)
+
+        self.store.write_bytes = write
+
+    async def test_a_commit_that_landed_but_raised_keeps_the_media(self) -> None:
+        self._all_writes_succeed()
+        async with self.Session() as db:
+            gen = await self._running_gen(db)
+            gen_id = gen.id
+            real_commit = db.commit
+            calls = []
+
+            async def commit_then_drop():
+                calls.append(1)
+                await real_commit()
+                if len(calls) == 1:  # the COMMIT reached the database; its acknowledgement did not
+                    raise ConnectionError("connection dropped")
+
+            db.commit = commit_then_drop
+            result = await _Provider().generate_image("p")
+            stored = await generation._store_results(db, gen, result, user_id="u1", media_type="image")
+        row, assets = await self._row(gen_id)
+        self.assertEqual((row.status, len(assets), self.store.deleted), ("completed", 2, []))
+        self.assertEqual(sorted(a.file_path for a in stored), sorted(self.store.saved))
+
+    async def test_cancelling_during_the_commit_lets_it_finish_and_keeps_the_media(self) -> None:
+        self._all_writes_succeed()
+        committing = asyncio.Event()
+        release = asyncio.Event()
+        async with self.Session() as db:
+            gen = await self._running_gen(db)
+            gen_id = gen.id
+            real_commit = db.commit
+
+            async def slow_commit():
+                committing.set()
+                await release.wait()
+                await real_commit()
+
+            db.commit = slow_commit
+            result = await _Provider().generate_image("p")
+            task = asyncio.ensure_future(
+                generation._store_results(db, gen, result, user_id="u1", media_type="image"))
+            await committing.wait()
+            task.cancel()  # the client goes away while the COMMIT is in flight
+            for _ in range(3):
+                await asyncio.sleep(0)
+            release.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        row, assets = await self._row(gen_id)
+        self.assertEqual((row.status, len(assets), self.store.deleted), ("completed", 2, []))
 
 
 class LookupProviderTests(_GenerationDB):
