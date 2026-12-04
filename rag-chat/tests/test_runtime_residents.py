@@ -245,8 +245,18 @@ class OllamaEvictTest(unittest.TestCase):
     def test_a_model_that_is_not_loaded_is_never_loaded_to_evict_it(self) -> None:
         r = self.client.post("/api/runtime/ollama/evict", json={"model": "mistral:large"})
         self.assertEqual(r.status_code, 200)
-        self.assertEqual(r.json(), {"state": "already_idle", "evicted": []})
+        # pack-agent-composer-6f6091f0ae: other models are still resident, so not "idle".
+        self.assertEqual(r.json(), {"state": "loaded", "evicted": [],
+                                    "loaded": ["qwen2.5:7b", "llama3:latest"]})
         self.assertEqual(self.generated, [])
+
+    def test_nothing_loaded_reports_already_idle(self) -> None:
+        async def empty_ps(path, *, timeout=30):
+            return {"models": []}
+
+        with patch.object(runtime, "_ollama_get", empty_ps):
+            r = self.client.post("/api/runtime/ollama/evict", json={"model": "llama3"})
+        self.assertEqual(r.json(), {"state": "already_idle", "evicted": [], "loaded": []})
 
     def test_a_loaded_model_is_evicted_by_its_loaded_name(self) -> None:
         r = self.client.post("/api/runtime/ollama/evict", json={"model": "llama3"})
