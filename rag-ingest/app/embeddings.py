@@ -23,17 +23,11 @@ from dataclasses import dataclass
 from typing import AsyncIterator, List, Optional, Sequence
 
 import httpx
+from argus_cortex.settings import get_int
 
 from app.gpu_lease import ollama_lease
 from app.inference_retry import InferenceWorkers, run_with_oom_wait
 from app.metrics import observe_gpu_oom
-
-
-def _env_int(name: str, default: int) -> int:
-    try:
-        return int(os.getenv(name, str(default)))
-    except ValueError:
-        return default
 
 
 EMBED_BACKEND_URL = os.getenv("EMBED_BACKEND_URL", "http://infinity:7997").rstrip("/")
@@ -79,13 +73,13 @@ OLLAMA_URL = os.getenv("OLLAMA_URL", "http://ollama:11434").rstrip("/")
 _KEEP_ALIVE_RAW = (os.getenv("OLLAMA_REQUEST_KEEP_ALIVE", "").strip()
                    or os.getenv("OLLAMA_KEEP_ALIVE", "15m").strip())
 OLLAMA_KEEP_ALIVE = "" if _KEEP_ALIVE_RAW.lower() in ("", "server", "none", "off") else _KEEP_ALIVE_RAW
-EMBED_TIMEOUT_S = _env_int("EMBED_TIMEOUT_S", 120)
-EMBED_MAX_CHARS = _env_int("EMBED_MAX_CHARS", 4000)
-EMBED_MIN_CHARS = _env_int("EMBED_MIN_CHARS", 200)
-EMBED_RETRIES = _env_int("EMBED_RETRIES", 6)
-OOM_WAIT_MAX_SECONDS = _env_int("OOM_WAIT_MAX_SECONDS", 180)
-OOM_WAIT_INTERVAL_SECONDS = _env_int("OOM_WAIT_INTERVAL_SECONDS", 5)
-INGEST_WORKER_CONCURRENCY = _env_int("INGEST_WORKER_CONCURRENCY", 1)
+EMBED_TIMEOUT_S = get_int("EMBED_TIMEOUT_S", 120)
+EMBED_MAX_CHARS = get_int("EMBED_MAX_CHARS", 4000)
+EMBED_MIN_CHARS = get_int("EMBED_MIN_CHARS", 200)
+EMBED_RETRIES = get_int("EMBED_RETRIES", 6)
+OOM_WAIT_MAX_SECONDS = get_int("OOM_WAIT_MAX_SECONDS", 180)
+OOM_WAIT_INTERVAL_SECONDS = get_int("OOM_WAIT_INTERVAL_SECONDS", 5)
+INGEST_WORKER_CONCURRENCY = get_int("INGEST_WORKER_CONCURRENCY", 1)
 
 _EMBED_WORKERS = InferenceWorkers(INGEST_WORKER_CONCURRENCY)
 

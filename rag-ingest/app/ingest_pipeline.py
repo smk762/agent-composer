@@ -28,6 +28,7 @@ import weakref
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator, Dict, Iterable, List, Optional, Tuple
 
+from argus_cortex.settings import get_int
 from qdrant_client import AsyncQdrantClient
 from qdrant_client.http import models as qm
 
@@ -46,13 +47,6 @@ from app.embeddings import (
 )
 
 
-def _env_int(name: str, default: int) -> int:
-    try:
-        return int(os.getenv(name, str(default)))
-    except ValueError:
-        return default
-
-
 log = logging.getLogger("rag-ingest.ingest")
 
 QDRANT_URL = os.getenv("QDRANT_URL", "http://localhost:6333")
@@ -61,10 +55,10 @@ QDRANT_COLLECTION_CODE = os.getenv("QDRANT_COLLECTION_CODE", "code_audit")
 RETRIEVAL_PROFILE = os.getenv("RETRIEVAL_PROFILE", "text").strip().lower()
 HYBRID_SPARSE = os.getenv("HYBRID_SPARSE", "0") == "1"
 
-CHUNK_SIZE = _env_int("INGEST_CHUNK_SIZE", 1000)
-CHUNK_OVERLAP = _env_int("INGEST_CHUNK_OVERLAP", 120)
-UPSERT_BATCH_SIZE = _env_int("INGEST_UPSERT_BATCH_SIZE", 64)
-EMBED_MAX_CHARS = _env_int("EMBED_MAX_CHARS", 4000)
+CHUNK_SIZE = get_int("INGEST_CHUNK_SIZE", 1000)
+CHUNK_OVERLAP = get_int("INGEST_CHUNK_OVERLAP", 120)
+UPSERT_BATCH_SIZE = get_int("INGEST_UPSERT_BATCH_SIZE", 64)
+EMBED_MAX_CHARS = get_int("EMBED_MAX_CHARS", 4000)
 
 # Each path has exactly one embedder. Text always goes through Ollama because rag-chat embeds
 # its queries there (one vector space, one place it's decided); code always goes through

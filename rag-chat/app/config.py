@@ -8,12 +8,7 @@ import os
 from datetime import timezone
 from typing import Optional
 
-def _env_int(name: str, default: int) -> int:
-    try:
-        return int(os.getenv(name, str(default)))
-    except ValueError:
-        return default
-
+from argus_cortex.settings import get_int
 
 LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
 logging.basicConfig(level=LOG_LEVEL, format="%(asctime)s %(levelname)-5s [%(name)s] %(message)s")
@@ -96,11 +91,11 @@ CF_ACCESS_TEAM_DOMAIN = os.getenv("CF_ACCESS_TEAM_DOMAIN", "").strip().removepre
 CF_ACCESS_AUD = os.getenv("CF_ACCESS_AUD", "").strip()
 CHAT_HISTORY_MAX_MSGS = int(os.getenv("CHAT_HISTORY_MAX_MSGS", "100"))
 OLLAMA_TIMEOUT = int(os.getenv("OLLAMA_TIMEOUT", "300"))
-OOM_WAIT_MAX_SECONDS = _env_int("OOM_WAIT_MAX_SECONDS", 180)
-OOM_WAIT_INTERVAL_SECONDS = _env_int("OOM_WAIT_INTERVAL_SECONDS", 5)
-INFERENCE_WORKER_CONCURRENCY = _env_int("INFERENCE_WORKER_CONCURRENCY", 1)
+OOM_WAIT_MAX_SECONDS = get_int("OOM_WAIT_MAX_SECONDS", 180)
+OOM_WAIT_INTERVAL_SECONDS = get_int("OOM_WAIT_INTERVAL_SECONDS", 5)
+INFERENCE_WORKER_CONCURRENCY = get_int("INFERENCE_WORKER_CONCURRENCY", 1)
 # Largest image (or mask) /api/edit/image and /api/generate/video accept; bigger is a 413.
-GENERATION_UPLOAD_MAX_BYTES = _env_int("GENERATION_UPLOAD_MAX_BYTES", 25 * 1024 * 1024)
+GENERATION_UPLOAD_MAX_BYTES = get_int("GENERATION_UPLOAD_MAX_BYTES", 25 * 1024 * 1024)
 
 MEDIA_DIR = os.getenv("MEDIA_DIR", "/data/media")
 MEDIA_BACKEND = os.getenv("MEDIA_BACKEND", "local").strip().lower()
@@ -152,11 +147,11 @@ RUNTIME_EXTRA_RESIDENTS = _parse_residents(os.getenv("RUNTIME_EXTRA_RESIDENTS", 
 # the API, or the Wyoming/Home Assistant bridges.
 # argus-echo's engines (#81): composer runs none, so unset means disabled.
 WHISPER_URL = os.getenv("WHISPER_URL", "").rstrip("/")
-VOICE_TIMEOUT = _env_int("VOICE_TIMEOUT", 30)
+VOICE_TIMEOUT = get_int("VOICE_TIMEOUT", 30)
 # Reference clips /api/voice/clone and /api/voice/analyze accept per request, and the size of each
 # (bytes): they are buffered in memory before forwarding, so more is a 413.
-VOICE_MAX_CLIPS = _env_int("VOICE_MAX_CLIPS", 16)
-VOICE_CLIP_MAX_BYTES = _env_int("VOICE_CLIP_MAX_BYTES", 16 * 1024 * 1024)
+VOICE_MAX_CLIPS = get_int("VOICE_MAX_CLIPS", 16)
+VOICE_CLIP_MAX_BYTES = get_int("VOICE_CLIP_MAX_BYTES", 16 * 1024 * 1024)
 
 
 def _clean_url(value: str) -> str:
@@ -225,8 +220,8 @@ else:
 # XTTS_LEASE_CPU_FALLBACK=1 (default) asks the local XTTS to run on its CPU, 0 answers
 # 503 with the broker's reason.
 XTTS_LEASE_KIND = "tts-synth"
-XTTS_LEASE_VRAM_MB = _env_int("XTTS_LEASE_VRAM_MB", 2000)
-XTTS_LEASE_MODEL_MB = _env_int("XTTS_LEASE_MODEL_MB", 1800)
+XTTS_LEASE_VRAM_MB = get_int("XTTS_LEASE_VRAM_MB", 2000)
+XTTS_LEASE_MODEL_MB = get_int("XTTS_LEASE_MODEL_MB", 1800)
 XTTS_NODE_URLS: dict[str, str] = {}
 for _item in os.getenv("XTTS_NODE_URLS", "").split(","):
     _node, _sep, _url = _item.strip().partition("=")
@@ -254,8 +249,8 @@ VOICE_S3_REHOST = bool(VOICE_S3_ENDPOINT_URL and VOICE_S3_PUBLIC_URL and VOICE_S
 # request doesn't set an explicit pause, the proxy inserts this much silence
 # between sentences for the given engine (0 = off). Miso defaults on; other
 # engines off. Any request can override via ``pause_ms`` (capped at MAX).
-MISO_SENTENCE_PAUSE_MS = _env_int("MISO_SENTENCE_PAUSE_MS", 300)
-MAX_SENTENCE_PAUSE_MS = _env_int("MAX_SENTENCE_PAUSE_MS", 2000)
+MISO_SENTENCE_PAUSE_MS = get_int("MISO_SENTENCE_PAUSE_MS", 300)
+MAX_SENTENCE_PAUSE_MS = get_int("MAX_SENTENCE_PAUSE_MS", 2000)
 
 
 def default_sentence_pause_ms(engine: Optional[str]) -> int:
