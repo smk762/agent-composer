@@ -3230,12 +3230,17 @@ def voice_ui():
       // ── Load engines, then speakers + clones for the selected engine ──
       function currentEngine() { return ttsEngine.value || ""; }
 
+      // Each call bumps the token; a response for an older call (the user switched engine while it
+      // was in flight) is dropped so it can't fill the list with another engine's voices.
+      let voicesReq = 0;
       function loadVoices(engine) {
+        const token = ++voicesReq;
         const q = engine ? ("?engine=" + encodeURIComponent(engine)) : "";
         ttsSpeaker.innerHTML = '<option value="">Loading speakers...</option>';
         fetch("/api/voice/speakers" + q)
           .then(r => r.json())
           .then(d => {
+            if (token !== voicesReq) return;
             const sel = ttsSpeaker;
             sel.innerHTML = '';
             const list = d.speakers || [];
@@ -3248,12 +3253,15 @@ def voice_ui():
             });
             if (!list.length) sel.innerHTML = '<option value="">No speakers available</option>';
           })
-          .catch(() => { ttsSpeaker.innerHTML = '<option value="">Failed to load speakers</option>'; })
+          .catch(() => { if (token === voicesReq) ttsSpeaker.innerHTML = '<option value="">Failed to load speakers</option>'; })
           .finally(() => {
+            if (token !== voicesReq) return;
             // Prepend any cloned voices (value prefixed "clone:" → sent as voice_clone_id).
             fetch("/api/voice/clones" + q)
               .then(r => r.json())
               .then(d => {
+                if (token !== voicesReq) return;
+                ttsSpeaker.querySelectorAll('optgroup[label="Cloned voices"]').forEach(g => g.remove());
                 const clones = d.clones || [];
                 if (!clones.length) return;
                 const grp = document.createElement("optgroup");
