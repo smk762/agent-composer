@@ -789,8 +789,10 @@ def _companion_segment(companion_id: str) -> str:
 
     Starlette has already percent-decoded it, so ``..``, ``?`` or ``#`` here would rewrite the upstream
     path or query. Sidecars only accept ``[A-Za-z0-9_-]{1,64}``; quoting is belt and braces.
+    ``fullmatch``, not ``match``: ``$`` also matches before a trailing newline, which
+    would let ``alice%0A`` through into the upstream path and response headers.
     """
-    if not isinstance(companion_id, str) or not _COMPANION_ID_RE.match(companion_id):
+    if not isinstance(companion_id, str) or not _COMPANION_ID_RE.fullmatch(companion_id):
         raise HTTPException(400, detail="companion_id must be 1-64 characters of A-Z, a-z, 0-9, _ or -")
     return quote(companion_id, safe="")
 
@@ -999,7 +1001,8 @@ async def download_clone(companion_id: str, engine: Optional[str] = Query(defaul
     return Response(
         content=r.content,
         media_type="application/zip",
-        headers={"Content-Disposition": f'attachment; filename="{companion_id}.zip"'},
+        # The validated segment, never the raw id: nothing request-supplied reaches the header.
+        headers={"Content-Disposition": f'attachment; filename="{segment}.zip"'},
     )
 
 

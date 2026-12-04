@@ -108,6 +108,21 @@ class CompanionIdTests(_Base):
         self.assertIn(r.status_code, (400, 404), r.text)
         self.assertEqual(calls, [])
 
+    def test_download_refuses_trailing_newline(self) -> None:
+        # ``$`` matches before a final newline; it must not reach the upstream path or
+        # the Content-Disposition header (header injection).
+        calls = self._with()
+        r = self.client.get("/api/voice/clones/alice%0A/download")
+        self.assertEqual(r.status_code, 400, r.text)
+        self.assertNotIn("\n", r.headers.get("content-disposition", ""))
+        self.assertEqual(calls, [])
+
+    def test_download_filename_is_the_validated_id(self) -> None:
+        self._with()
+        r = self.client.get("/api/voice/clones/alice_2-b/download")
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.headers["content-disposition"], 'attachment; filename="alice_2-b.zip"')
+
     def test_delete_refuses_query_injection(self) -> None:
         calls = self._with()
         r = self.client.delete("/api/voice/clones/x%3Fforce%3D1")
@@ -116,7 +131,7 @@ class CompanionIdTests(_Base):
 
     def test_segment_validation(self) -> None:
         self.assertEqual(voice._companion_segment("alice_2-b"), "alice_2-b")
-        for bad in ("..", ".", "", "a/b", "a?b", "a#b", "a b", "x" * 65):
+        for bad in ("..", ".", "", "a/b", "a?b", "a#b", "a b", "x" * 65, "a\n", 'a"', "a;b", "\u00e9"):
             with self.assertRaises(voice.HTTPException, msg=bad):
                 voice._companion_segment(bad)
 
