@@ -74,15 +74,16 @@ class ComfyUIProvider(ImageProvider, VideoProvider):
             return ["stable-diffusion-xl", "flux-dev", "flux-schnell"]
         return []
 
-    async def _queue_prompt(self, workflow: dict) -> str:
-        """Queue a workflow and return the prompt_id."""
+    async def _queue_prompt(self, workflow: dict, prompt_id: str) -> str:
+        """Queue a workflow under a prompt_id we chose, so it can be cancelled even if
+        ComfyUI accepts the prompt but its response never reaches us."""
         async with httpx.AsyncClient(timeout=30) as c:
             r = await c.post(
                 f"{self.base_url}/prompt",
-                json={"prompt": workflow, "client_id": uuid4().hex},
+                json={"prompt": workflow, "client_id": uuid4().hex, "prompt_id": prompt_id},
             )
         r.raise_for_status()
-        return r.json()["prompt_id"]
+        return r.json().get("prompt_id") or prompt_id
 
     async def _poll_result(self, prompt_id: str) -> dict:
         """Poll /history until the prompt completes."""
@@ -190,14 +191,16 @@ class ComfyUIProvider(ImageProvider, VideoProvider):
         all_media: list[GeneratedMedia] = []
         for _ in range(n):
             workflow = self._build_txt2img_workflow(prompt, negative, w, h, model)
-            prompt_id = await self._queue_prompt(workflow)
+            prompt_id = uuid4().hex
             try:
+                prompt_id = await self._queue_prompt(workflow, prompt_id)
                 result = await self._poll_result(prompt_id)
             except _WorkflowFailed:
                 raise  # the prompt already finished (with an error); nothing to cancel
             except BaseException:
-                # Timeout, cancellation, a network blip or a bad /history body: drop the
-                # prompt so it doesn't keep the shared GPU queue busy for nobody.
+                # Timeout, cancellation, a network blip or a bad /history body, including one
+                # on /prompt after ComfyUI may already have accepted it: drop the prompt so it
+                # doesn't keep the shared GPU queue busy for nobody.
                 await self._cancel_prompt(prompt_id)
                 raise
             outputs = result.get("outputs", {})
