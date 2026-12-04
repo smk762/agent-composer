@@ -218,7 +218,15 @@ class BrokerNodeUrlTests(unittest.TestCase):
         return vet_node_url(url)
 
     def test_bare_origins_pass(self) -> None:
-        self.assertEqual(self.vet("http://jarrah:11434/"), "http://jarrah:11434")
+        import socket
+        from unittest.mock import patch
+
+        def dns(host, port, *a, **kw):
+            assert host == "jarrah", host
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.168.200.109", port))]
+
+        with patch.object(socket, "getaddrinfo", dns):  # http is pinned to the vetted address
+            self.assertEqual(self.vet("http://jarrah:11434/"), "http://192.168.200.109:11434")
         self.assertEqual(self.vet("https://192.168.200.109:11434"), "https://192.168.200.109:11434")
 
     def test_link_local_is_refused_in_any_form(self) -> None:

@@ -5,6 +5,7 @@ rag-chat and rag-ingest carry identical copies of gpu_lease.py and of this test.
 
 import contextlib
 import json
+import socket
 import unittest
 from unittest.mock import patch
 
@@ -19,6 +20,25 @@ from app.gpu_lease import GpuLeaseUnavailable, OllamaLeaseUnavailable, PriorityM
 from app.inference_retry import run_with_oom_wait
 
 LOCAL = "http://ollama:11434"
+
+# Broker node names the tests resolve, so vet_node_url never touches real DNS.
+_REAL_GETADDRINFO = socket.getaddrinfo
+FAKE_DNS = {
+    "jarrah": ["10.0.0.9"],
+    "169.254.169.254.nip.io": ["169.254.169.254"],
+    "mixed.example": ["10.0.0.7", "fd00:ec2::254"],
+    "v6.example": ["fd12::9"],
+}
+
+
+def fake_getaddrinfo(host, port, *args, **kwargs):
+    if host in FAKE_DNS:
+        return [(socket.AF_INET6 if ":" in a else socket.AF_INET, socket.SOCK_STREAM, 6, "",
+                 (a, port, 0, 0) if ":" in a else (a, port)) for a in FAKE_DNS[host]]
+    try:
+        return _REAL_GETADDRINFO(host, port, *args, flags=socket.AI_NUMERICHOST, **kwargs)
+    except socket.gaierror:
+        raise socket.gaierror(socket.EAI_NONAME, f"no such host {host!r}") from None
 
 
 class _FakeCoordinator:
@@ -57,6 +77,9 @@ class OllamaLeaseTest(unittest.IsolatedAsyncioTestCase):
             p = patch.object(gpu_lease, name, value)
             p.start()
             self.addCleanup(p.stop)
+        p = patch.object(socket, "getaddrinfo", fake_getaddrinfo)
+        p.start()
+        self.addCleanup(p.stop)
 
     def _use(self, coordinator):
         p = patch.object(gpu_lease, "_coordinator", coordinator)
@@ -87,7 +110,7 @@ class OllamaLeaseTest(unittest.IsolatedAsyncioTestCase):
         spill = GpuLease(via="broker", lease_id="L2", node="jarrah", base_url="http://jarrah:11434/")
         self._use(_FakeCoordinator(spill))
         async with ollama_lease("qwen3:8b", kind="chat", priority="interactive") as url:
-            self.assertEqual(url, "http://jarrah:11434")
+            self.assertEqual(url, "http://10.0.0.9:11434")  # pinned to the address it vetted
         with patch.object(gpu_lease, "NODE_URLS", {"jarrah": "http://192.168.200.109:11434"}):
             async with ollama_lease("qwen3:8b", kind="chat", priority="interactive") as url:
                 self.assertEqual(url, "http://192.168.200.109:11434")
@@ -120,6 +143,39 @@ class OllamaLeaseTest(unittest.IsolatedAsyncioTestCase):
             self._use(_FakeCoordinator(GpuLease(via="broker", lease_id="L7", node="jarrah", base_url=ok)))
             async with ollama_lease("qwen3:8b", kind="chat", priority="interactive") as url:
                 self.assertEqual(url, ok)
+
+    # pack-agent-composer-db49905b1f
+    async def test_names_resolving_to_metadata_or_nowhere_are_refused(self) -> None:
+        for bad in ("http://169.254.169.254.nip.io", "http://169.254.169.254.nip.io:11434",
+                    "https://169.254.169.254.nip.io", "http://mixed.example:11434", "http://nowhere.example:11434"):
+            coord = self._use(_FakeCoordinator(GpuLease(via="broker", lease_id="L8", node="jarrah", base_url=bad)))
+            with self.assertRaises(OllamaLeaseUnavailable, msg=bad):
+                async with ollama_lease("qwen3:8b", kind="chat", priority="interactive"):
+                    self.fail("the body must not run against a name that resolves to cloud metadata")
+            self.assertEqual(coord.exits, ["GpuLeaseUnavailable"], bad)
+
+    # pack-agent-composer-db49905b1f
+    async def test_http_node_names_are_pinned_to_the_vetted_address(self) -> None:
+        # DNS rebinding: the name is benign when vetted and metadata afterwards. The call
+        # must go to the address that was checked, not to whatever the name says next.
+        answers = iter([["10.0.0.9"], ["169.254.169.254"]])
+
+        def rebinding(host, port, *args, **kwargs):
+            if host != "rebind.example":
+                return fake_getaddrinfo(host, port, *args, **kwargs)
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (a, port)) for a in next(answers)]
+
+        self._use(_FakeCoordinator(GpuLease(via="broker", lease_id="L9", node="jarrah",
+                                            base_url="http://rebind.example:11434")))
+        with patch.object(socket, "getaddrinfo", rebinding):
+            async with ollama_lease("qwen3:8b", kind="chat", priority="interactive") as url:
+                self.assertEqual(url, "http://10.0.0.9:11434")
+        for base, want in (("http://v6.example:11434/", "http://[fd12::9]:11434"),
+                           ("http://jarrah", "http://10.0.0.9"),
+                           ("https://jarrah:11434", "https://jarrah:11434")):  # TLS keeps the name
+            self._use(_FakeCoordinator(GpuLease(via="broker", lease_id="L10", node="jarrah", base_url=base)))
+            async with ollama_lease("qwen3:8b", kind="chat", priority="interactive") as url:
+                self.assertEqual(url, want, base)
 
     async def test_other_node_without_a_url_is_refused_not_run_locally(self) -> None:
         coord = self._use(_FakeCoordinator(GpuLease(via="broker", lease_id="L5", node="jarrah", base_url="")))
@@ -216,7 +272,7 @@ class OllamaLeaseTest(unittest.IsolatedAsyncioTestCase):
             async_transport=httpx.MockTransport(broker),
         ))
         async with ollama_lease("qwen3:8b", kind="repair", priority="batch") as url:
-            self.assertEqual(url, "http://jarrah:11434")
+            self.assertEqual(url, "http://10.0.0.9:11434")
         method, path, req = seen[0]
         self.assertEqual((method, path), ("POST", "/leases"))
         self.assertEqual((req["target"], req["kind"], req["priority"], req["tenant"]),

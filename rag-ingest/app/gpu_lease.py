@@ -232,6 +232,13 @@ def vet_node_url(url: str) -> str:
     path, query or fragment) whose host is not a metadata address (:func:`_metadata_host`),
     so a compromised or misconfigured broker can't point the service at cloud metadata or
     smuggle a path into the call.
+
+    A host name is resolved here and refused if it doesn't resolve or any address is a
+    metadata address, so a name like ``169.254.169.254.nip.io`` can't get past the literal
+    check. An ``http`` URL comes back with the host replaced by the vetted address, so the
+    calls connect where the check looked and a DNS rebind between check and connect can't
+    reach metadata. ``https`` keeps the name (its certificate is for the name); metadata
+    endpoints speak plain HTTP, so a rebound TLS connection to them fails the handshake.
     ``OLLAMA_NODE_URLS`` (operator config) is not vetted: it is used as written.
     """
     try:
@@ -245,7 +252,21 @@ def vet_node_url(url: str) -> str:
         raise GpuLeaseUnavailable(f"GPU broker gave an unusable node URL {url!r}: expected http(s)://host[:port]")
     if _metadata_host(parts.hostname):
         raise GpuLeaseUnavailable(f"GPU broker gave a cloud metadata node URL {url!r}, which is never allowed")
-    return f"{parts.scheme}://{parts.netloc}"
+    port = parts.port or (443 if parts.scheme == "https" else 80)
+    try:
+        addrs = [info[4][0] for info in socket.getaddrinfo(parts.hostname, port, type=socket.SOCK_STREAM)]
+    except (OSError, UnicodeError) as exc:
+        raise GpuLeaseUnavailable(f"GPU broker gave a node URL {url!r} whose host doesn't resolve: {exc}") from exc
+    if not addrs:
+        raise GpuLeaseUnavailable(f"GPU broker gave a node URL {url!r} whose host doesn't resolve")
+    if any(_metadata_host(a) for a in addrs):
+        raise GpuLeaseUnavailable(f"GPU broker gave a node URL {url!r} that resolves to a cloud metadata address")
+    if parts.scheme == "https":
+        return f"https://{parts.netloc}"
+    # Pin http to the address just vetted (zone id dropped: link-local is refused anyway).
+    ip = ipaddress.ip_address(addrs[0].split("%", 1)[0])
+    host = f"[{ip}]" if ip.version == 6 else str(ip)
+    return f"http://{host}:{port}" if parts.port else f"http://{host}"
 
 
 def url_for(handle, home_url: str | None = None, node_urls: dict[str, str] | None = None,
