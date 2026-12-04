@@ -3301,8 +3301,14 @@ def voice_ui():
       ttsEngine.addEventListener("change", () => loadVoices(currentEngine()));
 
       // ── Recording ──
+      // Set while getUserMedia is pending, so a second click (e.g. during the permission prompt)
+      // can't start a second recorder that overwrites the first and leaves its mic live.
+      let recStarting = false;
       function startRecording() {
+        if (recStarting) return;
+        recStarting = true;
         navigator.mediaDevices.getUserMedia({ audio: true }).then(stream => {
+          recStarting = false;
           audioChunks = [];
           // Safari can't record WebM/Opus: use the browser's default there. If the recorder still
           // can't be built, stop the tracks so the microphone doesn't stay live.
@@ -3333,6 +3339,7 @@ def voice_ui():
             recTimer.textContent = s + "s";
           }, 100);
         }).catch(err => {
+          recStarting = false;
           recLabel.textContent = "Mic access denied: " + err.message;
         });
       }
