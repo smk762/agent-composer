@@ -469,6 +469,15 @@ async def _resolve_repo_path(repo: str):
     return None
 
 
+def _json_object(response: Any) -> dict[str, Any] | None:
+    """The response body as a JSON object, or None when it isn't one."""
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    return body if isinstance(body, dict) else None
+
+
 async def _run_git_ops(
     *,
     job_id: str,
@@ -536,9 +545,12 @@ async def _run_git_ops(
                         "author_email": git_ops.author_email,
                     },
                 )
-                if r.status_code == 200:
-                    data = r.json()
-                    commit_sha = data.get("sha", "")
+                data = _json_object(r) if r.status_code == 200 else None
+                if r.status_code == 200 and data is None:
+                    # The commit may have landed, but we can't tell which: don't push blind.
+                    error_parts.append("commit response unreadable: expected a JSON object")
+                elif r.status_code == 200:
+                    commit_sha = str(data.get("sha") or "")
                     if data.get("skipped"):
                         log.info("Git ops: nothing to commit for job %s", job_id)
                     else:
@@ -559,10 +571,12 @@ async def _run_git_ops(
                         "remote": git_ops.remote,
                     },
                 )
-                if r.status_code == 200:
-                    data = r.json()
+                data = _json_object(r) if r.status_code == 200 else None
+                if r.status_code == 200 and data is None:
+                    error_parts.append("push response unreadable: expected a JSON object")
+                elif r.status_code == 200:
                     if data.get("pushed"):
-                        push_url = data.get("remote_url", "")
+                        push_url = str(data.get("remote_url") or "")
                         log.info("Git ops: pushed %r → %s", branch, push_url)
                     else:
                         reason = data.get("skipped_reason", "unknown")
