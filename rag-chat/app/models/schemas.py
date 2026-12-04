@@ -158,6 +158,7 @@ class GenerationStatusResponse(BaseModel):
     error: Optional[str] = None
     created_at: Optional[datetime] = None
     completed_at: Optional[datetime] = None
+    prompt: Optional[str] = None  # the request's prompt, so the UI can guard-check an image against it
 
 
 # ---- Provider schemas ----

@@ -901,18 +901,21 @@ def generate_ui():
               if (url) img.src = url;
               img.alt = m.filename || "";
               item.append(img, meta);
-              const btn = document.createElement("button");
-              btn.type = "button";
-              btn.textContent = "Check image";
-              btn.style.cssText = "margin:0 10px 8px; font-size:12px; padding:4px 10px;";
-              const note = document.createElement("div");
-              note.className = "meta";
-              btn.addEventListener("click", (ev) => {{
-                ev.stopPropagation();
-                checkOutputImage(url, prompt || "", btn, note);
-              }});
-              item.appendChild(btn);
-              item.appendChild(note);
+              // The guard compares the image with the prompt that made it: no prompt, no check.
+              if (prompt) {{
+                const btn = document.createElement("button");
+                btn.type = "button";
+                btn.textContent = "Check image";
+                btn.style.cssText = "margin:0 10px 8px; font-size:12px; padding:4px 10px;";
+                const note = document.createElement("div");
+                note.className = "meta";
+                btn.addEventListener("click", (ev) => {{
+                  ev.stopPropagation();
+                  checkOutputImage(url, prompt, btn, note);
+                }});
+                item.appendChild(btn);
+                item.appendChild(note);
+              }}
             }}
             item.addEventListener("click", () => {{ if (url) window.open(url, "_blank", "noopener"); }});
             gal.appendChild(item);
@@ -1095,7 +1098,7 @@ def generate_ui():
             statusEl.textContent = gens.length + " generation(s)";
             gens.forEach(g => {{
               if (g.media && g.media.length) {{
-                renderMedia("hist-gallery", g.media);
+                renderMedia("hist-gallery", g.media, g.prompt);
               }}
             }});
           }} catch(e) {{
