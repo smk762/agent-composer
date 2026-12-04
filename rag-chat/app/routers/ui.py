@@ -2468,11 +2468,12 @@ def pipeline_ui():
           const topK = (_stageCfg[1]||{{}}).top_k || 5;
           body.innerHTML += '<div class="cfg-row"><label>Top-K results <span class="help-ico" id="tipTopK">?</span></label>' +
             '<input type="number" id="cfgTopK" value="'+esc(topK)+'" min="1" max="20" style="width:80px;" /></div>';
-          bindTip("tipTopK","How many top-scoring labels to return from the classifier. Higher values show more of the score distribution.");
         }}
         if (target===2||isAll) body.innerHTML += mkSel(2);
         if (target===3||isAll) body.innerHTML += mkSel(3);
         if (target===4||isAll) body.innerHTML += mkSel(4);
+        // Bind only after the last innerHTML +=: each one re-creates the nodes and drops listeners.
+        bindTip("tipTopK","How many top-scoring labels to return from the classifier. Higher values show more of the score distribution.");
 
         document.getElementById("cfgModal").style.display = "flex";
       }}
