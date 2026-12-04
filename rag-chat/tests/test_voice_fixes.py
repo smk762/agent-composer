@@ -215,6 +215,27 @@ class PcmCleanupTests(_Base):
         asyncio.run(run())
         self.assertEqual(self.closed, ["client"])
 
+    def test_client_closed_even_if_upstream_close_raises(self) -> None:
+        import asyncio
+
+        class _Stream(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield b"\x00" * 8
+
+            async def aclose(self):
+                raise httpx.ReadError("connection reset while draining")
+
+        self._route(lambda req: httpx.Response(200, stream=_Stream()))
+
+        async def run():
+            with patch.object(voice, "tts_engine_chain", lambda e: [("tts", BASE)]):
+                resp = await voice.synthesise_pcm(voice.SynthesiseRequest(text="hi"))
+            with self.assertRaises(httpx.ReadError):
+                await resp.background()
+
+        asyncio.run(run())
+        self.assertEqual(self.closed, ["client"])
+
     def test_streamed_body_closes_once(self) -> None:
         self._route(lambda req: httpx.Response(200, content=b"\x00" * 8))
         with patch.object(voice, "tts_engine_chain", lambda e: [("tts", BASE)]):

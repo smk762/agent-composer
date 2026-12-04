@@ -737,11 +737,15 @@ async def synthesise_pcm(req: SynthesiseRequest):
         if closed:
             return
         closed = True
+        # Each step runs even if an earlier one raises (a network error while
+        # draining, or cancellation), so the client's pool is always closed.
         try:
             await upstream.aclose()
-            await client.aclose()
         finally:
-            await slots.aclose()
+            try:
+                await client.aclose()
+            finally:
+                await slots.aclose()
         log.info("voice: synthesise/pcm streamed elapsed=%dms", int((time.monotonic() - t0) * 1000))
 
     async def body_iter():
