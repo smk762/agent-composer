@@ -142,8 +142,20 @@ class CompanionIdTests(_Base):
         self.assertEqual(calls, [("GET", f"{BASE}/clones/alice/download"), ("DELETE", f"{BASE}/clones/alice")])
 
 
-class OverwriteGuardTests(_Base):
+class CloneNeedsAuthTests(_Base):
     bypass = False
+
+    def test_new_clone_needs_auth(self) -> None:
+        # A clone is biometric data written into the engine's store, like import.
+        calls = self._with(listing=[{"companion_id": "bob"}])
+        r = self.client.post("/api/voice/clone", files={"audio": ("a.wav", b"RIFF0000", "audio/wav")},
+                             data={"voice_name": "Alice"})
+        self.assertEqual(r.status_code, 401, r.text)
+        self.assertEqual(calls, [])
+
+
+class OverwriteGuardTests(_Base):
+    bypass = True
     files = {"audio": ("a.wav", b"RIFF0000", "audio/wav")}
 
     def _clone(self, **data):
@@ -161,13 +173,7 @@ class OverwriteGuardTests(_Base):
         self.assertEqual(r.status_code, 409, r.text)
         self.assertNotIn(("POST", f"{BASE}/clone-voice"), calls)
 
-    def test_unreadable_clone_list_needs_auth(self) -> None:
-        calls = self._with(listing_status=500)
-        r = self._clone()
-        self.assertEqual(r.status_code, 401, r.text)
-        self.assertNotIn(("POST", f"{BASE}/clone-voice"), calls)
-
-    def test_new_clone_needs_no_auth(self) -> None:
+    def test_new_clone_reaches_the_engine(self) -> None:
         calls = self._with(listing=[{"companion_id": "bob"}])
         r = self._clone()
         self.assertEqual(r.status_code, 200, r.text)
@@ -240,8 +246,8 @@ class ConcurrentCreateTests(unittest.IsolatedAsyncioTestCase):
         async def create():
             audio = [UploadFile(file=io.BytesIO(b"RIFF0000"), filename="a.wav")]
             try:
-                await voice.clone_voice(None, audio=audio, voice_name="Alice", companion_id=None,
-                                        reference_text="", replace=False, engine=None, db=None)
+                await voice.clone_voice(audio=audio, voice_name="Alice", companion_id=None,
+                                        reference_text="", replace=False, engine=None)
                 return 200
             except HTTPException as e:
                 return e.status_code

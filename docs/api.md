@@ -14,7 +14,7 @@ Routes marked **auth** below resolve a user in this order (`rag-chat/app/auth.py
 
 Otherwise the route returns `401 Authentication required`. `GET /health` reports which mode is active (`"auth": "dev-bypass"` or `"access/api-key"`).
 
-> **Open routes.** Routes marked **open** have no auth dependency: the guard API, read-only and generative voice, pipeline and repair calls, `/models`, `/metrics` and the HTML UI pages. Anyone who can reach the port can call them, so keep rag-chat on loopback or a trusted LAN, or put it behind Cloudflare Access. Destructive and git actions always need auth: deleting a voice clone, replacing the pipeline label set, and repair runs with `apply` or `git_ops.enabled`.
+> **Open routes.** Routes marked **open** have no auth dependency: the guard API, read-only and generative voice, pipeline and repair calls, `/models`, `/metrics` and the HTML UI pages. Anyone who can reach the port can call them, so keep rag-chat on loopback or a trusted LAN, or put it behind Cloudflare Access. Destructive and git actions always need auth: creating, importing, downloading or deleting a voice clone, replacing the pipeline label set, and repair runs with `apply` or `git_ops.enabled`.
 
 ### rag-ingest
 
@@ -176,7 +176,7 @@ Proxies to argus-echo's Whisper and a registry of TTS engines (echo's XTTS, Miso
 | POST | `/api/voice/synthesise/pcm` | open | Raw 24 kHz float32 PCM stream (XTTS only) |
 | GET | `/api/voice/speakers` | open | Built-in speakers |
 | POST | `/api/voice/analyze` | open | multipart `audio` (one or more clips) → per-clip scores and a recommended subset |
-| POST | `/api/voice/clone` | open | multipart `audio` (one or more), `voice_name`, `companion_id?`, `reference_text?`, `replace?`. An id the engine already lists is a 409 unless `replace=true`, which needs auth (as does any clone while the engine's list can't be read). `companion_id` is `[A-Za-z0-9_-]{1,64}`, else 400 (also on download/delete). At most `VOICE_MAX_CLIPS` clips of `VOICE_CLIP_MAX_BYTES` each (413) |
+| POST | `/api/voice/clone` | auth | multipart `audio` (one or more), `voice_name`, `companion_id?`, `reference_text?`, `replace?`. Writes a clone (biometric data) into the engine's clone store; the `/ui/voice-clone` page sends the key saved at `/ui/api-keys`. An id the engine already lists is a 409 unless `replace=true`. `companion_id` is `[A-Za-z0-9_-]{1,64}`, else 400 (also on download/delete). At most `VOICE_MAX_CLIPS` clips of `VOICE_CLIP_MAX_BYTES` each (413) |
 | GET | `/api/voice/clones` | open | Stored clones |
 | POST | `/api/voice/clones/import` | auth | multipart `archive`, `voice_name?`, `companion_id?`. Writes into the engine's clone store. Composer forwards the archive unopened; argus-echo's engine validates and extracts its members. The `/ui/voice-clone` page sends the key saved at `/ui/api-keys`. |
 | GET | `/api/voice/clones/{companion_id}/download` | auth | Clone archive (biometric data). The `/ui/voice-clone` page fetches it with the saved key. |

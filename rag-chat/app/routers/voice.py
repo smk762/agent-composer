@@ -36,14 +36,13 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 from botocore.exceptions import BotoCoreError, ClientError
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
 from app.auth import require_user
 from app.gpu_lease import GpuLeaseUnavailable, service_lease
-from app.db import get_db
 from app.uploads import read_upload
 from app.upstream_errors import upstream_error
 from app.config import (
@@ -843,16 +842,14 @@ def _slugify(name: str) -> str:
     return slug or f"voice-{int(time.time())}"
 
 
-@router.post("/clone")
+@router.post("/clone", dependencies=[Depends(require_user)])
 async def clone_voice(
-    request: Request,
     audio: list[UploadFile] = File(...),
     voice_name: str = Form(...),
     companion_id: Optional[str] = Form(default=None),
     reference_text: str = Form(default=""),
     replace: bool = Form(default=False),
     engine: Optional[str] = Query(default=None),
-    db=Depends(get_db),
 ):
     """Create a voice clone from one or more reference clips on the chosen engine.
 
@@ -861,14 +858,14 @@ async def clone_voice(
     short take; Miso is one-shot (best single clip). `companion_id` defaults to
     a slug of `voice_name`.
 
+    Needs an authenticated caller: a clone is biometric data written into the
+    engine's clone store (like import, download and delete).
+
     Overwriting is destructive, so the guard lives here rather than in the
     engine (not every engine has one): an id the engine already lists answers
-    409 unless `replace` is true, and `replace=true` requires an authenticated
-    caller (like clone delete). If the engine's clone list can't be read, the
-    id may exist, so the caller must be authenticated.
+    409 unless `replace` is true. If the engine's clone list can't be read, the
+    clone goes ahead, as with `replace`.
     """
-    if replace:
-        await require_user(request, db)
     _require_tts()
     base = _tts_base(engine)
 
@@ -890,11 +887,8 @@ async def clone_voice(
         # Checked under the lock, right before the engine call, so the check still holds when
         # the clone is written.
         if not replace:
-            exists = await _clone_exists(base, cid)
-            if exists:
+            if await _clone_exists(base, cid):
                 raise HTTPException(409, detail=f"Voice clone '{cid}' already exists; send replace=true to overwrite it")
-            if exists is None:
-                await require_user(request, db)
 
         t0 = time.monotonic()
         try:

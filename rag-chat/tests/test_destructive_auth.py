@@ -63,10 +63,13 @@ class DestructiveRoutesNeedAuthTest(unittest.TestCase):
         with patch.object(pipeline, "_get", fake_get):
             self.assertEqual(self.client.get("/api/pipeline/status").status_code, 200)
 
-    def test_clone_replace_requires_auth(self) -> None:
+    def test_clone_requires_auth(self) -> None:
         files = {"audio": ("a.wav", b"RIFF0000", "audio/wav")}
-        r = self.client.post("/api/voice/clone", files=files, data={"voice_name": "Alice", "replace": "true"})
-        self.assertEqual(r.status_code, 401)
+        with patch.object(voice.httpx, "AsyncClient") as upstream:
+            for flag in ("false", "true"):
+                r = self.client.post("/api/voice/clone", files=files, data={"voice_name": "Alice", "replace": flag})
+                self.assertEqual(r.status_code, 401)
+            upstream.assert_not_called()
 
     def test_clone_forwards_replace_to_the_engine(self) -> None:
         sent = []
