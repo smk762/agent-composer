@@ -1,0 +1,44 @@
+"""docker-compose.yml fails closed on secrets and keeps Ollama on loopback. Stdlib only:
+
+    python3 -m unittest discover -s scripts/tests
+
+A missing secret must stop ``docker compose up`` (``${VAR:?…}``), never fall back to an
+empty or well-known value, and the unauthenticated Ollama API must not follow BIND_ADDR
+onto the LAN.
+"""
+
+import re
+import unittest
+from pathlib import Path
+
+COMPOSE = (Path(__file__).resolve().parents[2] / "docker-compose.yml").read_text()
+
+
+def _env_values(var: str) -> list[str]:
+    """Every ``- VAR=<value>`` line's value in the compose file."""
+    return re.findall(rf"^\s*-\s*{re.escape(var)}=(.*)$", COMPOSE, re.M)
+
+
+class ComposeGuardTests(unittest.TestCase):
+    def _assert_required(self, var: str) -> None:
+        values = _env_values(var)
+        self.assertTrue(values, f"{var} is not set anywhere in docker-compose.yml")
+        for value in values:
+            with self.subTest(var=var, value=value):
+                self.assertRegex(value.strip(), rf"^\$\{{{var}:\?[^}}]+\}}$")
+
+    def test_ingest_secret_is_required(self) -> None:
+        self._assert_required("INGEST_SHARED_SECRET")
+
+    def test_s3_credentials_are_required(self) -> None:
+        self._assert_required("S3_ACCESS_KEY_ID")
+        self._assert_required("S3_SECRET_ACCESS_KEY")
+        self.assertNotIn("minioadmin", COMPOSE)
+
+    def test_ollama_port_ignores_bind_addr(self) -> None:
+        ports = re.findall(r'^\s*-\s*"([^"]*):11434"$', COMPOSE, re.M)
+        self.assertEqual(ports, ["${OLLAMA_BIND_IP:-127.0.0.1}:${OLLAMA_PORT:-11434}"])
+
+
+if __name__ == "__main__":
+    unittest.main()

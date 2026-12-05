@@ -54,7 +54,7 @@ docker exec -it ollama ollama pull qwen2.5-coder:32b
 
 Copy `.env.example` → `.env`. Hosts in this file are placeholders (`<STATEFUL_HOST>`, `<AGENT_HOST>`, …); the real host/IP is in the local `.env`, so check it there. Key variables:
 
-- `INGEST_SHARED_SECRET` — required for rag-ingest HMAC signing
+- `INGEST_SHARED_SECRET` — required for rag-ingest HMAC signing (at least 16 characters)
 - `QDRANT_URL` — defaults to `http://<STATEFUL_HOST>:6333` (Qdrant, Postgres and MinIO run on the stateful node, not in this compose file; `S3_ENDPOINT_URL` / `S3_PUBLIC_URL` default there too)
 - `DATABASE_URL` — Postgres on the stateful node (compose default `postgresql://ragchat:ragchat@<STATEFUL_HOST>:5432/ragchat`)
 - `RETRIEVAL_PROFILE` — `text` (default, Ollama) or `code` (tree-sitter + Infinity)
@@ -112,7 +112,7 @@ See `scripts/example_tool_calling_client.py` and `scripts/test_endpoints.py` for
 
 ## Cloudflare
 
-`cloudflared` is on the `cloud` compose profile and only starts with `docker compose --profile cloud up`. For LAN-only dev, omit the profile. rag-chat accepts a Cloudflare Access user only from a verified Access JWT (`Cf-Access-Jwt-Assertion` / `CF_Authorization` cookie; needs `CF_ACCESS_TEAM_DOMAIN` + `CF_ACCESS_AUD`), never from the bare `Cf-Access-Authenticated-User-Email` header. Published ports bind to loopback by default; set `BIND_ADDR` (all services) or a per-service `RAG_INGEST_BIND_IP` / `RAG_CHAT_BIND_IP` / `OLLAMA_BIND_IP` to expose them on the LAN.
+`cloudflared` is on the `cloud` compose profile and only starts with `docker compose --profile cloud up`. For LAN-only dev, omit the profile. rag-chat accepts a Cloudflare Access user only from a verified Access JWT (`Cf-Access-Jwt-Assertion` / `CF_Authorization` cookie; needs `CF_ACCESS_TEAM_DOMAIN` + `CF_ACCESS_AUD`), never from the bare `Cf-Access-Authenticated-User-Email` header. Published ports bind to loopback by default; set `BIND_ADDR` (rag-chat and rag-ingest) or a per-service `RAG_INGEST_BIND_IP` / `RAG_CHAT_BIND_IP` to expose them on the LAN. Ollama has no auth and ignores `BIND_ADDR`: only `OLLAMA_BIND_IP` exposes it. Compose refuses to start without `INGEST_SHARED_SECRET` (rag-ingest also refuses one under 16 characters), `S3_ACCESS_KEY_ID` or `S3_SECRET_ACCESS_KEY` (no `minioadmin` fallback).
 
 ## Branches
 

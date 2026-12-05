@@ -15,7 +15,7 @@ class UnreachableRedisTests(unittest.TestCase):
     """INGEST_NONCE_STORE=redis with Redis down fails closed unless the fallback is opted into."""
 
     def setUp(self) -> None:
-        with mock.patch.dict("os.environ", {"INGEST_SHARED_SECRET": "test-only"}):
+        with mock.patch.dict("os.environ", {"INGEST_SHARED_SECRET": "test-only-secret-0123"}):
             from app import main
         self.main = main
         self.patches = [

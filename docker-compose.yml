@@ -20,8 +20,8 @@ services:
     restart: "no"
     environment:
       - S3_ENDPOINT_URL=${S3_ENDPOINT_URL:?set S3_ENDPOINT_URL in .env (see .env.example)}
-      - S3_ACCESS_KEY_ID=${S3_ACCESS_KEY_ID:-minioadmin}
-      - S3_SECRET_ACCESS_KEY=${S3_SECRET_ACCESS_KEY:-minioadmin}
+      - S3_ACCESS_KEY_ID=${S3_ACCESS_KEY_ID:?set S3_ACCESS_KEY_ID in .env (see .env.example)}
+      - S3_SECRET_ACCESS_KEY=${S3_SECRET_ACCESS_KEY:?set S3_SECRET_ACCESS_KEY in .env (see .env.example)}
       - TTS_BUCKET=${S3_BUCKET_NAME:-voice}
       - MEDIA_BUCKET=${MEDIA_S3_BUCKET:-uploads}
     entrypoint:
@@ -46,7 +46,9 @@ services:
     # Remove `gpus` and NVIDIA_* env vars to run CPU-only.
     gpus: all
     ports:
-      - "${OLLAMA_BIND_IP:-${BIND_ADDR:-127.0.0.1}}:${OLLAMA_PORT:-11434}:11434"
+      # Ollama has no auth: loopback unless OLLAMA_BIND_IP names an interface
+      # (BIND_ADDR doesn't apply here).
+      - "${OLLAMA_BIND_IP:-127.0.0.1}:${OLLAMA_PORT:-11434}:11434"
     volumes:
       - ollama:/root/.ollama
     environment:
@@ -117,7 +119,7 @@ services:
       - rag_ingest_data:/data
       - ./gpu-tenant.yaml:/app/gpu-tenant.yaml:ro
     environment:
-      - INGEST_SHARED_SECRET=${INGEST_SHARED_SECRET}
+      - INGEST_SHARED_SECRET=${INGEST_SHARED_SECRET:?set INGEST_SHARED_SECRET in .env}
       - INGEST_REQUIRE_ENCRYPTION=${INGEST_REQUIRE_ENCRYPTION:-0}
       - INGEST_NONCE_DB=/data/nonces.db
       - INGEST_NONCE_STORE=${INGEST_NONCE_STORE:-sqlite}
@@ -300,8 +302,8 @@ services:
       # remote engines (e.g. Miso on another subnet) so browsers always fetch it
       # from the LAN-reachable S3_PUBLIC_URL. Same creds the xtts sidecar uses.
       - S3_ENDPOINT_URL=${S3_ENDPOINT_URL:?set S3_ENDPOINT_URL in .env (see .env.example)}
-      - S3_ACCESS_KEY_ID=${S3_ACCESS_KEY_ID:-minioadmin}
-      - S3_SECRET_ACCESS_KEY=${S3_SECRET_ACCESS_KEY:-minioadmin}
+      - S3_ACCESS_KEY_ID=${S3_ACCESS_KEY_ID:?set S3_ACCESS_KEY_ID in .env (see .env.example)}
+      - S3_SECRET_ACCESS_KEY=${S3_SECRET_ACCESS_KEY:?set S3_SECRET_ACCESS_KEY in .env (see .env.example)}
       - S3_BUCKET_NAME=${S3_BUCKET_NAME:-voice}
       - S3_PUBLIC_URL=${S3_PUBLIC_URL:?set S3_PUBLIC_URL in .env (see .env.example)}
     extra_hosts:
