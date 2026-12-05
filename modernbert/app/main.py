@@ -32,6 +32,11 @@ def _env_flag(name: str, default: str = "0") -> bool:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    if not os.environ.get("ARGUS_ADMIN_TOKEN", "").strip():
+        if _env_flag("ARGUS_ADMIN_OPEN"):
+            logger.warning("ARGUS_ADMIN_TOKEN is unset and ARGUS_ADMIN_OPEN=1: /admin/* is open")
+        else:
+            logger.warning("ARGUS_ADMIN_TOKEN is unset: /admin/* answers 503")
     if _env_flag("MODERNBERT_PRELOAD"):
         try:
             async with manager.use():
@@ -47,9 +52,14 @@ app = FastAPI(title="ModernBERT Classifier", lifespan=lifespan)
 
 
 def _require_admin(authorization: Optional[str] = Header(default=None)) -> None:
-    """``Authorization: Bearer <ARGUS_ADMIN_TOKEN>`` on /admin/* when the env var is set."""
-    token = os.environ.get("ARGUS_ADMIN_TOKEN", "")
-    if token and not hmac.compare_digest((authorization or "").encode(), f"Bearer {token}".encode()):
+    """``Authorization: Bearer <ARGUS_ADMIN_TOKEN>`` on /admin/*. Fails closed: with no
+    token set they answer 503, unless ARGUS_ADMIN_OPEN=1 (local dev)."""
+    token = os.environ.get("ARGUS_ADMIN_TOKEN", "").strip()
+    if not token:
+        if _env_flag("ARGUS_ADMIN_OPEN"):
+            return
+        raise HTTPException(status_code=503, detail="ARGUS_ADMIN_TOKEN is unset; admin routes are disabled")
+    if not hmac.compare_digest((authorization or "").encode(), f"Bearer {token}".encode()):
         raise HTTPException(status_code=401, detail="admin token required")
 
 
@@ -130,8 +140,8 @@ async def unload_model():
 
 
 # argus-iris resident contract: the same lifecycle under the /admin/* names the
-# other sidecars use, gated by ARGUS_ADMIN_TOKEN. /model/* stays as rag-chat's
-# internal path.
+# other sidecars use, gated by ARGUS_ADMIN_TOKEN (503 when unset, unless
+# ARGUS_ADMIN_OPEN=1). /model/* stays as rag-chat's internal path, behind its auth.
 
 @app.post("/admin/wake", dependencies=[Depends(_require_admin)])
 async def admin_wake():

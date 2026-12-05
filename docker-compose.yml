@@ -336,8 +336,10 @@ services:
     restart: unless-stopped
     gpus: all
     environment:
-      # argus-iris resident contract: Bearer token for /admin/* (open when empty).
+      # argus-iris resident contract: Bearer token for /admin/*. Empty ⇒ admin POSTs
+      # answer 503, unless ARGUS_ADMIN_OPEN=1 (local dev only).
       - ARGUS_ADMIN_TOKEN=${ARGUS_ADMIN_TOKEN:-}
+      - ARGUS_ADMIN_OPEN=${ARGUS_ADMIN_OPEN:-0}
       - MODERNBERT_MODEL=${MODERNBERT_MODEL:-answerdotai/ModernBERT-base}
       - MODERNBERT_TASK=${MODERNBERT_TASK:-zero_shot}
       - MODERNBERT_DEVICE=${MODERNBERT_DEVICE:-auto}
