@@ -121,7 +121,7 @@ async def _store_results(db: AsyncSession, gen: Generation, result, *, user_id: 
                 await asyncio.wait([write])  # a write still running in its thread would outlive the delete
             for rel_path in saved:
                 try:
-                    await media_store.delete(rel_path)
+                    await media_store.delete(rel_path, user_id=user_id)
                 except Exception as cleanup_err:
                     log.warning("generation %s: could not delete %s: %s", gen_id, rel_path, cleanup_err)
             await _mark_failed_after_store_error(db, gen, gen_id, error)
