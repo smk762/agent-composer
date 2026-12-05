@@ -28,6 +28,14 @@ class DestructiveRoutesNeedAuthTest(unittest.TestCase):
     def test_clone_delete_requires_auth(self) -> None:
         self.assertEqual(self.client.delete("/api/voice/clones/abc").status_code, 401)
 
+    def test_clone_import_and_download_require_auth(self) -> None:
+        # Clone archives are biometric data and import writes the engine's clone store.
+        with patch.object(voice.httpx, "AsyncClient") as upstream:
+            files = {"archive": ("v.zip", b"PK", "application/zip")}
+            self.assertEqual(self.client.post("/api/voice/clones/import", files=files).status_code, 401)
+            self.assertEqual(self.client.get("/api/voice/clones/abc/download").status_code, 401)
+            upstream.assert_not_called()
+
     def test_label_replace_requires_auth(self) -> None:
         r = self.client.put("/api/pipeline/labels", json={"labels": ["a"]})
         self.assertEqual(r.status_code, 401)

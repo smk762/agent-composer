@@ -3835,7 +3835,7 @@ def voice_clone_ui():
 
     <script>
     (function() {
-      // Destructive actions (clone delete) need the API key saved at /ui/api-keys.
+      // Clone delete, download and import need the API key saved at /ui/api-keys.
       function authHeaders() {
         const h = {};
         try {
@@ -4245,13 +4245,24 @@ def voice_clone_ui():
               testStatus.textContent = 'Loaded "' + (c.name || c.companion_id) + '" — type a line and Speak.';
               testText.focus();
             });
-            row.querySelector(".dl-btn").addEventListener("click", () => {
-              const a = document.createElement("a");
-              a.href = "/api/voice/clones/" + encodeURIComponent(c.companion_id) + "/download" + engineQuery("", engine);
-              a.download = (c.companion_id || "voice") + ".zip";
-              document.body.appendChild(a);
-              a.click();
-              a.remove();
+            row.querySelector(".dl-btn").addEventListener("click", async () => {
+              // fetch, not a bare link: download needs auth and a link can't send the saved key.
+              try {
+                const r = await fetch("/api/voice/clones/" + encodeURIComponent(c.companion_id) + "/download" + engineQuery("", engine), { headers: authHeaders() });
+                if (r.status === 401) throw new Error("authentication required: save an API key at /ui/api-keys");
+                if (!r.ok) { let m = "HTTP " + r.status; try { m = (await r.text()) || m; } catch (e) {} throw new Error(m); }
+                const url = URL.createObjectURL(await r.blob());
+                const a = document.createElement("a");
+                a.href = url;
+                a.download = (c.companion_id || "voice") + ".zip";
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                // Revoking at once can cancel the download in some browsers.
+                setTimeout(() => URL.revokeObjectURL(url), 60000);
+              } catch (err) {
+                alert('Download failed: ' + err.message);
+              }
             });
             row.querySelector(".del-btn").addEventListener("click", async () => {
               const label = c.name || c.companion_id;
@@ -4291,7 +4302,8 @@ def voice_clone_ui():
         fd.append("archive", file, file.name);
         importStatus.textContent = "Importing…";
         try {
-          const r = await fetch("/api/voice/clones/import" + engineQuery(), { method: "POST", body: fd });
+          const r = await fetch("/api/voice/clones/import" + engineQuery(), { method: "POST", body: fd, headers: authHeaders() });
+          if (r.status === 401) throw new Error("authentication required: save an API key at /ui/api-keys");
           if (!r.ok) { let m = "HTTP " + r.status; try { m = (await r.text()) || m; } catch (e) {} throw new Error(m); }
           const d = await r.json();
           importStatus.textContent = 'Imported "' + (d.name || d.companion_id) + '"';

@@ -178,8 +178,8 @@ Proxies to argus-echo's Whisper and a registry of TTS engines (echo's XTTS, Miso
 | POST | `/api/voice/analyze` | open | multipart `audio` (one or more clips) → per-clip scores and a recommended subset |
 | POST | `/api/voice/clone` | open | multipart `audio` (one or more), `voice_name`, `companion_id?`, `reference_text?`, `replace?`. An id the engine already lists is a 409 unless `replace=true`, which needs auth (as does any clone while the engine's list can't be read). `companion_id` is `[A-Za-z0-9_-]{1,64}`, else 400 (also on download/delete). At most `VOICE_MAX_CLIPS` clips of `VOICE_CLIP_MAX_BYTES` each (413) |
 | GET | `/api/voice/clones` | open | Stored clones |
-| POST | `/api/voice/clones/import` | open | multipart `archive`, `voice_name?`, `companion_id?` |
-| GET | `/api/voice/clones/{companion_id}/download` | open | Clone archive |
+| POST | `/api/voice/clones/import` | auth | multipart `archive`, `voice_name?`, `companion_id?`. Writes into the engine's clone store. Composer forwards the archive unopened; argus-echo's engine validates and extracts its members. The `/ui/voice-clone` page sends the key saved at `/ui/api-keys`. |
+| GET | `/api/voice/clones/{companion_id}/download` | auth | Clone archive (biometric data). The `/ui/voice-clone` page fetches it with the saved key. |
 | DELETE | `/api/voice/clones/{companion_id}` | auth | Permanent. The `/ui/voice-clone` page sends the key saved at `/ui/api-keys`. |
 
 ### Pipeline (`routers/pipeline.py`)
