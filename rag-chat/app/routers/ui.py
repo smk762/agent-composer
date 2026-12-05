@@ -4199,8 +4199,8 @@ def voice_clone_ui():
         createBtn.disabled = true;
         createStatus.textContent = "Cloning voice from " + chosen.length + " clip(s) (GPU may need to wake)…";
         try {
-          let r = await fetch("/api/voice/clone" + engineQuery(), { method: "POST", body: cloneForm(false) });
-          // The engine keeps existing clones unless told to replace them (needs the saved API key).
+          let r = await fetch("/api/voice/clone" + engineQuery(), { method: "POST", body: cloneForm(false), headers: authHeaders() });
+          // The engine keeps existing clones unless told to replace them.
           if (r.status === 409 && confirm('A voice named "' + name + '" already exists. Overwrite it?')) {
             createStatus.textContent = "Replacing existing voice…";
             r = await fetch("/api/voice/clone" + engineQuery(), { method: "POST", body: cloneForm(true), headers: authHeaders() });

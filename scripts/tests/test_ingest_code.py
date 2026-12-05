@@ -9,6 +9,7 @@ import io
 import os
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 _SPEC = importlib.util.spec_from_file_location("ingest_code", Path(__file__).resolve().parent.parent / "ingest_code.py")
@@ -61,6 +62,30 @@ class ArgsTests(unittest.TestCase):
                     self.assertRaises(SystemExit) as cm:
                 ingest_code.main(["--batch", bad, "--dry-run"])
             self.assertEqual(cm.exception.code, 2)
+
+
+class SharedSecretTests(unittest.TestCase):
+    def _secret(self, env_text: str | None, environ: dict) -> str:
+        with tempfile.TemporaryDirectory() as tmp:
+            if env_text is not None:
+                Path(tmp, ".env").write_text(env_text)
+            with unittest.mock.patch.object(ingest_code, "HERE", Path(tmp)), \
+                    unittest.mock.patch.dict(os.environ, environ, clear=True):
+                return ingest_code.shared_secret()
+
+    def test_empty_value_in_dotenv_exits(self) -> None:
+        # An HMAC keyed with "" can be forged by anyone.
+        for line in ("INGEST_SHARED_SECRET=\n", "INGEST_SHARED_SECRET=''\n", 'INGEST_SHARED_SECRET=" "\n'):
+            with self.subTest(line=line), self.assertRaises(SystemExit):
+                self._secret(line, {})
+
+    def test_missing_everywhere_exits(self) -> None:
+        with self.assertRaises(SystemExit):
+            self._secret(None, {"INGEST_SHARED_SECRET": ""})
+
+    def test_env_then_dotenv(self) -> None:
+        self.assertEqual(self._secret("INGEST_SHARED_SECRET=fromfile\n", {"INGEST_SHARED_SECRET": "fromenv"}), "fromenv")
+        self.assertEqual(self._secret("INGEST_SHARED_SECRET='fromfile'\n", {}), "fromfile")
 
 
 if __name__ == "__main__":

@@ -200,8 +200,7 @@ LLM-based quality scoring via ollama, and structured result objects.
     "lora_weights_url": "<FamiliarAdapterVersion weights URL>",
     "prompt": "<optional override prompt>",
     "num_samples": 4,
-    "kimini_base_url": "http://<STATEFUL_HOST>:8000",
-    "kimini_token": "<service-to-service JWT>"
+    "kimini_base_url": "http://<STATEFUL_HOST>:8000"
   }
 }
 ```
@@ -247,7 +246,11 @@ LLM-based quality scoring via ollama, and structured result objects.
 **Input validation** (add to `main.py` validation block):
 - `run_id`, `familiar_id`, `adapter_ref`, `lora_weights_url` are required
 - `num_samples` ∈ [1, 20]
-- `kimini_base_url` and `kimini_token` are required for step 4
+- `kimini_base_url` is required for step 4
+- No credential goes in `input`: gothmog stores it in `gothmog.runs` and returns it from
+  `GET /v1/orchestrate/runs/{run_id}`, and LangGraph state and logs carry it. gothmog calls kimini
+  with its own service-scope key from its environment. Reject an `input` carrying a
+  `token`, `*_token`, `api_key`, `secret`, `password` or `authorization` field (400)
 
 **Note**: kimini must set `ORCHESTRATOR_BACKEND=live` and point `ORCHESTRATOR_API_BASE_URL=http://<ORCHESTRATOR_HOST>:8030`
 to route `run_familiar_eval_task` through gothmog instead of executing it inline.
@@ -271,8 +274,7 @@ kimini, trigger eval run.
     "base_model": "flux_dev",
     "training_steps": 2000,
     "eval_prompt": "a portrait of dhounddog in natural light",
-    "kimini_base_url": "http://<STATEFUL_HOST>:8000",
-    "kimini_token": "<service-to-service JWT>"
+    "kimini_base_url": "http://<STATEFUL_HOST>:8000"
   }
 }
 ```
@@ -313,8 +315,7 @@ Intended to be triggered on a schedule (e.g. monthly) via kimini or an external 
   "workflow": "familiar_periodic_revalidate",
   "input": {
     "user_id": "<user UUID>",
-    "kimini_base_url": "http://<STATEFUL_HOST>:8000",
-    "kimini_token": "<service-to-service JWT>"
+    "kimini_base_url": "http://<STATEFUL_HOST>:8000"
   }
 }
 ```
@@ -553,6 +554,11 @@ The `gothmog.runs` Postgres table already exists. The `familiar_eval_run`,
 `familiar_train_and_eval`, and `familiar_periodic_revalidate` workflows will store their run records
 in this table automatically (no schema changes needed). The `input` and `output` JSONB columns
 accommodate any workflow-specific payload.
+
+Those columns are readable through `GET /v1/orchestrate/runs/{run_id}`, so they must never hold a
+credential: every kimini call in these workflows (eval write-back, adapter registration, eval
+triggers, familiar listing) uses gothmog's service-scope key from its environment, never a token
+passed in the workflow input.
 
 ---
 

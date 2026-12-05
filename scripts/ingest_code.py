@@ -33,14 +33,17 @@ SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "bu
 
 
 def shared_secret() -> str:
-    if os.environ.get("INGEST_SHARED_SECRET"):
-        return os.environ["INGEST_SHARED_SECRET"]
+    """The signing key from the environment, else the repo's .env. Exits when it is empty:
+    an HMAC keyed with "" is one anyone can forge."""
+    secret = os.environ.get("INGEST_SHARED_SECRET", "")
     env = HERE / ".env"
-    if env.exists():
+    if not secret and env.exists():
         for line in env.read_text().splitlines():
             if line.startswith("INGEST_SHARED_SECRET="):
-                return line.split("=", 1)[1].strip().strip("'\"")
-    sys.exit("INGEST_SHARED_SECRET is not set (env or .env)")
+                secret = line.split("=", 1)[1].strip().strip("'\"").strip()
+    if not secret:
+        sys.exit("INGEST_SHARED_SECRET is not set (env or .env)")
+    return secret
 
 
 def post(url: str, secret: str, payload: dict) -> tuple[int, object]:
