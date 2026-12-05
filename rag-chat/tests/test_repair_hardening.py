@@ -73,6 +73,19 @@ class DiffAuditFailsClosedTests(unittest.IsolatedAsyncioTestCase):
             passed, _ = await self._check(lambda req, body=body: httpx.Response(200, json=body))
             self.assertFalse(passed, body)
 
+    async def test_unknown_or_noncanonical_severity_blocks(self) -> None:
+        for sev in ("high", "Critical", None, "", "SEVERE", 3):
+            body = {"findings": [{"severity": sev, "title": "t"}]}
+            passed, errors = await self._check(lambda req, body=body: httpx.Response(200, json=body))
+            self.assertFalse(passed, sev)
+            self.assertEqual(len(errors), 1, sev)
+
+    async def test_lowercase_minor_severities_still_pass(self) -> None:
+        body = {"findings": [{"severity": s} for s in ("low", "Medium", "INFO")]}
+        passed, errors = await self._check(lambda req: httpx.Response(200, json=body))
+        self.assertTrue(passed)
+        self.assertEqual(errors, [])
+
     async def test_clean_audit_still_passes(self) -> None:
         passed, errors = await self._check(lambda req: httpx.Response(200, json={"findings": [{"severity": "LOW"}]}))
         self.assertTrue(passed)

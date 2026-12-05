@@ -959,14 +959,18 @@ async def clones(engine: Optional[str] = Query(default=None)):
     return _json_body(r, "TTS server")
 
 
-@router.post("/clones/import")
+@router.post("/clones/import", dependencies=[Depends(require_user)])
 async def import_clone(
     archive: UploadFile = File(...),
     voice_name: str = Form(default=""),
     companion_id: Optional[str] = Form(default=None),
     engine: Optional[str] = Query(default=None),
 ):
-    """Import a previously downloaded voice archive (zip) into the chosen engine."""
+    """Import a previously downloaded voice archive (zip) into the chosen engine.
+
+    Needs a user: it writes into the engine's clone store. The archive is
+    forwarded as-is; echo's engine validates and extracts its members.
+    """
     _require_tts()
     base = _tts_base(engine)
 
@@ -984,9 +988,9 @@ async def import_clone(
     return _json_body(r, "TTS server")
 
 
-@router.get("/clones/{companion_id}/download")
+@router.get("/clones/{companion_id}/download", dependencies=[Depends(require_user)])
 async def download_clone(companion_id: str, engine: Optional[str] = Query(default=None)):
-    """Download a clone's latents + metadata sidecar as a zip."""
+    """Download a clone's latents + metadata sidecar as a zip (needs a user: biometric data)."""
     segment = _companion_segment(companion_id)
     _require_tts()
     base = _tts_base(engine)

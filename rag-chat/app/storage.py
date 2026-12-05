@@ -100,8 +100,8 @@ class LocalMediaStore:
         p = self.resolve_path(file_path, user_id=user_id)
         return None if p is None else Path(p).read_bytes()
 
-    def _unlink(self, file_path: str) -> None:
-        p = self.resolve_path(file_path)
+    def _unlink(self, file_path: str, user_id: str) -> None:
+        p = self.resolve_path(file_path, user_id=user_id)
         if p is not None:
             Path(p).unlink(missing_ok=True)
 
@@ -129,8 +129,9 @@ class LocalMediaStore:
     async def read_bytes(self, file_path: str, *, user_id: Optional[str] = None) -> Optional[bytes]:
         return await asyncio.to_thread(self._read, file_path, user_id)
 
-    async def delete(self, file_path: str) -> None:
-        await asyncio.to_thread(self._unlink, file_path)
+    async def delete(self, file_path: str, *, user_id: str) -> None:
+        """Delete ``file_path`` if it is ``user_id``'s; anything else is a no-op."""
+        await asyncio.to_thread(self._unlink, file_path, user_id)
 
 
 class MinioMediaStore:
@@ -233,8 +234,9 @@ class MinioMediaStore:
             return None
         return await asyncio.to_thread(self._get, key)
 
-    async def delete(self, file_path: str) -> None:
-        key = self._confined_key(file_path)
+    async def delete(self, file_path: str, *, user_id: str) -> None:
+        """Delete ``file_path`` if it is ``user_id``'s; anything else is a no-op."""
+        key = self._confined_key(file_path, user_id=user_id)
         if key is not None:
             await asyncio.to_thread(self._client.delete_object, Bucket=self._bucket, Key=key)
 

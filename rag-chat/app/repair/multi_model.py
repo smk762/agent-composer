@@ -185,11 +185,19 @@ async def _validate_via_api(
         critical = [
             f"{f.get('severity')} {f.get('file_path')}:{f.get('line')} — {f.get('title')}"
             for f in findings
-            if f.get("severity") in ("CRITICAL", "HIGH")
+            if _blocking_severity(f.get("severity"))
         ]
         return len(critical) == 0, critical
     except Exception as exc:
         return _unavailable("diff audit", f"{type(exc).__name__}: {exc}")
+
+
+_NON_BLOCKING_SEVERITIES = frozenset({"MEDIUM", "LOW", "INFO"})
+
+
+def _blocking_severity(severity) -> bool:
+    """CRITICAL and HIGH block, case-insensitively; so does a missing or unknown severity."""
+    return str(severity or "").strip().upper() not in _NON_BLOCKING_SEVERITIES
 
 
 def _unavailable(what: str, reason: str) -> tuple[bool, list[str]]:

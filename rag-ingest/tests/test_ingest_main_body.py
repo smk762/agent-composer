@@ -8,7 +8,7 @@ from unittest import mock
 
 os.environ.setdefault("INGEST_NONCE_DB", os.path.join(tempfile.mkdtemp(prefix="ingest-test-"), "nonces.db"))
 
-with mock.patch.dict("os.environ", {"INGEST_SHARED_SECRET": "test-only"}):
+with mock.patch.dict("os.environ", {"INGEST_SHARED_SECRET": "test-only-secret-0123"}):
     from app import main  # main refuses to import without a secret
 
 from fastapi.testclient import TestClient
@@ -41,6 +41,29 @@ class SignedBodyShapeTests(unittest.TestCase):
         with mock.patch.object(main, "_fernet", lambda: f):
             r = self._post(body)
         self.assertEqual(r.status_code, 400, r.text)
+
+
+class SecretCheckTests(unittest.TestCase):
+    def _import_with(self, secret: str):
+        import subprocess
+        import sys
+
+        env = {**os.environ, "INGEST_SHARED_SECRET": secret}
+        return subprocess.run(
+            [sys.executable, "-c", "import app.main"],
+            cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            env=env, capture_output=True, text=True, timeout=120,
+        )
+
+    def test_short_secret_refuses_to_start(self) -> None:
+        r = self._import_with("short")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("at least 16 characters", r.stderr)
+
+    def test_empty_secret_refuses_to_start(self) -> None:
+        r = self._import_with("")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("INGEST_SHARED_SECRET is required", r.stderr)
 
 
 class RedactedTests(unittest.TestCase):

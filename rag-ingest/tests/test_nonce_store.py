@@ -87,6 +87,41 @@ class SqliteNonceStoreTests(unittest.TestCase):
         self.assertIn("USING INDEX", plan)
 
 
+class MainTtlTests(unittest.TestCase):
+    def test_large_skew_nonce_outlives_the_whole_window(self) -> None:
+        # With a 1 h skew, a request stamped now + skew first seen at T0 validates until
+        # T0 + 2 h. main's own store must still reject its replay at that moment.
+        import subprocess
+        import sys
+
+        script = (
+            "from unittest import mock\n"
+            "import app.main as m, app.nonce_store as ns\n"
+            f"T0 = {T0}\n"
+            "with mock.patch.object(ns.time, 'time', return_value=T0):\n"
+            "    m._nonce_store.claim_or_reject('n1', T0 + m.MAX_SKEW_S)\n"
+            "m._nonce_store.cleanup(now=T0 + 2 * m.MAX_SKEW_S)\n"
+            "try:\n"
+            "    m._nonce_store.claim_or_reject('n1', T0 + m.MAX_SKEW_S)\n"
+            "except ValueError:\n"
+            "    print('replay rejected')\n"
+        )
+        env = {
+            **os.environ,
+            "INGEST_SHARED_SECRET": "test-only-secret-0123",
+            "INGEST_MAX_SKEW_S": "3600",
+            "INGEST_NONCE_STORE": "sqlite",
+            "INGEST_NONCE_DB": os.path.join(tempfile.mkdtemp(prefix="nonce-test-"), "n.db"),
+        }
+        r = subprocess.run(
+            [sys.executable, "-c", script],
+            cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            env=env, capture_output=True, text=True, timeout=120,
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("replay rejected", r.stdout)
+
+
 class RedisNonceStoreTests(unittest.TestCase):
     def test_expiry_counts_from_the_signed_ts_when_it_is_later(self) -> None:
         store = RedisNonceStore(RedisNonceStoreConfig(redis_url="redis://127.0.0.1:1/0", nonce_ttl_s=100))

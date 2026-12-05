@@ -124,18 +124,33 @@ class SupervisedLabelTests(unittest.IsolatedAsyncioTestCase):
 
 
 class _TruncatingTokenizer:
-    """Word-level stand-in for an HF tokenizer's truncation=True: one sequence loses its tail;
-    a pair loses tokens from the longer sequence first (longest_first)."""
+    """Word-level stand-in for an HF tokenizer. A pair costs 3 special tokens, one sequence 2.
+    ``truncation=True`` (longest_first) trims the longer sequence first; ``only_first`` trims
+    only the first. Either drops tokens from the end, as HF's default truncation side does."""
 
     def __init__(self, max_length):
         self.max_length = max_length
         self.seen = []
 
-    def __call__(self, first, second=None, truncation=False, max_length=None, **_kw):
+    def num_special_tokens_to_add(self, pair=False):
+        return 3 if pair else 2
+
+    def decode(self, ids):
+        return " ".join(ids)
+
+    def __call__(self, first, second=None, truncation=False, max_length=None,
+                 add_special_tokens=True, **_kw):
         a = (first[0] if isinstance(first, list) else first).split()
+        if not add_special_tokens:
+            return {"input_ids": a}
         b = (second[0] if isinstance(second, list) else second).split() if second else []
-        while truncation and len(a) + len(b) > max_length:
-            if len(a) >= len(b):
+        specials = self.num_special_tokens_to_add(pair=bool(second))
+        while truncation and len(a) + len(b) + specials > max_length:
+            if truncation == "only_first":
+                if not a:
+                    raise ValueError("only_first can't fit: the second sequence is too long")
+                a.pop()
+            elif len(a) >= len(b):
                 a.pop()
             else:
                 b.pop()
@@ -163,6 +178,37 @@ class LongContextTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(manager.tokenizer.seen)
         self.assertEqual(manager.tokenizer.seen[-1][-2:], ["current", "message"])
+
+    async def test_context_is_trimmed_oldest_first_and_the_text_kept_whole(self):
+        from app.schemas import ClassifyRequest
+
+        manager = FakeManager([0.9, 0.1])
+        manager.release.set()
+        manager.tokenizer = _TruncatingTokenizer(max_length=16)
+        clf = Classifier(manager)
+        clf.labels, clf.max_length = ["spam", "ham"], 16
+
+        # A text about as long as the context: longest_first would cut both.
+        text = " ".join(f"t{i}" for i in range(10))
+        context = [f"c{i}a c{i}b c{i}c" for i in range(5)]  # c4 is the newest turn
+        await clf.classify(ClassifyRequest(text=text, context=context))
+
+        # 16 - 3 specials - 10 text tokens leaves 3 for context: the newest turn's.
+        self.assertEqual(manager.tokenizer.seen[-1], ["c4a", "c4b", "c4c"] + text.split())
+
+    async def test_text_filling_max_length_drops_the_context(self):
+        from app.schemas import ClassifyRequest
+
+        manager = FakeManager([0.9, 0.1])
+        manager.release.set()
+        manager.tokenizer = _TruncatingTokenizer(max_length=8)
+        clf = Classifier(manager)
+        clf.labels, clf.max_length = ["spam", "ham"], 8
+
+        text = " ".join(f"t{i}" for i in range(10))
+        await clf.classify(ClassifyRequest(text=text, context=["earlier turn"]))
+
+        self.assertEqual(manager.tokenizer.seen[-1], text.split()[:6])
 
 
 if __name__ == "__main__":

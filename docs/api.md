@@ -178,8 +178,8 @@ Proxies to argus-echo's Whisper and a registry of TTS engines (echo's XTTS, Miso
 | POST | `/api/voice/analyze` | open | multipart `audio` (one or more clips) → per-clip scores and a recommended subset |
 | POST | `/api/voice/clone` | open | multipart `audio` (one or more), `voice_name`, `companion_id?`, `reference_text?`, `replace?`. An id the engine already lists is a 409 unless `replace=true`, which needs auth (as does any clone while the engine's list can't be read). `companion_id` is `[A-Za-z0-9_-]{1,64}`, else 400 (also on download/delete). At most `VOICE_MAX_CLIPS` clips of `VOICE_CLIP_MAX_BYTES` each (413) |
 | GET | `/api/voice/clones` | open | Stored clones |
-| POST | `/api/voice/clones/import` | open | multipart `archive`, `voice_name?`, `companion_id?` |
-| GET | `/api/voice/clones/{companion_id}/download` | open | Clone archive |
+| POST | `/api/voice/clones/import` | auth | multipart `archive`, `voice_name?`, `companion_id?`. Writes into the engine's clone store. Composer forwards the archive unopened; argus-echo's engine validates and extracts its members. The `/ui/voice-clone` page sends the key saved at `/ui/api-keys`. |
+| GET | `/api/voice/clones/{companion_id}/download` | auth | Clone archive (biometric data). The `/ui/voice-clone` page fetches it with the saved key. |
 | DELETE | `/api/voice/clones/{companion_id}` | auth | Permanent. The `/ui/voice-clone` page sends the key saved at `/ui/api-keys`. |
 
 ### Pipeline (`routers/pipeline.py`)
@@ -228,7 +228,7 @@ All routes require **auth**.
 | GET | `/api/runtime/residents/{name}/health` |
 | POST | `/api/runtime/residents/{name}/admin/{unload\|evict\|wake}` |
 
-`residents` is the argus-iris gateway to the GPU sidecars (`modernbert`, `whisper`, `infinity`, each TTS engine, and the `RUNTIME_EXTRA_RESIDENTS` entries, none by default), whose own ports are loopback-only. Status codes are relayed. The caller sends only a rag-chat API key; rag-chat adds its own `ARGUS_ADMIN_TOKEN` as the Bearer when it calls a sidecar's `/admin/*`, so set the same value on rag-chat and the sidecars. `gpu-tenant.yaml` at the repo root lists these residents for iris.
+`residents` is the argus-iris gateway to the GPU sidecars (`modernbert`, `whisper`, `infinity`, each TTS engine, and the `RUNTIME_EXTRA_RESIDENTS` entries, none by default), whose own ports are loopback-only. Status codes are relayed. The caller sends only a rag-chat API key; rag-chat adds its own `ARGUS_ADMIN_TOKEN` as the Bearer when it calls a sidecar's `/admin/*`, so set the same value on rag-chat and the sidecars (a sidecar with no token answers 503 on `/admin/*` unless `ARGUS_ADMIN_OPEN=1`). `gpu-tenant.yaml` at the repo root lists these residents for iris.
 
 ### Metrics
 

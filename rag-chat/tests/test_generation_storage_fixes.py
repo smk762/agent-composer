@@ -175,7 +175,7 @@ class LocalStoreOffLoopTests(unittest.TestCase):
             async def go():
                 rel = await store.save_bytes(b"x" * 10, user_id="u", generation_id="g", filename="a.png")
                 data = await store.read_bytes(rel, user_id="u")
-                await store.delete(rel)
+                await store.delete(rel, user_id="u")
                 gone = await store.read_bytes(rel)
                 return data, gone
 

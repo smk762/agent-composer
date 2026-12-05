@@ -66,8 +66,19 @@ NONCE_ALLOW_SQLITE_FALLBACK = os.environ.get("INGEST_NONCE_ALLOW_SQLITE_FALLBACK
 MAX_SKEW_S = int(os.environ.get("INGEST_MAX_SKEW_S", "300"))
 EMBED_MODEL = os.environ.get("EMBED_MODEL", "nomic-embed-text")
 
-if not SHARED_SECRET:
-    raise RuntimeError("INGEST_SHARED_SECRET is required")
+# Shorter than this is guessable: anyone who guesses it can sign writes to Qdrant.
+MIN_SECRET_LEN = 16
+
+
+def _check_secret(secret: str) -> None:
+    """Refuse to start with no secret or a short one."""
+    if not secret:
+        raise RuntimeError("INGEST_SHARED_SECRET is required")
+    if len(secret) < MIN_SECRET_LEN:
+        raise RuntimeError(f"INGEST_SHARED_SECRET must be at least {MIN_SECRET_LEN} characters")
+
+
+_check_secret(SHARED_SECRET)
 
 _NONCE_TTL_S = max(600, MAX_SKEW_S + 120)
 

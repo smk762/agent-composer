@@ -68,6 +68,13 @@ class LocalStoreTests(unittest.TestCase):
         self.assertEqual(asyncio.run(self.store.read_bytes(rel, user_id="u@example.com")), b"data")
         self.assertIsNone(asyncio.run(self.store.read_bytes(rel, user_id="other@example.com")))
 
+    def test_delete_checks_the_owner_segment(self) -> None:
+        rel = self._save()
+        asyncio.run(self.store.delete(rel, user_id="other@example.com"))
+        self.assertTrue((self.media / rel).is_file(), "another user's delete must be a no-op")
+        asyncio.run(self.store.delete(rel, user_id="u@example.com"))
+        self.assertFalse((self.media / rel).exists())
+
     def test_read_refuses_traversal(self) -> None:
         (self.root / "secret.txt").write_bytes(b"s")
         self.media.mkdir()
@@ -129,6 +136,14 @@ class MinioStoreTests(unittest.TestCase):
         self.assertEqual(asyncio.run(store.read_bytes(key, user_id="alice")), b"x")
         self.assertIsNone(asyncio.run(store.read_bytes(key, user_id="bob")))
 
+    def test_delete_checks_the_owner_segment(self) -> None:
+        store, fake = _minio()
+        key = asyncio.run(store.save_bytes(b"x", user_id="alice", generation_id="g", filename="a.png"))
+        asyncio.run(store.delete(key, user_id="bob"))
+        self.assertIn(key, fake.objects, "another user's delete must be a no-op")
+        asyncio.run(store.delete(key, user_id="alice"))
+        self.assertNotIn(key, fake.objects)
+
     def test_save_refuses_traversal_in_ids(self) -> None:
         store, fake = _minio()
         with self.assertRaises(ValueError):
@@ -142,7 +157,7 @@ class MinioStoreTests(unittest.TestCase):
             loop_thread = threading.current_thread()
             key = await store.save_bytes(b"x", user_id="u", generation_id="g", filename="a.png")
             await store.read_bytes(key)
-            await store.delete(key)
+            await store.delete(key, user_id="u")
             return loop_thread
 
         loop_thread = asyncio.run(go())

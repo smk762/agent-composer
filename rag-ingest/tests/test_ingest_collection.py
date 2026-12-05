@@ -153,7 +153,7 @@ class IngestEndpointTests(unittest.TestCase):
 
         from fastapi.testclient import TestClient
 
-        with mock.patch.dict("os.environ", {"INGEST_SHARED_SECRET": "test-only"}):
+        with mock.patch.dict("os.environ", {"INGEST_SHARED_SECRET": "test-only-secret-0123"}):
             from app import main
 
         async def mismatch(*a, **k):
@@ -172,7 +172,7 @@ class IngestEndpointTests(unittest.TestCase):
 
         from fastapi.testclient import TestClient
 
-        with mock.patch.dict("os.environ", {"INGEST_SHARED_SECRET": "test-only"}):
+        with mock.patch.dict("os.environ", {"INGEST_SHARED_SECRET": "test-only-secret-0123"}):
             from app import main
 
         body = json.dumps({"docs": [{"id": "d", "text": "x"}, {"id": "d", "text": "y"}]}).encode()
@@ -190,7 +190,7 @@ class IngestEndpointTests(unittest.TestCase):
 
         from fastapi.testclient import TestClient
 
-        with mock.patch.dict("os.environ", {"INGEST_SHARED_SECRET": "test-only"}):
+        with mock.patch.dict("os.environ", {"INGEST_SHARED_SECRET": "test-only-secret-0123"}):
             from app import main  # main refuses to import without a secret
 
         body = json.dumps({"docs": [{"id": "d", "text": "x"}], "collection": "nope"}).encode()

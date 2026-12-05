@@ -101,6 +101,22 @@ The `FamiliarEvalRun` row is created but nothing executes it. The execution must
 
    This endpoint is also callable by gothmog workflows (see gothmog section).
 
+   Authorisation (checked before any write):
+   - **Principal:** the route needs the service (internal) scope that gothmog's workflow
+     key holds. A user API key is a 403, so an end user can't write results or mark a run
+     completed, even on their own familiar.
+   - **Run belongs to the path:** load the run by `run_id` *and* `familiar_id`; a run whose
+     `familiar_id` differs from the path's is a 404, so run ids can't be written (or probed)
+     through another familiar's path.
+   - **Ownership:** the familiar must be owned by the caller unless the caller holds the
+     service scope. This keeps the check in place if the route is ever opened to owners.
+   - **State transitions:** `queued → processing | completed | failed`,
+     `processing → completed | failed`. `completed` and `failed` are terminal: any PATCH to a
+     run in either state is a 409, so finished results can't be rewritten. Check and write
+     in one transaction (`SELECT … FOR UPDATE` or a conditional `UPDATE … WHERE status IN
+     (…)`) so two writers can't both pass. `results` is accepted only with
+     `status=completed`, `error` only with `status=failed`.
+
 #### ⬜ Comparison-to-adapter ranking job
 
 Pairwise comparison records accumulate in `hitl_comparisons` but do not currently feed back into `FamiliarAdapterVersion.eval_score`.
@@ -214,6 +230,8 @@ LLM-based quality scoring via ollama, and structured result objects.
    }
    ```
    On any workflow failure, PATCH with `{ "status": "failed", "error": "<message>" }`.
+   Both calls use gothmog's service-scope key; kimini refuses them for a run already
+   `completed` or `failed` (409; see the PATCH endpoint's authorisation rules above).
 
 **Registration** in `WORKFLOW_REGISTRY`:
 ```python

@@ -71,8 +71,8 @@ class _FlakyStore:
         await self.write_bytes(path, data)
         return path
 
-    async def delete(self, file_path):
-        if file_path in self.saved:  # deleting what was never written is a no-op
+    async def delete(self, file_path, *, user_id):
+        if file_path in self.saved and file_path.startswith(f"{user_id}/"):  # deleting what was never written is a no-op
             self.deleted.append(file_path)
 
 
@@ -165,7 +165,7 @@ class StoreFailureTests(_GenerationDB):
         deleting = asyncio.Event()
         release = asyncio.Event()
 
-        async def slow_delete(file_path):
+        async def slow_delete(file_path, *, user_id):
             deleting.set()
             await release.wait()
             if file_path in self.store.saved:
