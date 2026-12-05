@@ -76,16 +76,28 @@ class Classifier:
         m = mask.unsqueeze(-1).float()
         return (hidden * m).sum(1) / m.sum(1).clamp(min=1e-9)
 
-    def _encode_sync(self, texts: List[str], context: Optional[str] = None) -> torch.Tensor:
-        """Embed ``texts``; a ``context`` goes first as the pair's other sequence.
+    def _fit_context(self, context: Optional[str], text: str) -> Optional[str]:
+        """``context`` trimmed from the left (oldest turns first) so it and ``text`` fit in
+        ``max_length``; None when the text alone fills it. The text is never cut for context:
+        the pair is then encoded with ``truncation="only_first"``, which can always fit."""
+        if not context:
+            return None
+        tok = self.manager.tokenizer
+        budget = (self.max_length - tok.num_special_tokens_to_add(pair=True)
+                  - len(tok(text, add_special_tokens=False)["input_ids"]))
+        if budget <= 0:
+            return None
+        ids = tok(context, add_special_tokens=False)["input_ids"]
+        return tok.decode(ids[-budget:]) if len(ids) > budget else context
 
-        Paired, ``truncation=True`` trims the longer sequence first, so a long context can't
-        truncate away the text itself (one joined sequence would lose its tail, the text)."""
+    def _encode_sync(self, texts: List[str], context: Optional[str] = None) -> torch.Tensor:
+        """Embed ``texts``; a ``context`` (one text only) goes first as the pair's other sequence."""
         m = self.manager
         device = m.current_device()
+        context = self._fit_context(context, texts[0]) if context else None
         args = ([context] * len(texts), texts) if context else (texts,)
         inputs = m.tokenizer(
-            *args, padding=True, truncation=True,
+            *args, padding=True, truncation="only_first" if context else True,
             max_length=self.max_length, return_tensors="pt",
         ).to(device)
         with torch.no_grad():
@@ -100,7 +112,7 @@ class Classifier:
 
         turns = (req.context or [])[-5:]
         # The context and the text stay separate sequences down to the tokenizer, so
-        # truncation trims the context, never the message being classified.
+        # truncation trims the context (oldest first), never the message being classified.
         context = " [SEP] ".join(turns) if turns else None
 
         if self.manager.task == "classify":
@@ -151,9 +163,11 @@ class Classifier:
 
         def _run():
             device = self.manager.current_device()
-            args = (context, text) if context else (text,)
+            ctx = self._fit_context(context, text)
+            args = (ctx, text) if ctx else (text,)
             inputs = self.manager.tokenizer(
-                *args, truncation=True, max_length=self.max_length, return_tensors="pt",
+                *args, truncation="only_first" if ctx else True,
+                max_length=self.max_length, return_tensors="pt",
             ).to(device)
             with torch.no_grad():
                 logits = self.manager.model(**inputs).logits
