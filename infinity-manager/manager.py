@@ -174,6 +174,11 @@ def _start_reaper() -> None:
 
 @app.on_event("startup")
 async def startup() -> None:
+    if not os.environ.get("ARGUS_ADMIN_TOKEN", "").strip():
+        if _admin_open():
+            logger.warning("ARGUS_ADMIN_TOKEN is unset and ARGUS_ADMIN_OPEN=1: admin POSTs are open")
+        else:
+            logger.warning("ARGUS_ADMIN_TOKEN is unset: admin POSTs answer 503")
     if os.getenv("INFINITY_PRELOAD", "1") == "1":
         await _ensure_started()
     _start_reaper()
@@ -191,10 +196,20 @@ async def shutdown() -> None:
         await _stop_locked()
 
 
+def _admin_open() -> bool:
+    """ARGUS_ADMIN_OPEN=1: local-dev opt-out that leaves admin POSTs open without a token."""
+    return os.environ.get("ARGUS_ADMIN_OPEN", "0").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def _require_admin(authorization: Optional[str] = Header(default=None)) -> None:
-    """``Authorization: Bearer <ARGUS_ADMIN_TOKEN>`` on admin POSTs when the env var is set."""
-    token = os.environ.get("ARGUS_ADMIN_TOKEN", "")
-    if token and not hmac.compare_digest((authorization or "").encode(), f"Bearer {token}".encode()):
+    """``Authorization: Bearer <ARGUS_ADMIN_TOKEN>`` on admin POSTs. Fails closed: with no
+    token set they answer 503, unless ARGUS_ADMIN_OPEN=1."""
+    token = os.environ.get("ARGUS_ADMIN_TOKEN", "").strip()
+    if not token:
+        if _admin_open():
+            return
+        raise HTTPException(503, detail="ARGUS_ADMIN_TOKEN is unset; admin routes are disabled")
+    if not hmac.compare_digest((authorization or "").encode(), f"Bearer {token}".encode()):
         raise HTTPException(401, detail="admin token required")
 
 

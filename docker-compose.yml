@@ -77,8 +77,10 @@ services:
     restart: unless-stopped
     gpus: all
     environment:
-      # argus-iris resident contract: Bearer token for /admin/* (open when empty).
+      # argus-iris resident contract: Bearer token for /admin/*. Empty ⇒ admin POSTs
+      # answer 503, unless ARGUS_ADMIN_OPEN=1 (local dev only).
       - ARGUS_ADMIN_TOKEN=${ARGUS_ADMIN_TOKEN:-}
+      - ARGUS_ADMIN_OPEN=${ARGUS_ADMIN_OPEN:-0}
       - HF_HOME=/data/hf
       # Comma-separated. To serve the reranker too: ${EMBED_MODEL_CODE},BAAI/bge-reranker-v2-m3
       - INFINITY_MODEL_IDS=${INFINITY_MODEL_IDS:-${EMBED_MODEL_CODE:-nomic-ai/CodeRankEmbed}}
