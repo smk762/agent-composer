@@ -27,7 +27,14 @@ Create a standalone repo to deploy `rag-ingest` as an independent service on `<A
   - HMAC verification logic compatible with current implementation
 - Replay protection:
   - `INGEST_NONCE_STORE=sqlite|redis`
-  - Redis mode uses TTL + atomic claim (`SET NX EX`)
+  - Redis mode uses TTL + atomic claim (`SET NX EXAT`); sqlite claims with an atomic `INSERT` on a unique key
+  - A nonce must outlive every moment its request still validates. A timestamp is accepted up to
+    `INGEST_MAX_SKEW_S` either side of now, so a request stamped `ts` validates until `ts + skew`;
+    first seen at `ts - skew`, that is `2 × skew` after first sighting. The current implementation
+    anchors expiry on the later of `ts` and first sighting, so the TTL (`max(600, skew + 120)`) only
+    has to exceed the skew: Redis keys expire at `max(now, ts) + TTL`, and sqlite pruning deletes a
+    row only once both `created_at` and `ts` are older than the TTL. A store that counts from first
+    sighting alone needs a TTL of at least `2 × skew` plus margin.
 - Ingestion pipeline:
   - Chunk -> embed via Ollama -> upsert into Qdrant collection
 - Config-driven behavior:
@@ -67,7 +74,7 @@ Must support at minimum:
 
 - `INGEST_SHARED_SECRET` (required)
 - `INGEST_REQUIRE_ENCRYPTION` (`0|1`)
-- `INGEST_MAX_SKEW_S` (default `300`)
+- `INGEST_MAX_SKEW_S` (default `300`; the nonce TTL is derived from it, see Replay protection)
 - `INGEST_NONCE_STORE` (`sqlite|redis`, default `sqlite`)
 - `INGEST_NONCE_DB` (sqlite path, default `/data/nonces.db`)
 - `INGEST_REDIS_URL` (required when nonce store is redis)
