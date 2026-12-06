@@ -16,5 +16,12 @@ RUN pip install --no-cache-dir \
 
 COPY app/ ./app/
 
+# Run as an unprivileged user (UID 10001). /data is created here owned by it, so a
+# fresh named volume inherits that owner; compose's volume-perms one-shot chowns
+# volumes made by the older root images.
+RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin app && \
+    mkdir -p /data/hf && chown app:app /data /data/hf
+USER app
+
 EXPOSE 7998
 CMD ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "7998"]

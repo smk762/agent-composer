@@ -17,6 +17,8 @@ Three FastAPI services plus sidecars, all wired together in `docker-compose.yml`
 | `ollama` | 11434 | Local LLM runtime (internal only) |
 | voice engines | (argus-echo) | Whisper, XTTS-v2, Qwen, Miso and the Wyoming bridges belong to argus-echo and run from its own compose (on dragon `~/argus-echo`, e.g. XTTS `:8141`, Whisper `:8144`), not this one (#81). rag-chat proxies to them by URL (`voice.md`) |
 
+The four images built here (rag-ingest, rag-chat, modernbert, infinity-manager) run as `app` (UID 10001), never root. Their data volumes are chowned to it by the `volume-perms` one-shot, which they wait on, so volumes left by the old root images need no manual step. `scripts/tests/test_dockerfile_user.py` checks both.
+
 ## Commands
 
 ```bash
