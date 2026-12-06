@@ -52,7 +52,8 @@ app = FastAPI(title="ModernBERT Classifier", lifespan=lifespan)
 
 
 def _require_admin(authorization: Optional[str] = Header(default=None)) -> None:
-    """``Authorization: Bearer <ARGUS_ADMIN_TOKEN>`` on /admin/*. Fails closed: with no
+    """``Authorization: Bearer <ARGUS_ADMIN_TOKEN>`` on /admin/* and /model/{load,evict,unload}
+    (rag-chat's pipeline proxy sends it). Fails closed: with no
     token set they answer 503, unless ARGUS_ADMIN_OPEN=1 (local dev)."""
     token = os.environ.get("ARGUS_ADMIN_TOKEN", "").strip()
     if not token:
@@ -119,20 +120,20 @@ async def model_status():
     )
 
 
-@app.post("/model/load")
+@app.post("/model/load", dependencies=[Depends(_require_admin)])
 async def load_model():
     await manager.ensure_ready()
     return {"state": manager.state, "device": manager.current_device()}
 
 
-@app.post("/model/evict")
+@app.post("/model/evict", dependencies=[Depends(_require_admin)])
 async def evict_model():
     """GPU → CPU without full unload."""
     await manager.evict()
     return {"state": manager.state}
 
 
-@app.post("/model/unload")
+@app.post("/model/unload", dependencies=[Depends(_require_admin)])
 async def unload_model():
     """Full unload — frees VRAM and RAM."""
     await manager.unload()
@@ -141,7 +142,8 @@ async def unload_model():
 
 # argus-iris resident contract: the same lifecycle under the /admin/* names the
 # other sidecars use, gated by ARGUS_ADMIN_TOKEN (503 when unset, unless
-# ARGUS_ADMIN_OPEN=1). /model/* stays as rag-chat's internal path, behind its auth.
+# ARGUS_ADMIN_OPEN=1). /model/{load,evict,unload} is rag-chat's path to the same
+# lifecycle, behind the same token.
 
 @app.post("/admin/wake", dependencies=[Depends(_require_admin)])
 async def admin_wake():
