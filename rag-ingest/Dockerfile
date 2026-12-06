@@ -12,4 +12,11 @@ COPY app /app/app
 COPY init.sh /app/init.sh
 RUN chmod +x /app/init.sh
 
+# Run as an unprivileged user (UID 10001). /data is created here owned by it, so a
+# fresh named volume inherits that owner; compose's volume-perms one-shot chowns
+# volumes made by the older root images.
+RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin app && \
+    mkdir -p /data && chown app:app /data
+USER app
+
 CMD ["/app/init.sh"]
