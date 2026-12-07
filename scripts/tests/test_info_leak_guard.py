@@ -99,6 +99,25 @@ def _own_nodes(scope: ast.AST):
             stack.extend(ast.iter_child_nodes(n))
 
 
+def _bound_names(target: ast.AST) -> set[str]:
+    """Names an assignment target taints: plain names and unpacking (``a, *b = …``), and for
+    ``box[key] = …`` the container ``box`` (it now holds the text) but not ``key``. An attribute
+    target (``self.error = …``) taints nothing: tainting ``self`` would flag every
+    ``self.<other>`` in the scope."""
+    if isinstance(target, ast.Name):
+        return {target.id}
+    if isinstance(target, (ast.Tuple, ast.List)):
+        return {n for elt in target.elts for n in _bound_names(elt)}
+    if isinstance(target, ast.Starred):
+        return _bound_names(target.value)
+    if isinstance(target, ast.Subscript):
+        base = target.value
+        while isinstance(base, ast.Subscript):
+            base = base.value
+        return {base.id} if isinstance(base, ast.Name) else set()
+    return set()
+
+
 class _Sources:
     """Where a file's traceback text and handler-less exception text come from."""
 
@@ -153,7 +172,7 @@ class _Sources:
                 if not isinstance(n, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.NamedExpr)) or value is None:
                     continue
                 targets = n.targets if isinstance(n, ast.Assign) else [n.target]
-                names = {t.id for tgt in targets for t in ast.walk(tgt) if isinstance(t, ast.Name)}
+                names = {name for tgt in targets for name in _bound_names(tgt)}
                 if self.traceback(value, tb):
                     tb |= names
                 elif self.exc_info_call(value) or _uses(value, exc | handlers):
@@ -236,6 +255,16 @@ class InfoLeakGuardTests(unittest.TestCase):
         src = ("from fastapi.responses import JSONResponse\n\ndef f(op):\n    out = {}\n    try:\n        op()\n"
                "    except Exception as exc:\n        out['error'] = str(exc)\n    return JSONResponse(status_code=503, content=out)\n")
         self.assertEqual(self.hits_in(src), ["9 exception text"])
+
+    def test_attribute_and_index_targets_do_not_taint_their_base_or_key(self) -> None:
+        head = ("from fastapi.responses import JSONResponse\n\nclass Job:\n    def run(self, op, cache, key):\n"
+                "        try:\n            op()\n        except Exception as exc:\n")
+        quiet = (head + "            self.error = str(exc)\n"
+                 "        return JSONResponse(status_code=500, content={'status': self.status})\n",
+                 head + "            cache[key] = str(exc)\n"
+                 "        return JSONResponse(status_code=500, content={'key': key})\n")
+        for src in quiet:
+            self.assertEqual(self.hits_in(src), [], src)
 
     def test_names_assigned_in_one_function_do_not_taint_another(self) -> None:
         src = ("import sys\nfrom fastapi import HTTPException\n\ndef a():\n    err = sys.exc_info()[1]\n    return err\n\n"
