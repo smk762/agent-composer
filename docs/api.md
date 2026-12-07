@@ -294,15 +294,15 @@ The response contains `ok`, `chunks`, `upserted`, `skipped_chunks`, `truncated_c
 
 **Re-sending a doc replaces it.**
 - **Identity:** a doc's identity is its `id` (or `doc_id`) plus the request's `source`. Code docs without an id fall back to `repo` + `path`.
-- **Prune:** nothing is upserted until every doc in the request is embedded; then rag-ingest stores the chunks and deletes that identity's older points that the request didn't write, reporting them as `pruned`. A request that fails part-way writes and deletes nothing, so each doc keeps its previous version.
+- **Prune:** nothing is upserted until every doc in the request is embedded; then rag-ingest stores the chunks and deletes that identity's older points that the request didn't write, reporting them as `pruned`. Each collection is pruned right after its own upsert. A request that fails before the upserts (an embedding error, a 400/409) writes and deletes nothing, so each doc keeps its previous version. Qdrant has no transaction, so one that fails during an upsert or prune can leave the new chunks beside the old ones in that collection until a retry, which converges.
 - **Concurrency:** requests that touch the same identity (and `/delete` of it) are serialised, so overlapping re-sends end with exactly one version. A prune only removes points older than its own request (`ingest_seq`).
 - **Edge cases:** an unchanged re-send prunes nothing. One identity sent twice in one request is refused with 400. `id: 0` is an id. A re-send whose chunks all overflow the embedder still replaces the old version and is listed in `incomplete_docs`. Docs with neither id nor path stay append-only.
 - **Payload:** each point carries `ingested_at` (unix seconds) and `ingest_seq` (unix ns, the request's write order), and keyword indexes on `doc_id` and `source` (plus `path` and `repo` for code) keep the deletes cheap.
 
 `POST /delete` is signed like `/ingest` and retires docs a sender no longer has, such as a removed wiki section or a resolved pack.
-- **Body:** `{"doc_ids"?: [...] (≤1000), "paths"?: [...] (≤1000, `kind: "code"` only), "repo"?: "<repo of the paths>", "source": "<required>", "collection"?: "<allowed text collection>", "kind"?: "text"|"code"}`. At least one doc id or path is required. `paths` + `repo` remove code docs that were ingested without an id. `collection` with `kind: "code"` is a 400, not ignored.
-- **Scope:** only points with that `source` are removed.
-- **Response:** `{ok, collection, docs, deleted}` (plus `paths` when given).
+- **Body:** `{"doc_ids"?: [...] (≤1000), "paths"?: [...] (≤1000, `kind: "code"` only), "repo"?: "<repo of the paths>", "source": "<required>", "collection"?: "<allowed text collection>", "kind"?: "text"|"code"}`. At least one doc id or path is required. `paths` + `repo` remove code docs that were ingested without an id; `paths` without `repo` (or with `""`) removes only docs ingested without a repo, never the same path in other repos. `collection` with `kind: "code"` is a 400, not ignored; a text `collection` must pass the same `INGEST_ALLOWED_COLLECTIONS` check as `/ingest` (else 400).
+- **Scope:** only points with that `source` are removed: doc ids match `source` + `doc_id`, paths match `source` + `repo` + `path`.
+- **Response:** `{ok, collection, docs, deleted}` (plus `paths` when given). `docs`/`paths` count the distinct ids/paths asked for, found or not; `deleted` counts the points removed.
 
 ---
 

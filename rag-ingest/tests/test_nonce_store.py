@@ -103,8 +103,8 @@ class MainTtlTests(unittest.TestCase):
             "m._nonce_store.cleanup(now=T0 + 2 * m.MAX_SKEW_S)\n"
             "try:\n"
             "    m._nonce_store.claim_or_reject('n1', T0 + m.MAX_SKEW_S)\n"
-            "except ValueError:\n"
-            "    print('replay rejected')\n"
+            "except ValueError as e:\n"
+            "    print('replay rejected' if 'already used' in str(e) else f'other error: {e}')\n"
         )
         env = {
             **os.environ,

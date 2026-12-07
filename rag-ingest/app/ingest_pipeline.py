@@ -35,6 +35,7 @@ from qdrant_client.http import models as qm
 from app.code_chunker import CodeChunk, chunk_code, language_for_path
 from app.embeddings import (
     CODE_EMBEDDER,
+    EMBED_MIN_CHARS,
     EMBED_MODEL,
     EMBED_MODEL_CODE,
     EMBEDDER_STRICT,
@@ -59,6 +60,9 @@ CHUNK_SIZE = get_int("INGEST_CHUNK_SIZE", 1000)
 CHUNK_OVERLAP = get_int("INGEST_CHUNK_OVERLAP", 120)
 UPSERT_BATCH_SIZE = get_int("INGEST_UPSERT_BATCH_SIZE", 64)
 EMBED_MAX_CHARS = get_int("EMBED_MAX_CHARS", 4000)
+# How long a passed embedder check of a collection is trusted before Qdrant is asked again
+# (a collection can be dropped and recreated by another writer meanwhile). Same name as rag-chat's.
+EMBEDDER_CHECK_TTL_S = get_int("EMBEDDER_CHECK_TTL_S", 60)
 
 # Each path has exactly one embedder. Text always goes through Ollama because rag-chat embeds
 # its queries there (one vector space, one place it's decided); code always goes through
@@ -309,7 +313,7 @@ def _doc_identity(doc: Dict[str, Any], *, is_code: bool, text_collection: str,
         return (QDRANT_COLLECTION_CODE, source, "doc_id", doc_id, None)
     path = doc.get("path") or ""
     if path:
-        return (QDRANT_COLLECTION_CODE, source, "path", path, doc.get("repo"))
+        return (QDRANT_COLLECTION_CODE, source, "path", path, doc.get("repo") or None)
     return None
 
 
@@ -333,7 +337,11 @@ def identity_filter(source: Optional[str], field: str, value: str, repo: Optiona
         if repo:
             must.append(qm.FieldCondition(key="repo", match=qm.MatchValue(value=repo)))
         else:
-            must.append(qm.IsEmptyCondition(is_empty=qm.PayloadField(key="repo")))
+            # No repo: null, absent, or "" (stored as given before ingest normalised it to null).
+            must.append(qm.Filter(should=[
+                qm.IsEmptyCondition(is_empty=qm.PayloadField(key="repo")),
+                qm.FieldCondition(key="repo", match=qm.MatchValue(value="")),
+            ]))
     return qm.Filter(must=must)
 
 
@@ -352,17 +360,23 @@ async def ensure_payload_indexes(q: AsyncQdrantClient, collection: str, fields: 
 
 
 async def _delete_matching(q: AsyncQdrantClient, collection: str, flt: qm.Filter) -> int:
+    # Qdrant's delete doesn't return a count, so it is counted first. Both run under the
+    # identity locks, so no write from this process lands in between.
     n = (await q.count(collection_name=collection, count_filter=flt, exact=True)).count
     if n:
         await q.delete(collection_name=collection, points_selector=qm.FilterSelector(filter=flt), wait=True)
     return n
 
 
-async def _prune_replaced(q: AsyncQdrantClient, state: Dict[str, Any]) -> int:
-    """Delete each written identity's older points that this request didn't write. Returns the count."""
+async def _prune_replaced(q: AsyncQdrantClient, state: Dict[str, Any], only: Optional[str] = None) -> int:
+    """Delete each written identity's older points that this request didn't write. Returns the count.
+
+    ``only`` limits it to the identities of one collection."""
     pruned = 0
     exists: Dict[str, bool] = {}
     for (collection, source, field, value, repo), keep in state["written"].items():
+        if only is not None and collection != only:
+            continue
         if collection not in exists:
             exists[collection] = await _collection_exists(q, collection)
         if not exists[collection]:
@@ -380,12 +394,18 @@ async def _prune_replaced(q: AsyncQdrantClient, state: Dict[str, Any]) -> int:
     return pruned
 
 
-async def delete_docs(doc_ids: List[str], *, source: Optional[str], collection: str,
+async def delete_docs(doc_ids: List[str], *, source: str, collection: str,
                       paths: Optional[List[str]] = None, repo: Optional[str] = None) -> Dict[str, Any]:
     """Remove every point of the given doc ids (for ``source``) from ``collection``.
 
     ``paths`` (code collection only) removes docs that were ingested without an id, keyed by
-    ``repo`` + ``path``."""
+    ``repo`` + ``path``; no ``repo`` (None or "") matches only points stored without one, never
+    every repo. ``source`` is required, so a delete never reaches another sender's docs.
+    ``docs``/``paths`` in the result count the distinct ids/paths asked for, found or not;
+    ``deleted`` counts the points removed."""
+    if not isinstance(source, str) or not source.strip():
+        raise IngestRequestError("delete needs a source: it scopes which sender's docs are removed")
+    repo = repo or None
     doc_ids = list(dict.fromkeys(doc_ids))
     paths = list(dict.fromkeys(paths or []))
     identities: List[Identity] = [(collection, source, "doc_id", d, None) for d in doc_ids]
@@ -413,7 +433,9 @@ async def delete_docs(doc_ids: List[str], *, source: Optional[str], collection: 
 # one embedder's vectors: rag-ingest refuses to add to a collection labelled by another, and
 # rag-chat refuses to search one. Points from before the label are unlabelled and accepted.
 
-_EMBEDDER_OK: set = set()  # (collection, embedder) pairs already checked in this process
+# (collection, embedder, strict) -> monotonic time of the last passed check of an existing collection.
+_EMBEDDER_OK: Dict[Tuple[str, str, bool], float] = {}
+_MAX_LABELS_LISTED = 10
 
 
 def other_embedders_filter(embedder: str, *, strict: bool = False) -> qm.Filter:
@@ -427,21 +449,47 @@ def other_embedders_filter(embedder: str, *, strict: bool = False) -> qm.Filter:
 async def _check_embedder(q: AsyncQdrantClient, collection: str, embedder: str, *,
                           strict: Optional[bool] = None) -> None:
     strict = EMBEDDER_STRICT if strict is None else strict
-    if (collection, embedder, strict) in _EMBEDDER_OK:
+    key = (collection, embedder, strict)
+    checked = _EMBEDDER_OK.get(key)
+    if checked is not None and time.monotonic() - checked < EMBEDDER_CHECK_TTL_S:
         return
-    if await _collection_exists(q, collection):
-        flt = other_embedders_filter(embedder, strict=strict)
-        n = (await q.count(collection_name=collection, count_filter=flt, exact=True)).count
-        if n:
-            pts, _ = await q.scroll(collection_name=collection, scroll_filter=flt, limit=20,
-                                    with_payload=["embedder"], with_vectors=False)
-            found = sorted({str((p.payload or {}).get("embedder") or "(unlabelled)") for p in pts})
-            raise EmbedderMismatchError(
-                f"collection {collection!r} holds {n} point(s) embedded by {', '.join(found)}; this "
-                f"rag-ingest embeds with {embedder}. Their vectors aren't comparable: point "
-                f"EMBED_MODEL back at the model that wrote the collection, or use a new collection."
-            )
-    _EMBEDDER_OK.add((collection, embedder, strict))
+    if not await _collection_exists(q, collection):
+        # Not cached: whoever creates it first (maybe another embedder) decides, so look again next time.
+        _EMBEDDER_OK.pop(key, None)
+        return
+    flt = other_embedders_filter(embedder, strict=strict)
+    n = (await q.count(collection_name=collection, count_filter=flt, exact=True)).count
+    if n:
+        found = await _other_labels(q, collection, flt)
+        raise EmbedderMismatchError(
+            f"collection {collection!r} holds {n} point(s) embedded by {', '.join(found)}; this "
+            f"rag-ingest embeds with {embedder}. Their vectors aren't comparable: point "
+            f"EMBED_MODEL back at the model that wrote the collection, or use a new collection."
+        )
+    _EMBEDDER_OK[key] = time.monotonic()
+
+
+async def _other_labels(q: AsyncQdrantClient, collection: str, flt: qm.Filter) -> List[str]:
+    """Every distinct ``embedder`` label among the points ``flt`` matches (up to
+    _MAX_LABELS_LISTED): one point per label, each query excluding the labels already found."""
+    must_not = list(flt.must_not or [])
+    found: List[str] = []
+    for _ in range(_MAX_LABELS_LISTED):
+        pts, _ = await q.scroll(collection_name=collection, scroll_filter=qm.Filter(must_not=must_not),
+                                limit=1, with_payload=["embedder"], with_vectors=False)
+        if not pts:
+            return sorted(found)
+        label = (pts[0].payload or {}).get("embedder")
+        if label is None:
+            found.append("(unlabelled)")
+            must_not.append(qm.IsEmptyCondition(is_empty=qm.PayloadField(key="embedder")))
+        elif isinstance(label, (str, int)) and not isinstance(label, bool):
+            found.append(str(label))
+            must_not.append(qm.FieldCondition(key="embedder", match=qm.MatchValue(value=label)))
+        else:  # a label no match condition can exclude: name it once and stop
+            found.append(repr(label))
+            break
+    return sorted(found) + ["..."]
 
 
 # ---- Per-doc ingest helpers --------------------------------------------------
@@ -484,6 +532,10 @@ async def _ingest_text_doc(
 
     # Leave room for the task prefix so a full-size chunk isn't truncated to fit it.
     effective_max = (EMBED_MAX_CHARS if EMBED_MAX_CHARS > 0 else 4000) - len(TEXT_DOC_PREFIX)
+    if effective_max <= 0:
+        # The prefix eats the whole limit. The client then bounds each body at EMBED_MIN_CHARS,
+        # so chunk at that size too; a non-positive size would make the whole doc one chunk.
+        effective_max = max(1, EMBED_MIN_CHARS)
     effective_chunk_size = min(CHUNK_SIZE if CHUNK_SIZE > 0 else effective_max, effective_max)
     effective_overlap = max(0, min(CHUNK_OVERLAP, max(0, effective_chunk_size - 1)))
     state["effective_chunk_size"] = effective_chunk_size
@@ -494,15 +546,17 @@ async def _ingest_text_doc(
     if not chunks:
         return
 
-    # Embed one-by-one so the client's per-chunk shrink-on-overflow still works, under one GPU lease
-    # for the document (text_embed_lease; nothing when no broker is configured).
+    # Embed one-by-one so a context overflow only shrinks its own chunk, under one GPU lease
+    # for the document (text_embed_lease; nothing when no broker is configured). The client
+    # shrinks by keeping the chunk's start (truncated_chunks), and gives up below EMBED_MIN_CHARS.
     async with text_embed_lease():
         for idx, chunk in enumerate(chunks):
             try:
                 res = await _text_client.embed([chunk], profile="text")
             except ContextOverflowError:
-                # Still too long after the client shrank it: skip the chunk and report the doc
-                # as incomplete (skipped_chunks, incomplete_docs). Any other error fails the request.
+                # Too long even at EMBED_MIN_CHARS: the chunk is not ingested (its text is lost to
+                # search) and the doc is reported incomplete (skipped_chunks, incomplete_docs).
+                # Any other error fails the request.
                 state["skipped_chunks"] += 1
                 _mark_incomplete(state, doc)
                 continue
@@ -547,10 +601,12 @@ async def _ingest_code_doc(
 
     path = doc.get("path") or ""
     language = doc.get("language") or language_for_path(path) or "text"
-    repo = doc.get("repo")
+    repo = doc.get("repo") or None  # "" is no repo, as in its identity
     commit_sha = doc.get("commit_sha")
 
-    code_chunks: List[CodeChunk] = chunk_code(text, language)
+    # A window over a long blank stretch is whitespace only: embedders refuse blank input
+    # (see EmbeddingClient), and it carries nothing to search for.
+    code_chunks: List[CodeChunk] = [c for c in chunk_code(text, language) if c.text.strip()]
     if not code_chunks:
         return
 
@@ -687,9 +743,12 @@ async def ingest_docs(
                 ingest_one = _ingest_code_doc if is_code else _ingest_text_doc
                 await ingest_one(q, doc, source=source, tags=tags, state=state, identity=identity)
             # Nothing is written until every doc is embedded; only then are old versions retired.
-            await _upsert_staged(q, state, text_collection)
-            await _upsert_staged(q, state, QDRANT_COLLECTION_CODE)
-            pruned = await _prune_replaced(q, state)
+            # Each collection is pruned right after its own upsert: Qdrant has no transaction across
+            # collections, so a failed code upsert must not leave the text docs with two versions.
+            pruned = 0
+            for coll in (text_collection, QDRANT_COLLECTION_CODE):
+                await _upsert_staged(q, state, coll)
+                pruned += await _prune_replaced(q, state, only=coll)
     finally:
         await q.close()
 

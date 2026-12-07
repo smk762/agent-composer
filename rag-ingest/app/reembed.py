@@ -149,14 +149,25 @@ async def sync(src: str, dst: str, *, scheme: str, dry_run: bool = False, batch:
             await q.close()
 
 
+def _positive_int(value: str) -> int:
+    try:
+        n = int(value)
+    except ValueError:
+        n = 0
+    if n < 1:
+        raise argparse.ArgumentTypeError(f"must be a positive integer, not {value!r}")
+    return n
+
+
 def main(argv: Optional[List[str]] = None) -> int:
-    ap = argparse.ArgumentParser(prog="python -m app.reembed", description=__doc__.split("\n\n")[0])
+    # __doc__ is None under python -OO.
+    ap = argparse.ArgumentParser(prog="python -m app.reembed", description=(__doc__ or "").split("\n\n")[0])
     ap.add_argument("--src", required=True, help="collection to read (its points' stored text)")
     ap.add_argument("--dst", required=True, help="collection to fill/sync (created if missing)")
     ap.add_argument("--prefixes", default=EMBED_TASK_PREFIXES, choices=sorted(PREFIX_SCHEMES),
                     help="task-prefix scheme to embed dst with (default: EMBED_TASK_PREFIXES)")
     ap.add_argument("--dry-run", action="store_true", help="print the plan, write nothing")
-    ap.add_argument("--batch", type=int, default=64)
+    ap.add_argument("--batch", type=_positive_int, default=64, help="points per upsert (default 64)")
     args = ap.parse_args(argv)
     try:
         result = asyncio.run(sync(args.src, args.dst, scheme=args.prefixes, dry_run=args.dry_run, batch=args.batch))

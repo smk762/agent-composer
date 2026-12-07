@@ -125,7 +125,7 @@ Composer runs no voice engines (#81, `voice.md`): argus-echo runs them from its 
 | `QDRANT_COLLECTION_CODE` | `code_audit` | Code-path collection (named vectors). rag-chat's repair loop searches it too, so both services get it from the same variable |
 | `EMBED_BACKEND_URL` | `http://infinity:7997` | Infinity endpoint (code path) |
 | `EMBED_MODEL` | `nomic-embed-text` | Text-path embedding model, always served by Ollama. rag-chat embeds queries with the same Ollama model, so set it identically in both services. (`EMBED_BACKEND` is retired: it is ignored, with a warning, if set to anything but `ollama`.) |
-| `EMBEDDER_CHECK_TTL_S` | `60` | rag-chat: how often the RAG collection's `embedder` labels are re-checked |
+| `EMBEDDER_CHECK_TTL_S` | `60` | rag-chat: how often the RAG collection's `embedder` labels are re-checked. rag-ingest: how long a passed check of a collection it writes to is trusted (a missing collection is never cached) |
 | `EMBED_TASK_PREFIXES` | `none` | Both services: `nomic` embeds chunks as `search_document: …` and queries as `search_query: …`. Changes the vector space, so migrate with `python -m app.reembed` rather than flipping it on a populated collection (see docs/api.md). |
 | `EMBEDDER_STRICT` | `0` | Both services: `1` treats points without an `embedder` label as a mismatch |
 | `EMBED_MODEL_CODE` | `nomic-ai/CodeRankEmbed` | Code-path embedding model (also preloaded by the `infinity` service). rag-chat embeds repair code-search queries with it, so both services share it |
@@ -133,8 +133,8 @@ Composer runs no voice engines (#81, `voice.md`): argus-echo runs them from its 
 | `HYBRID_SPARSE` | `0` | `1` adds a `bm25` sparse vector to code points |
 | `INGEST_CHUNK_SIZE` / `INGEST_CHUNK_OVERLAP` | `1000` / `120` | Text-path window, in characters |
 | `CODE_CHUNK_MIN_CHARS` / `CODE_CHUNK_MAX_CHARS` | `120` / `3000` | Code-path chunk bounds |
-| `EMBED_MAX_CHARS` / `EMBED_MIN_CHARS` | `4000` / `200` | Embedder input bounds |
-| `EMBED_TIMEOUT_S` / `EMBED_RETRIES` | `120` / `6` | |
+| `EMBED_MAX_CHARS` / `EMBED_MIN_CHARS` | `4000` / `200` | Embedder input bounds. A text chunk the model still rejects as too long is embedded from its start, halved until it fits down to `EMBED_MIN_CHARS` (`truncated_chunks`); one that doesn't fit even then is skipped (`skipped_chunks`, `incomplete_docs`) |
+| `EMBED_TIMEOUT_S` | `120` | |
 | `INGEST_UPSERT_BATCH_SIZE` | `64` | |
 | `INGEST_NONCE_STORE` | `sqlite` | `sqlite` (`INGEST_NONCE_DB`, default `/data/nonces.db`) or `redis` (`INGEST_REDIS_URL`, `INGEST_NONCE_KEY_PREFIX`). With `redis` unreachable, signed requests and `/health` answer 503 until it is back |
 | `INGEST_NONCE_ALLOW_SQLITE_FALLBACK` | `0` | `1`: if Redis is unreachable at startup, fall back to this node's SQLite store (not shared between replicas; logged as an error, `/health` says `sqlite-fallback`) |
