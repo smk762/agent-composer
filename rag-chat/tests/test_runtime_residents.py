@@ -267,6 +267,13 @@ class OllamaEvictTest(unittest.TestCase):
         r = self.client.post("/api/runtime/ollama/evict", json={})
         self.assertEqual(r.json()["evicted"], ["qwen2.5:7b", "llama3:latest"])
 
+    def test_a_blank_model_is_refused_not_evict_all(self) -> None:
+        # pack a7f1bf16cf: "  " meant one model; it must not unload every resident model.
+        for model in ("", "   "):
+            r = self.client.post("/api/runtime/ollama/evict", json={"model": model})
+            self.assertEqual(r.status_code, 422, repr(model))
+        self.assertEqual(self.generated, [])
+
     def test_a_failure_partway_reports_what_was_already_evicted(self) -> None:
         async def failing_second(path, payload, *, timeout=None):
             if payload["model"] == "llama3:latest":
@@ -345,6 +352,44 @@ class OllamaWakeAndErrorsTest(unittest.TestCase):
         with self._client_raising(httpx.RemoteProtocolError("dropped")):
             r = self.client.post("/api/runtime/ollama/wake", json={})
         self.assertEqual(r.status_code, 503)
+
+    def _client_answering(self, response):
+        class _Answering:
+            def __init__(self, *a, **kw):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *e):
+                return False
+
+            async def get(self, url, **kw):
+                return response(url)
+
+            post = get
+
+        return patch.object(runtime.httpx, "AsyncClient", _Answering)
+
+    def test_a_non_json_2xx_is_a_502(self) -> None:
+        # packs 4efc24a107 (_infinity_get), f7d7140d25 (_infinity_post): a proxy page with a 200.
+        html = lambda url: httpx.Response(200, text="<html>restarting</html>")
+        calls = (("get", "/api/runtime/infinity/status", "Infinity"),
+                 ("post", "/api/runtime/infinity/evict", "Infinity"),
+                 ("post", "/api/runtime/infinity/wake", "Infinity"),
+                 ("get", "/api/runtime/ollama/status", "Ollama"),
+                 ("post", "/api/runtime/ollama/wake", "Ollama"))
+        with self._client_answering(html):
+            client = TestClient(self.client.app, raise_server_exceptions=False)
+            for method, path, service in calls:
+                r = getattr(client, method)(path, **({"json": {}} if path.endswith("ollama/wake") else {}))
+                self.assertEqual(r.status_code, 502, path)
+                self.assertEqual(r.json()["detail"], f"{service} returned an unreadable answer", path)
+
+    def test_an_empty_2xx_is_still_an_empty_object(self) -> None:
+        with self._client_answering(lambda url: httpx.Response(200)):
+            r = self.client.post("/api/runtime/infinity/evict")
+        self.assertEqual((r.status_code, r.json()), (200, {}))
 
     def test_infinity_timeout_is_a_504(self) -> None:
         with self._client_raising(httpx.ConnectTimeout("slow")):

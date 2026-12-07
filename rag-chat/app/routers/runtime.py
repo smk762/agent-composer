@@ -34,6 +34,19 @@ class RuntimeModelRequest(BaseModel):
     model: Optional[str] = None
 
 
+def _json_body(response: httpx.Response, service: str) -> Dict[str, Any]:
+    """A 2xx body as a JSON object ({} when empty); anything else (a proxy's HTML page) is a 502."""
+    if not response.content:
+        return {}
+    try:
+        body = response.json()
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        raise HTTPException(502, detail=f"{service} returned an unreadable answer")
+    return body
+
+
 async def _ollama_post(path: str, payload: Dict[str, Any], *, timeout: int = OLLAMA_TIMEOUT) -> Dict[str, Any]:
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
@@ -44,7 +57,7 @@ async def _ollama_post(path: str, payload: Dict[str, Any], *, timeout: int = OLL
         raise HTTPException(503, detail="Ollama unreachable")
     if response.status_code >= 400:
         raise upstream_error(response, "Ollama")
-    return response.json() if response.content else {}
+    return _json_body(response, "Ollama")
 
 
 async def _ollama_get(path: str, *, timeout: int = 30) -> Dict[str, Any]:
@@ -57,7 +70,7 @@ async def _ollama_get(path: str, *, timeout: int = 30) -> Dict[str, Any]:
         raise HTTPException(503, detail="Ollama unreachable")
     if response.status_code >= 400:
         raise upstream_error(response, "Ollama")
-    return response.json() if response.content else {}
+    return _json_body(response, "Ollama")
 
 
 def _loaded_ollama_models(body: Dict[str, Any]) -> List[str]:
@@ -100,8 +113,11 @@ def _same_model(a: str, b: str) -> bool:
 async def ollama_evict(req: RuntimeModelRequest):
     # Always look at what is loaded: an empty-prompt generate for a model that isn't
     # resident would load it (pushing others out) only to drop it again.
+    requested = (req.model or "").strip()
+    if req.model is not None and not requested:
+        # A blank name is a malformed request for one model, not a request to evict them all.
+        raise HTTPException(422, detail="model must name a model; omit it to evict every loaded model")
     loaded = _loaded_ollama_models(await _ollama_get("/api/ps"))
-    requested = req.model.strip() if req.model else ""
     models = [m for m in loaded if _same_model(m, requested)] if requested else loaded
     evicted: List[str] = []
     for model in models:
@@ -141,7 +157,7 @@ async def _infinity_get(path: str, *, wake: bool = False) -> Dict[str, Any]:
         raise HTTPException(503, detail="Infinity unreachable")
     if response.status_code >= 400:
         raise upstream_error(response, "Infinity")
-    return response.json() if response.content else {}
+    return _json_body(response, "Infinity")
 
 
 async def _infinity_post(path: str) -> Dict[str, Any]:
@@ -154,7 +170,7 @@ async def _infinity_post(path: str) -> Dict[str, Any]:
         raise HTTPException(503, detail="Infinity unreachable")
     if response.status_code >= 400:
         raise upstream_error(response, "Infinity")
-    return response.json() if response.content else {}
+    return _json_body(response, "Infinity")
 
 
 @router.get("/infinity/status")
