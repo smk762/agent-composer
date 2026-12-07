@@ -29,6 +29,31 @@ class IssueApiKeyTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((found.user_id, found.name), ("argus-iris", "iris broker"))
             self.assertIsNone(await _api_key_from_token(db, secret + "x"))
 
+    async def test_lookup_stamps_last_used_at_most_once_per_window(self) -> None:
+        from datetime import timedelta
+
+        from app import auth
+
+        async with self.Session() as db:
+            _, secret = await issue_api_key(db, "u")
+            commits = 0
+            real_commit = db.commit
+
+            async def counting_commit():
+                nonlocal commits
+                commits += 1
+                await real_commit()
+
+            db.commit = counting_commit
+            first = await _api_key_from_token(db, secret)
+            self.assertIsNotNone(first.last_used_at)
+            for _ in range(3):
+                await _api_key_from_token(db, secret)
+            self.assertEqual(commits, 1)  # lookups inside the window don't write
+            first.last_used_at = first.last_used_at - auth._LAST_USED_RESOLUTION - timedelta(seconds=1)
+            await _api_key_from_token(db, secret)
+            self.assertEqual(commits, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

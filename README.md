@@ -238,7 +238,7 @@ Simple form to submit chunks for embedding and upserting to qdrant.
 - **[docs/integration-guide.md](docs/integration-guide.md)**: calling the stack from another host (LAN or Cloudflare Access), with ready-to-copy client snippets.
 
 ### `rag-chat`
-**Auth:** chat, history, API-key, generation, provider and runtime routes need `Authorization: Bearer <key>` (create one at `/ui/api-keys`), a Cloudflare Access identity, or `DEV_AUTH_BYPASS=1`. Destructive and git actions also need auth: `DELETE /api/voice/clones/{id}`, `PUT /api/pipeline/labels`, and `/api/repair/run` with `apply` or `git_ops.enabled`. The rest of the guard, voice, pipeline and repair APIs and `/metrics` are **unauthenticated**, so keep rag-chat on loopback or a trusted network, or behind Access.
+**Auth:** every generative, cost-bearing or state-changing route needs `Authorization: Bearer <key>` (create one at `/ui/api-keys`), a verified Cloudflare Access identity, or `DEV_AUTH_BYPASS=1` (local dev only; ignored when `CF_ACCESS_TEAM_DOMAIN` or `CF_ACCESS_AUD` is set). That covers chat, history, API keys, generation, providers, runtime, guard checks, all voice synthesis/transcription/analysis and clone routes, the pipeline stages and `classify`, and every repair run and job lookup. Only health and status reads are open: `/health`, `/models`, `/metrics` (for the Prometheus scrape; keep it off the public tunnel), `/api/guard/categories`, `/api/guard/policy`, `/api/voice/engines`, `/api/pipeline/status`, `GET /api/pipeline/labels`, and the UI HTML pages (their API calls send the saved key, or the Access cookie).
 
 - `GET /health`, `GET /models`, `GET /metrics`
 - `POST /chat`: OpenAI-style chat with `model`, `conversation_id`, `tools`, `temperature`, `max_tokens` and `stream` (SSE ending in `[DONE]`). Returns `choices`, `usage` and `conversation_id`, and persists the conversation.
@@ -279,7 +279,7 @@ Example request body:
 ### `rag-ingest`
 - `GET /health`
 - `POST /ingest` → verifies signature + replay-protects nonce, optionally decrypts, then chunks → embeds → upserts into Qdrant
-- UI: `GET /ui/ingest` for a minimal in-browser form that signs requests client-side (enter your shared secret locally; keep access limited). Works only when `INGEST_REQUIRE_ENCRYPTION=0`; for encrypted envelopes you must call the API with your own client.
+- No browser UI: signing needs `INGEST_SHARED_SECRET`, which must never be typed into or shipped in a web page. Call the API from a client (`scripts/ingest_code.py`, `scripts/example_tool_calling_client.py`).
 
 Example curl (local default port 9050 — replace headers with a real signature):
 

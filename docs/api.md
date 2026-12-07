@@ -10,11 +10,11 @@ Routes marked **auth** below resolve a user in this order (`rag-chat/app/auth.py
 
 1. `Authorization: Bearer <key>`: an API key created at `/ui/api-keys` or via `POST /api-keys`. An unknown or revoked key returns `401 Invalid API key`.
 2. A Cloudflare Access JWT: the `Cf-Access-Jwt-Assertion` header, else the `CF_Authorization` cookie. rag-chat checks its signature against `https://<CF_ACCESS_TEAM_DOMAIN>/cdn-cgi/access/certs`, its audience (`CF_ACCESS_AUD`, the Access app's AUD tag), issuer and expiry, and the token's `email` claim becomes the user id. A bad token returns 401. The `Cf-Access-Authenticated-User-Email` header is never trusted alone: sent without a token it returns 401. If either setting is unset, Access tokens are refused.
-3. `DEV_AUTH_BYPASS=1`: no credentials needed. The user id is `DEV_DEFAULT_USER` (default `dev@example.com`), or the `X-Dev-User` header when it names a user listed in `DEV_AUTH_USERS` (any other value is a 403). **Use this for local development only.** With it on, anyone who can reach the port is authenticated.
+3. `DEV_AUTH_BYPASS=1`: no credentials needed. The user id is `DEV_DEFAULT_USER` (default `dev@example.com`), or the `X-Dev-User` header when it names a user listed in `DEV_AUTH_USERS` (any other value is a 403). **Use this for local development only.** With it on, anyone who can reach the port is authenticated. It is ignored (an error is logged at startup) when `CF_ACCESS_TEAM_DOMAIN` or `CF_ACCESS_AUD` is set.
 
-Otherwise the route returns `401 Authentication required`. `GET /health` reports which mode is active (`"auth": "dev-bypass"` or `"access/api-key"`).
+Otherwise the route returns `401 Authentication required`.
 
-> **Open routes.** Routes marked **open** have no auth dependency: the guard API, read-only and generative voice, pipeline and repair calls, `/models`, `/metrics` and the HTML UI pages. Anyone who can reach the port can call them, so keep rag-chat on loopback or a trusted LAN, or put it behind Cloudflare Access. Destructive and git actions always need auth: creating, importing, downloading or deleting a voice clone, replacing the pipeline label set, and repair runs with `apply` or `git_ops.enabled`.
+> **Open routes.** Every generative, cost-bearing or state-changing route needs auth: guard checks, voice synthesis, transcription, clip analysis and clone/speaker listing, every pipeline stage and `classify` (on the default model too), and every repair run and job lookup. Routes marked **open** have no auth dependency and are limited to health and status reads: `/health`, `/models`, `/metrics` (left open for the Prometheus scrape; keep it off the public tunnel), `/api/guard/categories`, `/api/guard/policy`, `/api/voice/engines`, `/api/voice/health`, `/api/pipeline/status`, `GET /api/pipeline/labels`, and the HTML UI pages. The pages' own API calls send the API key saved at `/ui/api-keys`, and behind Cloudflare Access the `CF_Authorization` cookie authenticates them too.
 
 ### rag-ingest
 
@@ -28,7 +28,7 @@ Otherwise the route returns `401 Authentication required`. `GET /health` reports
 
 | Method | Path | Auth | Notes |
 |---|---|---|---|
-| GET | `/health` | open | `{ok, model, auth, embedder}`; `embedder` is the last check of the RAG collection (see below), `null` before the first |
+| GET | `/health` | open | `{ok, model, embedder}`; `embedder` is the last check of the RAG collection (see below), `null` before the first |
 | GET | `/models` | open | Ollama chat models (embedding models filtered out); names are tag-qualified, e.g. `llama3.2:3b` |
 | GET | `/conversations` | auth | The caller's conversations |
 | POST | `/conversations` | auth | Create an empty conversation |
@@ -154,7 +154,7 @@ SingGuard content-safety checks, proxied to argus-retina's SingGuard server (`GU
 
 | Method | Path | Auth | Notes |
 |---|---|---|---|
-| POST | `/api/guard/check` | open | See below |
+| POST | `/api/guard/check` | auth | See below |
 | GET | `/api/guard/categories` | open | Default rule taxonomy |
 | GET | `/api/guard/policy` | open | Default policy text and supported `thinking` modes |
 
@@ -170,14 +170,14 @@ Proxies to argus-echo's Whisper and a registry of TTS engines (echo's XTTS, Miso
 |---|---|---|---|
 | GET | `/api/voice/engines` | open | Configured engines and the default |
 | GET | `/api/voice/health` | open | Fans out to Whisper and every engine |
-| POST | `/api/voice/transcribe` | open | multipart `audio`, `?language=` → text |
-| POST | `/api/voice/synthesise` | open | JSON `{text, engine?, voice_clone_id?, speaker?, emotion="neutral", language="en", speed?, pause_ms?}` → audio URL |
-| POST | `/api/voice/synthesise/stream` | open | Same fields → SSE, one WAV per sentence |
-| POST | `/api/voice/synthesise/pcm` | open | Raw 24 kHz float32 PCM stream (XTTS only) |
-| GET | `/api/voice/speakers` | open | Built-in speakers |
-| POST | `/api/voice/analyze` | open | multipart `audio` (one or more clips) → per-clip scores and a recommended subset |
+| POST | `/api/voice/transcribe` | auth | multipart `audio`, `?language=` → text |
+| POST | `/api/voice/synthesise` | auth | JSON `{text, engine?, voice_clone_id?, speaker?, emotion="neutral", language="en", speed?, pause_ms?}` → audio URL |
+| POST | `/api/voice/synthesise/stream` | auth | Same fields → SSE, one WAV per sentence |
+| POST | `/api/voice/synthesise/pcm` | auth | Raw 24 kHz float32 PCM stream (XTTS only) |
+| GET | `/api/voice/speakers` | auth | Built-in speakers |
+| POST | `/api/voice/analyze` | auth | multipart `audio` (one or more clips) → per-clip scores and a recommended subset |
 | POST | `/api/voice/clone` | auth | multipart `audio` (one or more), `voice_name`, `companion_id?`, `reference_text?`, `replace?`. Writes a clone (biometric data) into the engine's clone store; the `/ui/voice-clone` page sends the key saved at `/ui/api-keys`. An id the engine already lists is a 409 unless `replace=true`. `companion_id` is `[A-Za-z0-9_-]{1,64}`, else 400 (also on download/delete). At most `VOICE_MAX_CLIPS` clips of `VOICE_CLIP_MAX_BYTES` each (413) |
-| GET | `/api/voice/clones` | open | Stored clones |
+| GET | `/api/voice/clones` | auth | Stored clones |
 | POST | `/api/voice/clones/import` | auth | multipart `archive`, `voice_name?`, `companion_id?`. Writes into the engine's clone store. Composer forwards the archive unopened; argus-echo's engine validates and extracts its members. The `/ui/voice-clone` page sends the key saved at `/ui/api-keys`. |
 | GET | `/api/voice/clones/{companion_id}/download` | auth | Clone archive (biometric data). The `/ui/voice-clone` page fetches it with the saved key. |
 | DELETE | `/api/voice/clones/{companion_id}` | auth | Permanent. The `/ui/voice-clone` page sends the key saved at `/ui/api-keys`. |
@@ -192,10 +192,10 @@ Reverse proxy to the ModernBERT sidecar, plus LLM helpers for character-dialogue
 | POST | `/api/pipeline/load` \| `/evict` \| `/unload` | auth | Move the model between `gpu`, `cpu` and `unloaded` (it shares the GPU, so a user is needed) |
 | GET | `/api/pipeline/labels` | open | Current zero-shot label set |
 | PUT | `/api/pipeline/labels` | auth | Replace the label set: `{labels: [...]}` |
-| POST | `/api/pipeline/classify` | open | `{text, context?, top_k?, threshold?}` |
-| POST | `/api/pipeline/overlay` | open | `{character_name, character_persona, character_state?, labels, scores, turns?, model?}` → a style directive |
-| POST | `/api/pipeline/brain` | open | `{character_name, character_persona, style_directive, labels, turns?, message, model?}` → a reply plan |
-| POST | `/api/pipeline/prose` | open | `{character_name, style_directive, skeleton, turns?, message, model?}` → the final reply |
+| POST | `/api/pipeline/classify` | auth | `{text, context?, top_k?, threshold?}` |
+| POST | `/api/pipeline/overlay` | auth | `{character_name, character_persona, character_state?, labels, scores, turns?, model?}` → a style directive |
+| POST | `/api/pipeline/brain` | auth | `{character_name, character_persona, style_directive, labels, turns?, message, model?}` → a reply plan |
+| POST | `/api/pipeline/prose` | auth | `{character_name, style_directive, skeleton, turns?, message, model?}` → the final reply |
 
 ### Repair (`routers/repair.py`)
 
@@ -203,8 +203,8 @@ Runs a multi-model agentic repair loop (fixer → critic → adversary), validat
 
 | Method | Path | Auth | Notes |
 |---|---|---|---|
-| POST | `/api/repair/run` | open / auth | SSE stream; events: `started`, `pack_loaded`, `iteration`, `warning`, `error`, `complete`. **Auth is required when `apply: true` or `git_ops.enabled`**, and the call fails with 401 before any work starts. Review, suggest and temp-copy `auto_fix` runs stay open. 503 when 200 jobs are already running. |
-| GET | `/api/repair/jobs/{job_id}` | open | Job state; the job keeps running if the SSE client disconnects, so poll this for the outcome |
+| POST | `/api/repair/run` | auth | SSE stream; events: `started`, `pack_loaded`, `iteration`, `warning`, `error`, `complete`. Every run needs a user, read-only ones (review, suggest, temp-copy `auto_fix`) too; without one it is a 401 before any work starts. 503 when 200 jobs are already running. |
+| GET | `/api/repair/jobs/{job_id}` | auth | Job state; the job keeps running if the SSE client disconnects, so poll this for the outcome |
 
 Key fields (`app/repair/models.py`): `repo`, `diff` or `compare_branch`, `pack_id` (an ai-code-auditor pack; `repo` may then be omitted), `audit_api_base`, `errors`, `mode` (`auto_fix`, `review` or `suggest`), `apply`, `git_ops`, `fix_model`, `critique_model`, `adversarial_model`, `max_iterations` (1–10, default 3), `validate_tests`.
 
@@ -212,7 +212,7 @@ Key fields (`app/repair/models.py`): `repo`, `diff` or `compare_branch`, `pack_i
 
 Only a patch that no validation rejected is applied: `complete.final_patch` is the last such patch (else the last one proposed, with `patch_validated: false`), and an `apply` run without one applies nothing and says so in `error`. The pack's `resolved` callback fires only after that validated patch was applied.
 
-> **Audit URLs:** `audit_api_base` and `audit_api_url` are supplied by the client, and the server sends requests to them (pack fetch, status callback, patch validation, git ops). Each must be an `http(s)` URL whose `host:port` matches a configured audit API (`AUDIT_API_URL`, `AI_AUDIT_PUBLIC_BASE_URL`) or an `AUDIT_API_ALLOWED_HOSTS` entry (named hosts only: there is no wildcard); link-local hosts are always refused. Anything else is a **422** before any work. Each fetch resolves the host itself and connects to the address it checked, refusing link-local ones, so a name re-pointed mid-job (DNS rebinding) can't reach cloud metadata. Read-only runs are unauthenticated and allow-listed loopback/LAN hosts stay reachable, so expose this route only to trusted callers. `ai-audit repair` sends its token as a Bearer key, so set it to a rag-chat API key for `apply` runs.
+> **Audit URLs:** `audit_api_base` and `audit_api_url` are supplied by the client, and the server sends requests to them (pack fetch, status callback, patch validation, git ops). Each must be an `http(s)` URL whose `host:port` matches a configured audit API (`AUDIT_API_URL`, `AI_AUDIT_PUBLIC_BASE_URL`) or an `AUDIT_API_ALLOWED_HOSTS` entry (named hosts only: there is no wildcard); link-local hosts are always refused. Anything else is a **422** before any work. Each fetch resolves the host itself and connects to the address it checked, refusing link-local ones, so a name re-pointed mid-job (DNS rebinding) can't reach cloud metadata. Every run needs a user, and allow-listed loopback/LAN hosts stay reachable, so issue keys only to trusted callers. `ai-audit repair` sends its token as a Bearer key, so set it to a rag-chat API key.
 
 ### Runtime controls (`routers/runtime.py`)
 
@@ -232,7 +232,7 @@ All routes require **auth**.
 
 ### Metrics
 
-`GET /metrics` (open) returns Prometheus request counters and latency histograms (`app/metrics.py`).
+`GET /metrics` (open, for the Prometheus scrape) returns request counters and latency histograms (`app/metrics.py`). Keep it off the public tunnel.
 
 ### UI pages (`routers/ui.py`)
 
@@ -257,9 +257,10 @@ These are server-rendered HTML pages. The pages themselves are open, and the API
 | Method | Path | Auth | Notes |
 |---|---|---|---|
 | GET | `/health` | open | |
-| GET | `/ui/ingest` | open | Browser form that signs requests client-side. It only works when `INGEST_REQUIRE_ENCRYPTION=0`. |
 | POST | `/ingest` | HMAC | `{docs: [...], source?, tags?, collection?}` |
 | POST | `/delete` | HMAC | `{doc_ids: [...], source, collection?, kind?}`: remove docs that no longer exist |
+
+There is no browser ingest form: signing needs `INGEST_SHARED_SECRET`, which never goes into a web page. Sign requests from a client (`scripts/ingest_code.py`, `scripts/example_tool_calling_client.py`).
 
 Each doc accepts:
 - **Text:** one of `text`, `content`, `page_content` or `body`, plus optional `id`, `doc_id`, `title`, `url` and `source`, which are stored as point payload. A doc with none of the text fields is indexed as its JSON.

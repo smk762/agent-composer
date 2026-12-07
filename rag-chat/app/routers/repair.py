@@ -17,9 +17,8 @@ import threading
 from typing import Any
 
 from argus_cortex.timestamps import utc_now_iso
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import (
     AUDIT_API_ALLOWED_HOSTS,
@@ -32,7 +31,6 @@ from app.config import (
     REPAIR_PACK_STATUS_CALLBACK,
 )
 from app.auth import require_user
-from app.db import get_db
 from app.repair.models import GitOpsConfig, RepairIteration, RepairRequest, RepairResult
 from app.repair.multi_model import repair_loop
 from app.repair.pack_client import fetch_pack_context, report_pack_status, resolve_repo
@@ -91,11 +89,9 @@ def _sse(event: str, data: Any) -> str:
 
 # ── Endpoints ─────────────────────────────────────────────────────────────────
 
-@router.post("/run")
+@router.post("/run", dependencies=[Depends(require_user)])
 async def run_repair(
     request: RepairRequest,
-    http_request: Request,
-    db: AsyncSession = Depends(get_db),
 ) -> StreamingResponse:
     """Start a repair job and stream SSE events until completion.
 
@@ -108,11 +104,6 @@ async def run_repair(
       validation, else the last one proposed), ``patch_validated`` and whether it was applied
     - ``error``     — unrecoverable failure
     """
-    # Read-only runs (review/suggest, or auto_fix on a temp copy) stay open.
-    # Writing to a checkout or running git ops requires an authenticated caller.
-    if request.apply or (request.git_ops is not None and request.git_ops.enabled):
-        await require_user(http_request, db)
-
     # The server sends requests (the patch, the audit token) to these client-supplied URLs:
     # only configured or allow-listed audit API origins are accepted (issue #28).
     for field, value in (("audit_api_url", request.audit_api_url), ("audit_api_base", request.audit_api_base)):
@@ -373,7 +364,7 @@ async def run_repair(
     )
 
 
-@router.get("/jobs/{job_id}")
+@router.get("/jobs/{job_id}", dependencies=[Depends(require_user)])
 async def get_job(job_id: str) -> dict[str, Any]:
     """Retrieve the current state of a repair job."""
     job = _get_job(job_id)

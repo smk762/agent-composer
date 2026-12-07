@@ -10,7 +10,18 @@ import httpx
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from app.auth import require_user
+from app.models.schemas import AuthContext
 from app.routers import pipeline
+
+
+def _app_as_user() -> FastAPI:
+    """The pipeline router with a signed-in caller (every stage route needs one)."""
+    app = FastAPI()
+    app.include_router(pipeline.router)
+    app.dependency_overrides[require_user] = lambda: AuthContext(user_id="test", via="dev")
+    return app
+
 
 BRAIN = {
     "character_name": "Mira", "character_persona": "a ship's engineer", "style_directive": "warm, brief",
@@ -29,9 +40,7 @@ class PipelinePromptTests(unittest.TestCase):
         p = patch.object(pipeline, "_ollama_generate", fake_generate)
         p.start()
         self.addCleanup(p.stop)
-        app = FastAPI()
-        app.include_router(pipeline.router)
-        self.client = TestClient(app)
+        self.client = TestClient(_app_as_user())
 
     def test_multiline_character_name_is_refused(self) -> None:
         for path in ("/api/pipeline/brain", "/api/pipeline/overlay", "/api/pipeline/prose"):
@@ -117,7 +126,7 @@ class PipelinePromptTests(unittest.TestCase):
 
 
 class PipelineModelOverrideTests(unittest.TestCase):
-    """Picking a non-default model loads it into Ollama, so it needs a signed-in user."""
+    """Every stage needs a signed-in user, on the default model too (it drives the LLM)."""
 
     def setUp(self) -> None:
         from app import auth
@@ -145,11 +154,35 @@ class PipelineModelOverrideTests(unittest.TestCase):
         app.dependency_overrides[get_db] = no_db
         self.client = TestClient(app)
 
-    def test_default_model_needs_no_user(self) -> None:
+    def test_default_model_needs_a_user(self) -> None:
         for model in ("", "  ", "qwen2.5:7b"):
             r = self.client.post("/api/pipeline/brain", json={**BRAIN, "model": model})
-            self.assertEqual(r.status_code, 200)
-            self.assertEqual(r.json()["model"], "qwen2.5:7b")
+            self.assertEqual(r.status_code, 401)
+        self.assertEqual(self.models, [])
+
+    def test_every_stage_needs_a_user(self) -> None:
+        bodies = {
+            "/api/pipeline/overlay": {**BRAIN, "scores": [0.9]},
+            "/api/pipeline/brain": BRAIN,
+            "/api/pipeline/prose": PROSE,
+            "/api/pipeline/classify": {"text": "hi"},
+        }
+        with patch.object(pipeline, "_post") as sidecar, patch.object(pipeline, "_ollama_stream") as stream:
+            for path, body in bodies.items():
+                with self.subTest(path=path):
+                    self.assertEqual(self.client.post(path, json=body).status_code, 401)
+            sidecar.assert_not_called()
+            stream.assert_not_called()
+        self.assertEqual(self.models, [])
+
+    def test_a_signed_in_user_gets_the_default_model(self) -> None:
+        from app import auth
+
+        with patch.object(auth, "DEV_AUTH_BYPASS", True):
+            for model in ("", "  ", "qwen2.5:7b"):
+                r = self.client.post("/api/pipeline/brain", json={**BRAIN, "model": model})
+                self.assertEqual(r.status_code, 200)
+                self.assertEqual(r.json()["model"], "qwen2.5:7b")
         self.assertEqual(self.models, ["qwen2.5:7b"] * 3)
 
     def test_another_model_needs_a_user(self) -> None:
@@ -177,8 +210,7 @@ class ProseStreamTests(unittest.TestCase):
             kw["transport"] = httpx.MockTransport(handler)
             return _real_client(*a, **kw)
 
-        app = FastAPI()
-        app.include_router(pipeline.router)
+        app = _app_as_user()
         with patch.object(pipeline.httpx, "AsyncClient", factory):
             r = TestClient(app).post("/api/pipeline/prose", json=PROSE)
         self.assertEqual(r.status_code, 200)

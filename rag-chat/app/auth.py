@@ -14,7 +14,7 @@ import asyncio
 import hashlib
 import logging
 import secrets
-from datetime import datetime
+from datetime import datetime, timedelta
 from functools import lru_cache
 from typing import Optional
 
@@ -73,10 +73,23 @@ async def _api_key_from_token(db: AsyncSession, token: str) -> Optional[ApiKey]:
     )
     res = await db.execute(stmt)
     obj = res.scalar_one_or_none()
-    if obj:
+    if obj and _stale_last_used(obj.last_used_at):
+        # Stamped at most once per _LAST_USED_RESOLUTION, so a busy key doesn't turn every
+        # authenticated read into a write (and a commit of the caller's session).
         obj.last_used_at = datetime.now(tz=UTC)
         await db.commit()
     return obj
+
+
+_LAST_USED_RESOLUTION = timedelta(minutes=5)
+
+
+def _stale_last_used(last: Optional[datetime]) -> bool:
+    if last is None:
+        return True
+    if last.tzinfo is None:  # SQLite hands back naive datetimes
+        last = last.replace(tzinfo=UTC)
+    return datetime.now(tz=UTC) - last >= _LAST_USED_RESOLUTION
 
 
 def _get_header(request: Request, name: str) -> Optional[str]:
@@ -136,6 +149,11 @@ async def _access_identity(request: Request) -> Optional[str]:
     except jwt.PyJWTError as e:
         log.warning("rejected Cloudflare Access token: %s", e)
         return _refuse_access("Invalid Cloudflare Access token")
+    except (OSError, ValueError) as e:
+        # A certs fetch PyJWT doesn't wrap (malformed JWKS JSON, a socket error) is still a
+        # refusal through the same path, never a bare 500.
+        log.warning("could not verify Cloudflare Access token: %s: %s", type(e).__name__, e)
+        return _refuse_access("Cloudflare Access token could not be verified")
 
 
 def warn_if_dev_bypass() -> None:
