@@ -15,9 +15,12 @@ class _Resp:
 
 
 class _Client:
-    """Stand-in for httpx.AsyncClient that records each POST."""
+    """Stand-in for httpx.AsyncClient that records each POST: ``calls`` is (url, files), and
+    ``requests`` the whole request (headers and json/data/content too), so a test can check
+    the body or credentials a provider sends. Both are reset in each test's setUp."""
 
     calls: list[tuple[str, dict]] = []
+    requests: list[dict] = []
 
     def __init__(self, *a, **kw) -> None:
         pass
@@ -30,6 +33,7 @@ class _Client:
 
     async def post(self, url, *, headers=None, files=None, **kw):
         _Client.calls.append((url, files))
+        _Client.requests.append({"url": url, "headers": headers, "files": files, **kw})
         return _Resp()
 
 
@@ -40,10 +44,15 @@ def _run(coro):
 class StabilityTests(unittest.TestCase):
     def setUp(self) -> None:
         _Client.calls = []
+        _Client.requests = []
         patcher = mock.patch.object(stability.httpx, "AsyncClient", _Client)
         patcher.start()
         self.addCleanup(patcher.stop)
         self.provider = stability.StabilityAIProvider(api_key="k")
+
+    def test_requests_carry_the_api_key(self) -> None:
+        _run(self.provider.generate_image("a cat"))
+        self.assertEqual(_Client.requests[0]["headers"].get("Authorization"), "Bearer k")
 
     def test_default_sd3_goes_to_the_sd3_endpoint_with_model_field(self) -> None:
         _run(self.provider.generate_image("a cat"))
@@ -119,6 +128,7 @@ class _JsonClient:
     """Stand-in for httpx.AsyncClient answering every POST with ``payload``."""
 
     calls: list[tuple[str, dict]] = []
+    requests: list[dict] = []
     payload: dict = {}
 
     def __init__(self, *a, **kw) -> None:
@@ -132,12 +142,14 @@ class _JsonClient:
 
     async def post(self, url, *, headers=None, files=None, json=None, **kw):
         _JsonClient.calls.append((url, files if files is not None else json))
+        _JsonClient.requests.append({"url": url, "headers": headers, "files": files, "json": json, **kw})
         return _JsonResp(_JsonClient.payload)
 
 
 class OpenAITests(unittest.TestCase):
     def setUp(self) -> None:
         _JsonClient.calls = []
+        _JsonClient.requests = []
         _JsonClient.payload = {"data": [{"b64_json": "cG5n"}]}
         patcher = mock.patch.object(openai.httpx, "AsyncClient", _JsonClient)
         patcher.start()
@@ -164,6 +176,7 @@ class OpenAITests(unittest.TestCase):
 class ReplicateTests(unittest.TestCase):
     def setUp(self) -> None:
         _JsonClient.calls = []
+        _JsonClient.requests = []
         _JsonClient.payload = {"id": "pred-1"}
         patcher = mock.patch.object(replicate.httpx, "AsyncClient", _JsonClient)
         patcher.start()

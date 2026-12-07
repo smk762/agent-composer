@@ -131,6 +131,16 @@ class ComfyUICancelTests(unittest.TestCase):
                 asyncio.run(self.provider.generate_image("a cat"))
         self.assertNotIn(("queue", {"delete": ["p1"]}), self._posts())
 
+    # pack-agent-composer-134ff3614e
+    def test_completed_prompt_without_images_is_a_failure(self):
+        async def empty_get(self, url, **kw):
+            _Client.calls.append(("GET", url, None))
+            return _Resp(payload={"p1": {"status": {"completed": True}, "outputs": {}}})
+
+        with mock.patch.object(_Client, "get", empty_get):
+            with self.assertRaises(RuntimeError):
+                asyncio.run(self.provider.generate_image("a cat"))
+
 
 if __name__ == "__main__":
     unittest.main()
