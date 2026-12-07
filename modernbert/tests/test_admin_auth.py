@@ -39,10 +39,15 @@ class AdminAuthTests(unittest.IsolatedAsyncioTestCase):
         ok = await self._post("/admin/unload", env, {"Authorization": "Bearer s3cret"})
         self.assertEqual(ok.status_code, 200)
 
-    async def test_model_routes_stay_rag_chats_internal_path(self):
-        # /model/* isn't an argus-iris route: rag-chat's pipeline proxy gates it with its own auth.
-        resp = await self._post("/model/unload", {})
-        self.assertEqual(resp.status_code, 200)
+    async def test_model_lifecycle_routes_need_the_admin_token(self):
+        # rag-chat's pipeline proxy checks its user, but the sidecar can't rely on that:
+        # a direct POST to /model/{load,evict,unload} gets the same gate as /admin/*.
+        env = {"ARGUS_ADMIN_TOKEN": "s3cret"}
+        for path in ("/model/load", "/model/evict", "/model/unload"):
+            self.assertEqual((await self._post(path, {})).status_code, 503, path)
+            self.assertEqual((await self._post(path, env)).status_code, 401, path)
+        ok = await self._post("/model/unload", env, {"Authorization": "Bearer s3cret"})
+        self.assertEqual(ok.status_code, 200)
 
 
 if __name__ == "__main__":
