@@ -71,7 +71,7 @@ async def _store_results(db: AsyncSession, gen: Generation, result, *, user_id: 
             # Record the path before writing, so a write cancelled or failing part-way is cleaned up.
             rel_path = media_store.new_path(user_id=user_id, generation_id=gen.id, filename=gm.filename)
             saved.append(rel_path)
-            write = asyncio.ensure_future(media_store.write_bytes(rel_path, gm.data))
+            write = asyncio.ensure_future(media_store.write_bytes(rel_path, gm.data, user_id=user_id))
             await asyncio.shield(write)
             if media_type == "video":
                 extra = {"duration_seconds": gm.duration_seconds}
