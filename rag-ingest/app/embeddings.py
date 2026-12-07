@@ -107,8 +107,9 @@ class ContextOverflowError(RuntimeError):
     matching words in an error message, which would also swallow unrelated failures."""
 
 
-# The Ollama URL of the lease the current task holds, if any (text_embed_lease).
+# The Ollama URL of the lease the current task holds, if any (text_embed_lease), and its model.
 _lease_url: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("text_embed_lease_url", default=None)
+_lease_model: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("text_embed_lease_model", default=None)
 
 
 @contextlib.asynccontextmanager
@@ -120,14 +121,15 @@ async def text_embed_lease(model: str = EMBED_MODEL) -> AsyncIterator[None]:
     only when none is held. A refused lease raises ``OllamaLeaseUnavailable`` here, before
     any ``run_with_oom_wait``, so it is never retried as an OOM.
     """
-    if _lease_url.get():
+    if _lease_url.get() and _lease_model.get() == model:
         yield
         return
     async with ollama_lease(model, kind="embed-ingest", priority="batch", caller="rag-ingest") as url:
-        token = _lease_url.set(url)
+        token, model_token = _lease_url.set(url), _lease_model.set(model)
         try:
             yield
         finally:
+            _lease_model.reset(model_token)
             _lease_url.reset(token)
 
 

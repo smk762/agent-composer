@@ -3,7 +3,7 @@ uvicorn[standard]==0.34.0
 pydantic==2.10.4
 httpx==0.28.1
 qdrant-client==1.12.1
-cryptography==44.0.0
+cryptography==51.0.1
 redis==5.2.1
 prometheus-client>=0.20.0
 # AST-aware code chunking (RETRIEVAL_PROFILE=code).

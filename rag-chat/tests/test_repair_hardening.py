@@ -313,7 +313,9 @@ class ResolvedHostTests(unittest.TestCase):
         from fastapi import FastAPI
         from fastapi.testclient import TestClient
 
+        from app.auth import require_user
         from app.db import get_db
+        from app.models.schemas import AuthContext
         from app.routers import repair as repair_router
 
         async def no_db():
@@ -329,6 +331,7 @@ class ResolvedHostTests(unittest.TestCase):
         app = FastAPI()
         app.include_router(repair_router.router)
         app.dependency_overrides[get_db] = no_db
+        app.dependency_overrides[require_user] = lambda: AuthContext(user_id="test", via="dev")
         self.client = TestClient(app)
         for p in (
             patch.object(multi_model, "_generate", fake_generate),
@@ -402,10 +405,20 @@ class PinnedTransportTests(unittest.IsolatedAsyncioTestCase):
         async def resolve(host, port):
             return ["169.254.169.254"]
 
-        with patch.object(url_policy, "_resolve", resolve):
+        sent: list[httpx.Request] = []
+
+        def make_pool(*args, **kwargs):  # every connection PinnedTransport would open
+            def handler(request: httpx.Request) -> httpx.Response:
+                sent.append(request)
+                return httpx.Response(200, json={})
+            return httpx.MockTransport(handler)
+
+        with patch.object(url_policy, "_resolve", resolve), \
+                patch.object(url_policy.httpx, "AsyncHTTPTransport", make_pool):
             ctx = await pack_client.fetch_pack_context("pack-x", "http://rebind.example:8765", timeout_s=2)
         self.assertFalse(ctx.ok)
         self.assertIn("link-local", ctx.warning)
+        self.assertEqual(sent, [])  # refused before any request left
 
 
 class PinnedTransportPoolTests(unittest.IsolatedAsyncioTestCase):

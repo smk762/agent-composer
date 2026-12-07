@@ -16,10 +16,11 @@ There is no wildcard. ``*`` used to mean "any host"; with read-only runs unauthe
 let any caller point the server at loopback or LAN services, so it is now ignored with a
 warning: name each extra audit host instead.
 
-Configured origins match on host *and* port: another port on the audit host is another
-service, so it is not implied. Hosts are compared as written. IP literals in any form the
-socket layer accepts (``2852039166``, ``0xA9FEA9FE``, ``169.254.43518``, a trailing dot,
-IPv4 inside IPv6) are normalised before the link-local check.
+Configured origins match on scheme, host *and* port: another port on the audit host is
+another service, so it is not implied, and ``http://audit:443`` is not ``https://audit``.
+Hosts are compared as written. IP literals in any form the socket layer accepts
+(``2852039166``, ``0xA9FEA9FE``, ``169.254.43518``, a trailing dot, IPv4 inside IPv6)
+are normalised before the link-local check.
 
 A URL accepted through ``AUDIT_API_ALLOWED_HOSTS`` (not a configured origin) is also
 resolved (``check_resolved``): it is refused when any address it resolves to is
@@ -58,9 +59,17 @@ def _origin(url: str) -> Optional[Origin]:
         port = parts.port
     except ValueError:
         return None
-    if parts.scheme not in _DEFAULT_PORTS or not parts.hostname:
+    if parts.scheme not in _DEFAULT_PORTS or not parts.hostname or port == 0:
         return None
-    return parts.hostname.lower(), port or _DEFAULT_PORTS[parts.scheme]
+    return parts.hostname.lower(), port if port is not None else _DEFAULT_PORTS[parts.scheme]
+
+
+def _same_origin(url: str, other: str) -> bool:
+    """Same scheme, host and port: ``http://audit:443`` is not the configured ``https://audit``."""
+    origin = _origin(url)
+    if origin is None or origin != _origin(other):
+        return False
+    return urlsplit(url.strip()).scheme == urlsplit(other.strip()).scheme
 
 
 @lru_cache(maxsize=8)
@@ -141,7 +150,7 @@ async def check_resolved(url: str, field: str, *, configured: Iterable[str]) -> 
     origin = _origin(url)
     if origin is None:
         return f"{field} must be an http(s) URL with a host"
-    if any(_origin(c) == origin for c in configured if c):
+    if any(_same_origin(url, c) for c in configured if c):
         return None
     host, port = origin
     try:
@@ -237,11 +246,20 @@ def audit_client(**kwargs) -> httpx.AsyncClient:
     """An ``httpx.AsyncClient`` for audit API URLs, pinned through ``PinnedTransport``.
 
     ``trust_env=False``: an environment proxy would make the connection itself and
-    bypass the pinned address.
+    bypass the pinned address. Callers can't switch the pinning off: a ``transport`` must
+    be a ``PinnedTransport`` (tests wrap a mock in one), and proxy, mount and
+    ``trust_env`` arguments are refused.
     """
-    kwargs.setdefault("transport", PinnedTransport())
-    kwargs.setdefault("trust_env", False)
-    return httpx.AsyncClient(**kwargs)
+    unpinned = [k for k in _UNPINNED_KWARGS if k in kwargs]
+    if unpinned:
+        raise TypeError(f"audit_client() refuses {', '.join(unpinned)}: it would bypass the pinned address")
+    transport = kwargs.setdefault("transport", PinnedTransport())
+    if not isinstance(transport, PinnedTransport):
+        raise TypeError("audit_client() transport must be a PinnedTransport")
+    return httpx.AsyncClient(trust_env=False, **kwargs)
+
+
+_UNPINNED_KWARGS = ("proxy", "proxies", "mounts", "trust_env")
 
 
 def check_audit_url(url: str, field: str, *, allowlist: str, configured: Iterable[str]) -> Optional[str]:
@@ -255,7 +273,7 @@ def check_audit_url(url: str, field: str, *, allowlist: str, configured: Iterabl
     entries = parse_allowlist(allowlist)
     if (host, port) in entries or (host, None) in entries:
         return None
-    if any(_origin(c) == origin for c in configured if c):
+    if any(_same_origin(url, c) for c in configured if c):
         return None
     return (
         f"{field} host {host}:{port} is not allowed: use the configured audit API or add it to "

@@ -27,6 +27,7 @@ import asyncio
 import contextlib
 import json
 import re
+import secrets
 import time
 import uuid
 import wave
@@ -56,6 +57,7 @@ from app.config import (
     VOICE_S3_ENDPOINT_URL,
     VOICE_S3_PUBLIC_URL,
     VOICE_S3_REHOST,
+    VOICE_ARCHIVE_MAX_BYTES,
     VOICE_CLIP_MAX_BYTES,
     VOICE_MAX_CLIPS,
     VOICE_S3_SECRET_ACCESS_KEY,
@@ -474,7 +476,7 @@ async def engines():
     }
 
 
-@router.post("/transcribe")
+@router.post("/transcribe", dependencies=[Depends(require_user)])
 async def transcribe(
     audio: UploadFile = File(...),
     language: Optional[str] = Query(default=None),
@@ -502,7 +504,7 @@ async def transcribe(
     return data
 
 
-@router.post("/synthesise")
+@router.post("/synthesise", dependencies=[Depends(require_user)])
 async def synthesise(req: SynthesiseRequest):
     """Proxy text to the selected TTS engine (falling back if it's unreachable)."""
     _require_tts()
@@ -572,7 +574,7 @@ async def synthesise(req: SynthesiseRequest):
     return data
 
 
-@router.post("/synthesise/stream")
+@router.post("/synthesise/stream", dependencies=[Depends(require_user)])
 async def synthesise_stream(req: SynthesiseStreamRequest):
     """SSE streaming TTS — split text into sentences and synthesise each chunk.
 
@@ -652,7 +654,7 @@ async def synthesise_stream(req: SynthesiseStreamRequest):
     return StreamingResponse(event_stream(), media_type="text/event-stream")
 
 
-@router.post("/synthesise/pcm")
+@router.post("/synthesise/pcm", dependencies=[Depends(require_user)])
 async def synthesise_pcm(req: SynthesiseRequest):
     """Low-latency passthrough of the TTS sidecar's raw PCM stream.
 
@@ -759,7 +761,7 @@ async def synthesise_pcm(req: SynthesiseRequest):
     )
 
 
-@router.get("/speakers")
+@router.get("/speakers", dependencies=[Depends(require_user)])
 async def speakers(engine: Optional[str] = Query(default=None)):
     """List available TTS speakers for the selected engine."""
     _require_tts()
@@ -839,7 +841,8 @@ def _clone_lock(base: str, companion_id: str) -> asyncio.Lock:
 def _slugify(name: str) -> str:
     # TTS sidecars accept companion ids of at most 64 chars ([A-Za-z0-9_-]).
     slug = _SLUG_RE.sub("-", (name or "").strip().lower()).strip("-")[:64].strip("-")
-    return slug or f"voice-{int(time.time())}"
+    # Random, not the clock: two nameless clones in one second would share a timestamp id.
+    return slug or f"voice-{secrets.token_hex(6)}"
 
 
 @router.post("/clone", dependencies=[Depends(require_user)])
@@ -907,7 +910,7 @@ async def clone_voice(
     return data
 
 
-@router.post("/analyze")
+@router.post("/analyze", dependencies=[Depends(require_user)])
 async def analyze_clips(
     audio: list[UploadFile] = File(...),
     engine: Optional[str] = Query(default=None),
@@ -937,7 +940,7 @@ async def analyze_clips(
     return _json_body(r, "TTS server")
 
 
-@router.get("/clones")
+@router.get("/clones", dependencies=[Depends(require_user)])
 async def clones(engine: Optional[str] = Query(default=None)):
     """List stored voice clones from the selected TTS engine."""
     _require_tts()
@@ -968,7 +971,7 @@ async def import_clone(
     _require_tts()
     base = _tts_base(engine)
 
-    data = await archive.read()
+    data = await read_upload(archive, "archive", VOICE_ARCHIVE_MAX_BYTES)
     files = {"archive": (archive.filename or "voice.zip", data, archive.content_type or "application/zip")}
     form = {"voice_name": voice_name or "", "companion_id": companion_id or ""}
 

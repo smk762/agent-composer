@@ -33,11 +33,16 @@ class ProviderKeyStorageTests(unittest.TestCase):
                 # Old behaviour: the "encrypted" token was the key in base64.
                 self.assertNotEqual(base64.urlsafe_b64decode(token), b"sk-secret")
 
-    def test_explicit_dev_opt_in_stores_a_marked_value(self) -> None:
+    def test_retired_plaintext_opt_in_still_refuses(self) -> None:
+        # ALLOW_PLAINTEXT_PROVIDER_KEYS no longer downgrades storage to base64.
         with _env(ALLOW_PLAINTEXT_PROVIDER_KEYS="1"):
-            token = encrypt_value("sk-secret")
-            self.assertTrue(token.startswith("plain:"))
-            self.assertEqual(decrypt_value(token), "sk-secret")
+            with self.assertRaises(_crypto.ProviderKeyEncryptionError):
+                encrypt_value("sk-secret")
+
+    def test_values_saved_under_the_old_opt_in_stay_readable(self) -> None:
+        stored = "plain:" + base64.urlsafe_b64encode(b"sk-dev").decode()
+        with _env():
+            self.assertEqual(decrypt_value(stored), "sk-dev")
 
     def test_key_set_but_cryptography_missing_is_an_error(self) -> None:
         real_import = builtins.__import__

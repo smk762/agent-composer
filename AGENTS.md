@@ -17,7 +17,7 @@ sets, never a value). It is not kept in this repo's `.env`. In neither place? As
    (send `X-API-Token: $AI_AUDIT_API_TOKEN`; the token is in your environment, set for Claude Code
    in `~/.claude/settings.json`. If it is empty or you get a 401, ask the user; don't search env files).
 3. **Fix:** `ai-audit repair --pack-id <id>` (agent-composer repair loop; fetches the pack for you;
-   HTTP: `POST http://127.0.0.1:9150/api/repair/run` `{"pack_id":"<id>","mode":"review"}`),
+   HTTP: `POST http://127.0.0.1:9150/api/repair/run` `{"pack_id":"<id>","mode":"review"}` with `Authorization: Bearer <rag-chat API key>`),
    or read `GET $AI_AUDIT_PUBLIC_BASE_URL/audit/packs/<id>` / `.../brief` and implement it yourself.
 4. **Close:** `POST $AI_AUDIT_PUBLIC_BASE_URL/audit/validate_patch` `{"repo":"agent-composer","patch":"<diff>","pack_id":"<id>"}`
    — a pass resolves the pack only with evidence: for a bug or security pack, include a test that

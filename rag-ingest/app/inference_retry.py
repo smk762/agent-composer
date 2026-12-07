@@ -9,7 +9,11 @@ from contextlib import asynccontextmanager
 from typing import Awaitable, Callable, TypeVar
 
 T = TypeVar("T")
+
 _OOM_MESSAGE = "CUDA out of memory after waiting for capacity"
+# Floor on the wait between OOM retries: an interval of 0 (or less) would retry back to
+# back against an exhausted GPU and, if fn() fails before suspending, starve the event loop.
+_MIN_RETRY_INTERVAL_S = 0.5
 
 try:
     import torch
@@ -19,20 +23,6 @@ except Exception:  # noqa: S110 torch is optional, None means CPU only  # pragma
 
 class RetryableOomError(RuntimeError):
     """Raised when OOM retry budget is exhausted."""
-
-
-class InferenceWorkers:
-    def __init__(self, max_workers: int) -> None:
-        self._semaphore = asyncio.Semaphore(max(1, int(max_workers)))
-
-    @asynccontextmanager
-    async def acquire(self):
-        async with self._semaphore:
-            yield
-
-    async def run(self, fn: Callable[[], Awaitable[T]]) -> T:
-        async with self._semaphore:
-            return await fn()
 
 
 def _is_oom_error(exc: Exception) -> bool:
@@ -63,6 +53,20 @@ def _clear_cuda_memory() -> None:
         cuda.empty_cache()
 
 
+class InferenceWorkers:
+    def __init__(self, max_workers: int) -> None:
+        self._semaphore = asyncio.Semaphore(max(1, int(max_workers)))
+
+    @asynccontextmanager
+    async def acquire(self):
+        async with self._semaphore:
+            yield
+
+    async def run(self, fn: Callable[[], Awaitable[T]]) -> T:
+        async with self._semaphore:
+            return await fn()
+
+
 async def run_with_oom_wait(
     fn: Callable[[], Awaitable[T]],
     *,
@@ -88,6 +92,5 @@ async def run_with_oom_wait(
             if monotonic() >= deadline:
                 raise RetryableOomError(_OOM_MESSAGE) from exc
 
-            wait_s = min(max(0, interval_s), max(0.0, deadline - monotonic()))
-            if wait_s > 0:
-                await sleep(wait_s)
+            wait_s = min(max(_MIN_RETRY_INTERVAL_S, interval_s), max(0.0, deadline - monotonic()))
+            await sleep(wait_s)  # always yields to the loop, even when the deadline is due

@@ -72,15 +72,21 @@ curl -s "${INGEST_URL}/ingest" \
 ```
 
 #### Optional encrypted envelope (when `INGEST_REQUIRE_ENCRYPTION=1`)
+The Fernet key is HKDF-derived from the secret (not the HMAC key itself); see the README's [envelope section](../README.md#optional-encrypted-envelope-fernet).
+
 ```python
-import base64, hashlib, json, os
+import base64, json, os
 from cryptography.fernet import Fernet
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 secret = os.environ["INGEST_SHARED_SECRET"]
-key = base64.urlsafe_b64encode(hashlib.sha256(secret.encode()).digest())
-f = Fernet(key)
-inner = {"docs":[{"id":"doc-1","text":"hello"}]}
-token = f.encrypt(json.dumps(inner).encode()).decode()
+hkdf = HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=b"rag-ingest/envelope-fernet/v1")
+fernet_key = base64.urlsafe_b64encode(hkdf.derive(secret.encode("utf-8")))
+f = Fernet(fernet_key)
+
+inner = {"docs": [{"id": "doc-1", "text": "hello"}]}
+token = f.encrypt(json.dumps(inner).encode("utf-8")).decode("utf-8")  # sign and send within INGEST_MAX_SKEW_S
 print(json.dumps({"token": token}))
 ```
 

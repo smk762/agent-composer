@@ -64,7 +64,6 @@ class LocalStoreTests(unittest.TestCase):
 
     def test_save_then_read_roundtrip_and_owner_check(self) -> None:
         rel = self._save()
-        self.assertEqual(asyncio.run(self.store.read_bytes(rel)), b"data")
         self.assertEqual(asyncio.run(self.store.read_bytes(rel, user_id="u@example.com")), b"data")
         self.assertIsNone(asyncio.run(self.store.read_bytes(rel, user_id="other@example.com")))
 
@@ -78,8 +77,8 @@ class LocalStoreTests(unittest.TestCase):
     def test_read_refuses_traversal(self) -> None:
         (self.root / "secret.txt").write_bytes(b"s")
         self.media.mkdir()
-        self.assertIsNone(asyncio.run(self.store.read_bytes("../secret.txt")))
-        self.assertIsNone(self.store.resolve_path("u/../../secret.txt"))
+        self.assertIsNone(asyncio.run(self.store.read_bytes("../secret.txt", user_id="u")))
+        self.assertIsNone(self.store.resolve_path("u/../../secret.txt", user_id="u"))
 
 
 class _FakeS3:
@@ -125,8 +124,8 @@ class MinioStoreTests(unittest.TestCase):
         store, fake = _minio()
         fake.objects["other-service/u/g/f.png"] = b"x"
         fake.objects["media/../other-service/u/g/f.png"] = b"x"
-        self.assertIsNone(asyncio.run(store.read_bytes("other-service/u/g/f.png")))
-        self.assertIsNone(asyncio.run(store.read_bytes("media/../other-service/u/g/f.png")))
+        self.assertIsNone(asyncio.run(store.read_bytes("other-service/u/g/f.png", user_id="u")))
+        self.assertIsNone(asyncio.run(store.read_bytes("media/../other-service/u/g/f.png", user_id="u")))
         self.assertEqual(fake.threads, [], "a refused key must not reach S3")
 
     def test_read_checks_the_owner_segment(self) -> None:
@@ -156,7 +155,7 @@ class MinioStoreTests(unittest.TestCase):
         async def go() -> threading.Thread:
             loop_thread = threading.current_thread()
             key = await store.save_bytes(b"x", user_id="u", generation_id="g", filename="a.png")
-            await store.read_bytes(key)
+            await store.read_bytes(key, user_id="u")
             await store.delete(key, user_id="u")
             return loop_thread
 
@@ -202,6 +201,53 @@ class MinioStoreTests(unittest.TestCase):
         fake.create_bucket = denied
         with self.assertRaises(ClientError):
             store.ensure_dirs()
+
+    def _created_with(self, region: str) -> dict:
+        from botocore.exceptions import ClientError
+
+        store, fake = _minio()
+        store._region = region
+        calls: list[dict] = []
+
+        def missing(**kw):
+            raise ClientError({"Error": {"Code": "404"}}, "HeadBucket")
+
+        fake.head_bucket = missing
+        fake.create_bucket = lambda **kw: calls.append(kw)
+        store.ensure_dirs()
+        self.assertEqual(len(calls), 1)
+        return calls[0]
+
+    def test_bucket_outside_us_east_1_is_created_with_its_region(self) -> None:
+        self.assertEqual(
+            self._created_with("eu-west-2"),
+            {"Bucket": "b", "CreateBucketConfiguration": {"LocationConstraint": "eu-west-2"}},
+        )
+
+    def test_bucket_in_us_east_1_is_created_without_a_location(self) -> None:
+        self.assertEqual(self._created_with("us-east-1"), {"Bucket": "b"})
+
+    def _read_failing_with(self, code: str):
+        from botocore.exceptions import ClientError
+
+        store, fake = _minio()
+        key = asyncio.run(store.save_bytes(b"x", user_id="u", generation_id="g", filename="a.png"))
+
+        def failing(**kw):
+            raise ClientError({"Error": {"Code": code}}, "GetObject")
+
+        fake.get_object = failing
+        return asyncio.run(store.read_bytes(key, user_id="u"))
+
+    def test_a_missing_object_reads_as_none(self) -> None:
+        self.assertIsNone(self._read_failing_with("NoSuchKey"))
+
+    def test_store_errors_are_not_reported_as_missing_media(self) -> None:
+        from botocore.exceptions import ClientError
+
+        for code in ("AccessDenied", "SlowDown", "InternalError"):
+            with self.subTest(code=code), self.assertRaises(ClientError):
+                self._read_failing_with(code)
 
 
 if __name__ == "__main__":

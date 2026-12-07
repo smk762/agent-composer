@@ -285,5 +285,14 @@ class ToolArgumentsTests(unittest.TestCase):
         self.assertEqual(self._fmt('{"city": "Paris"}')["tool_calls"][0]["function"]["arguments"], {"city": "Paris"})
 
 
+class HealthTests(unittest.TestCase):
+    def test_open_health_does_not_report_the_auth_mode(self) -> None:
+        # /health is unauthenticated: it must not tell a caller that the dev bypass is on.
+        with patch("app.config.DEV_AUTH_BYPASS", True):
+            body = chat.health()
+        self.assertTrue(body["ok"])
+        self.assertNotIn("auth", body)
+
+
 if __name__ == "__main__":
     unittest.main()

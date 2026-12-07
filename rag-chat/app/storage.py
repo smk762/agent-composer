@@ -1,7 +1,8 @@
 """Media asset storage backends (local filesystem or MinIO/S3, chosen by MEDIA_BACKEND) and the module-level media_store instance.
 
 Every stored path/key is ``{user_id}/{generation_id}/{name}``. ``_confine`` is the one check both
-backends run on that relative path, when saving and when reading or deleting.
+backends run on that relative path, when saving and when reading or deleting. Every public
+read, write and delete takes the owner as a required ``user_id`` and refuses another user's path.
 """
 
 import asyncio
@@ -88,15 +89,15 @@ class LocalMediaStore:
             return None
         return p
 
-    def _write(self, rel_path: str, data: bytes) -> None:
+    def _write(self, rel_path: str, data: bytes, user_id: str) -> None:
         self.ensure_dirs()
-        full_path = self._full_path(rel_path)
+        full_path = self._full_path(rel_path, user_id=user_id)
         if full_path is None:
-            raise ValueError("media path escapes the media directory")
+            raise ValueError("media path escapes the media directory or is not user_id's")
         full_path.parent.mkdir(parents=True, exist_ok=True)
         full_path.write_bytes(data)
 
-    def _read(self, file_path: str, user_id: Optional[str]) -> Optional[bytes]:
+    def _read(self, file_path: str, user_id: str) -> Optional[bytes]:
         p = self.resolve_path(file_path, user_id=user_id)
         return None if p is None else Path(p).read_bytes()
 
@@ -112,21 +113,21 @@ class LocalMediaStore:
                          name=f"{uuid.uuid4().hex}{_safe_ext(filename)}")
 
     # File I/O runs in a thread so large media never blocks the event loop.
-    async def write_bytes(self, rel_path: str, data: bytes) -> None:
-        await asyncio.to_thread(self._write, rel_path, data)
+    async def write_bytes(self, rel_path: str, data: bytes, *, user_id: str) -> None:
+        await asyncio.to_thread(self._write, rel_path, data, user_id)
 
     async def save_bytes(self, data: bytes, *, user_id: str, generation_id: str, filename: str) -> str:
         rel_path = self.new_path(user_id=user_id, generation_id=generation_id, filename=filename)
-        await self.write_bytes(rel_path, data)
+        await self.write_bytes(rel_path, data, user_id=user_id)
         return rel_path
 
-    def resolve_path(self, file_path: str, *, user_id: Optional[str] = None) -> Optional[str]:
+    def resolve_path(self, file_path: str, *, user_id: str) -> Optional[str]:
         p = self._full_path(file_path, user_id=user_id)
         if p is None or not p.exists() or not p.is_file():
             return None
         return str(p)
 
-    async def read_bytes(self, file_path: str, *, user_id: Optional[str] = None) -> Optional[bytes]:
+    async def read_bytes(self, file_path: str, *, user_id: str) -> Optional[bytes]:
         return await asyncio.to_thread(self._read, file_path, user_id)
 
     async def delete(self, file_path: str, *, user_id: str) -> None:
@@ -150,6 +151,7 @@ class MinioMediaStore:
             raise RuntimeError("MinIO media backend requires endpoint, bucket, access key, and secret key")
         self._bucket = bucket
         self._key_prefix = key_prefix.strip("/")
+        self._region = region
         self._bucket_ready = False
         self._client = boto3.client(
             "s3",
@@ -171,8 +173,12 @@ class MinioMediaStore:
             code = str((e.response or {}).get("Error", {}).get("Code", ""))
             if code not in {"404", "NoSuchBucket"}:
                 raise
+            create = {"Bucket": self._bucket}
+            if self._region and self._region != "us-east-1":
+                # AWS S3 outside us-east-1 refuses a create without the region (MinIO accepts either).
+                create["CreateBucketConfiguration"] = {"LocationConstraint": self._region}
             try:
-                self._client.create_bucket(Bucket=self._bucket)
+                self._client.create_bucket(**create)
             except ClientError as ce:
                 # Another first upload created it between our head_bucket and here: that's success.
                 code = str((ce.response or {}).get("Error", {}).get("Code", ""))
@@ -210,25 +216,29 @@ class MinioMediaStore:
     def _get(self, key: str) -> Optional[bytes]:
         try:
             out = self._client.get_object(Bucket=self._bucket, Key=key)
-        except ClientError:
-            return None
+        except ClientError as e:
+            # Only a missing object is "no media"; auth, throttling and outages must surface.
+            code = str((e.response or {}).get("Error", {}).get("Code", ""))
+            if code in {"NoSuchKey", "404", "NotFound"}:
+                return None
+            raise
         return out["Body"].read()
 
-    async def write_bytes(self, key: str, data: bytes) -> None:
-        if self._confined_key(key) is None:
-            raise ValueError("media key escapes the store's prefix")
+    async def write_bytes(self, key: str, data: bytes, *, user_id: str) -> None:
+        if self._confined_key(key, user_id=user_id) is None:
+            raise ValueError("media key escapes the store's prefix or is not user_id's")
         await asyncio.to_thread(self._put, key, data)
 
     async def save_bytes(self, data: bytes, *, user_id: str, generation_id: str, filename: str) -> str:
         key = self.new_path(user_id=user_id, generation_id=generation_id, filename=filename)
-        await self.write_bytes(key, data)
+        await self.write_bytes(key, data, user_id=user_id)
         return key
 
-    def resolve_path(self, file_path: str, *, user_id: Optional[str] = None) -> Optional[str]:
+    def resolve_path(self, file_path: str, *, user_id: str) -> Optional[str]:
         # MinIO objects are not local files.
         return None
 
-    async def read_bytes(self, file_path: str, *, user_id: Optional[str] = None) -> Optional[bytes]:
+    async def read_bytes(self, file_path: str, *, user_id: str) -> Optional[bytes]:
         key = self._confined_key(file_path, user_id=user_id)
         if key is None:
             return None

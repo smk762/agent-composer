@@ -61,14 +61,14 @@ class _FlakyStore:
     def new_path(self, *, user_id, generation_id, filename):
         return f"{user_id}/{generation_id}/{filename}"
 
-    async def write_bytes(self, rel_path, data):
+    async def write_bytes(self, rel_path, data, *, user_id):
         if self.saved:
             raise OSError(28, "No space left on device")
         self.saved.append(rel_path)
 
     async def save_bytes(self, data, *, user_id, generation_id, filename):
         path = self.new_path(user_id=user_id, generation_id=generation_id, filename=filename)
-        await self.write_bytes(path, data)
+        await self.write_bytes(path, data, user_id=user_id)
         return path
 
     async def delete(self, file_path, *, user_id):
@@ -203,7 +203,7 @@ class StoreFailureTests(_GenerationDB):
         return row, assets
 
     async def test_a_failure_after_the_commit_keeps_the_stored_media(self) -> None:
-        async def write(rel_path, data):
+        async def write(rel_path, data, *, user_id):
             self.store.saved.append(rel_path)
 
         self.store.write_bytes = write
@@ -298,7 +298,7 @@ class StoreFailureTests(_GenerationDB):
         self.assertEqual((row.status, row.error_message), ("failed", "boom"))
 
     async def test_cancellation_while_storing_cleans_up_and_marks_failed(self) -> None:
-        async def cancelled_write(rel_path, data):
+        async def cancelled_write(rel_path, data, *, user_id):
             if self.store.saved:
                 raise asyncio.CancelledError()
             self.store.saved.append(rel_path)
@@ -314,7 +314,7 @@ class StoreFailureTests(_GenerationDB):
         self.assertEqual((row.status, assets, self.store.deleted), ("failed", [], self.store.saved))
 
     async def test_a_write_interrupted_after_it_wrote_is_still_deleted(self) -> None:
-        async def write_then_cancelled(rel_path, data):
+        async def write_then_cancelled(rel_path, data, *, user_id):
             self.store.saved.append(rel_path)  # the object is written...
             if len(self.store.saved) == 2:
                 raise asyncio.CancelledError()  # ...then the client goes away before the call returns
@@ -331,7 +331,7 @@ class StoreFailureTests(_GenerationDB):
         self.assertEqual((row.status, assets, self.store.deleted), ("failed", [], self.store.saved))
 
     def _all_writes_succeed(self) -> None:
-        async def write(rel_path, data):
+        async def write(rel_path, data, *, user_id):
             self.store.saved.append(rel_path)
 
         self.store.write_bytes = write

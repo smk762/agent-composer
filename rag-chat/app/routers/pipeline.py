@@ -189,7 +189,7 @@ class ClassifyRequest(BaseModel):
     threshold: Optional[float] = None
 
 
-@router.post("/classify")
+@router.post("/classify", dependencies=[Depends(require_user)])
 async def classify(req: ClassifyRequest):
     return await _post(
         "/classify",
@@ -283,8 +283,8 @@ async def _ollama_stream(model: str, system: str, prompt: str) -> AsyncIterator[
 async def _stage_model(requested: str, request: Request, db: AsyncSession) -> str:
     """The stage's model: CHAT_MODEL, or the Pipeline Lab's pick for a signed-in caller.
 
-    Naming another model makes Ollama load it (evicting what is resident), a VRAM action,
-    so like /load and /evict it needs a user; the default model stays open.
+    Every stage route already requires a user (route dependency); the check here is kept so
+    a stage reused without that dependency still can't make Ollama load another model.
     """
     model = (requested or "").strip()
     if not model or model == CHAT_MODEL:
@@ -308,7 +308,7 @@ class OverlayRequest(BaseModel):
     _labels = field_validator("labels")(_check_labels)
 
 
-@router.post("/overlay")
+@router.post("/overlay", dependencies=[Depends(require_user)])
 async def overlay(req: OverlayRequest, request: Request, db: AsyncSession = Depends(get_db)):
     if len(req.labels) != len(req.scores):
         # zip would pair the wrong scores with labels, or drop some, without a word
@@ -348,7 +348,7 @@ class BrainRequest(BaseModel):
     _labels = field_validator("labels")(_check_labels)
 
 
-@router.post("/brain")
+@router.post("/brain", dependencies=[Depends(require_user)])
 async def brain(req: BrainRequest, request: Request, db: AsyncSession = Depends(get_db)):
     model = await _stage_model(req.model, request, db)
     system = _BRAIN_SYSTEM_TPL.format(name=req.character_name)
@@ -379,7 +379,7 @@ class ProseRequest(BaseModel):
     _name = field_validator("character_name")(_check_name)
 
 
-@router.post("/prose")
+@router.post("/prose", dependencies=[Depends(require_user)])
 async def prose(req: ProseRequest, request: Request, db: AsyncSession = Depends(get_db)):
     model = await _stage_model(req.model, request, db)
     system = _PROSE_SYSTEM_TPL.format(name=req.character_name)

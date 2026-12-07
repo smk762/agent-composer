@@ -36,6 +36,7 @@ const document = { createElement: tag => new El(tag) };
 const ttsSpeaker = new El("select");
 const ttsEngine = new El("select");
 const pending = {};
+function authHeaders(extra) { return Object.assign({}, extra || {}); }
 function fetch(url) {
   return new Promise(resolve => { pending[url] = body => resolve({ json: () => Promise.resolve(body) }); });
 }

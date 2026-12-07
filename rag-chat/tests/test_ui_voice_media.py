@@ -47,6 +47,7 @@ class AC {
 }
 const window = { AudioContext: AC };
 const performance = { now: () => 0 };
+function authHeaders(extra) { return Object.assign({}, extra || {}); }
 function setTimeout() {}
 let cancels = 0, failMidway = false;
 function fetch() {
@@ -122,6 +123,7 @@ const transcript = el(), sttMeta = el(), recLabel = el(), sendToChat = el(), sen
 let lastTranscript = "";
 class FormData { append() {} }
 const performance = { now: () => 0 };
+function authHeaders(extra) { return Object.assign({}, extra || {}); }
 let answer = null;
 function fetch() { return answer(); }
 const flush = async () => { for (let i = 0; i < 10; i++) await new Promise(r => setImmediate(r)); };

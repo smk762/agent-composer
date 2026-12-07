@@ -22,7 +22,6 @@ Create a standalone repo to deploy `rag-ingest` as an independent service on `<A
 - Expose:
   - `GET /health`
   - `POST /ingest`
-  - `GET /ui/ingest` (works only when `INGEST_REQUIRE_ENCRYPTION=0`)
 - Request auth:
   - Required headers: `X-Timestamp`, `X-Nonce`, `X-Signature`
   - HMAC verification logic compatible with current implementation
@@ -130,7 +129,7 @@ Matches the current implementation (`rag-ingest/app/main.py`: `sign_body`, `veri
 ## Task List for Agent
 
 1. **Bootstrap repo**
-   - Create minimal FastAPI app with `/health`, `/ingest`, `/ui/ingest`.
+   - Create minimal FastAPI app with `/health` and `/ingest` (no browser form: the HMAC secret never goes into a page, and `/ingest` accepts no write without a valid signature).
    - Add requirements and Dockerfile.
 
 2. **Implement security**

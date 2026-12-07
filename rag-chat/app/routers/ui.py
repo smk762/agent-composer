@@ -2851,6 +2851,16 @@ def guard_ui():
     </div>
 
     <script>
+      // Guarded API calls carry the key saved at /ui/api-keys (behind Cloudflare Access the
+      // CF_Authorization cookie also authenticates them).
+      function authHeaders(extra) {
+        const h = Object.assign({}, extra || {});
+        try {
+          const key = (localStorage.getItem("rag_api_key") || "").trim();
+          if (key) h["Authorization"] = "Bearer " + key;
+        } catch (e) {}
+        return h;
+      }
       const inputEl = document.getElementById("guardInput");
       const imageEl = document.getElementById("guardImage");
       const previewEl = document.getElementById("guardPreview");
@@ -2947,7 +2957,7 @@ def guard_ui():
 
           const r = await fetch("/api/guard/check", {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: authHeaders({ "Content-Type": "application/json" }),
             body: JSON.stringify(body)
           });
           if (!r.ok) {
@@ -3207,6 +3217,16 @@ def voice_ui():
 
     <script>
     (function() {
+      // Guarded API calls carry the key saved at /ui/api-keys (behind Cloudflare Access the
+      // CF_Authorization cookie also authenticates them).
+      function authHeaders(extra) {
+        const h = Object.assign({}, extra || {});
+        try {
+          const key = (localStorage.getItem("rag_api_key") || "").trim();
+          if (key) h["Authorization"] = "Bearer " + key;
+        } catch (e) {}
+        return h;
+      }
       const recBtn = document.getElementById("recBtn");
       const recLabel = document.getElementById("recLabel");
       const recTimer = document.getElementById("recTimer");
@@ -3260,7 +3280,7 @@ def voice_ui():
         const token = ++voicesReq;
         const q = engine ? ("?engine=" + encodeURIComponent(engine)) : "";
         ttsSpeaker.innerHTML = '<option value="">Loading speakers...</option>';
-        fetch("/api/voice/speakers" + q)
+        fetch("/api/voice/speakers" + q, { headers: authHeaders() })
           .then(r => r.json())
           .then(d => {
             if (token !== voicesReq) return;
@@ -3280,7 +3300,7 @@ def voice_ui():
           .finally(() => {
             if (token !== voicesReq) return;
             // Prepend any cloned voices (value prefixed "clone:" → sent as voice_clone_id).
-            fetch("/api/voice/clones" + q)
+            fetch("/api/voice/clones" + q, { headers: authHeaders() })
               .then(r => r.json())
               .then(d => {
                 if (token !== voicesReq) return;
@@ -3394,7 +3414,7 @@ def voice_ui():
         const fd = new FormData();
         fd.append("audio", blob, "recording.webm");
         const t0 = performance.now();
-        fetch("/api/voice/transcribe", { method: "POST", body: fd })
+        fetch("/api/voice/transcribe", { method: "POST", body: fd, headers: authHeaders() })
           .then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
           .then(d => {
             const elapsed = ((performance.now() - t0) / 1000).toFixed(1);
@@ -3519,7 +3539,7 @@ def voice_ui():
         clearAudioList();
         fetch("/api/voice/synthesise", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: authHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify(payload),
         })
           .then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
@@ -3580,7 +3600,7 @@ def voice_ui():
         try {
           const resp = await fetch("/api/voice/synthesise/pcm", {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: authHeaders({ "Content-Type": "application/json" }),
             body: JSON.stringify(payload),
           });
           if (!resp.ok) {
@@ -3658,7 +3678,7 @@ def voice_ui():
 
         fetch("/api/voice/synthesise/stream", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: authHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify(payload),
         }).then(async response => {
           if (!response.ok) {
@@ -4136,7 +4156,7 @@ def voice_clone_ui():
         scoreBtn.textContent = "Scoring…";
         scoreSummary.textContent = "Scoring " + clips.length + " clip(s) (GPU may need to wake)…";
         try {
-          const r = await fetch("/api/voice/analyze" + engineQuery(), { method: "POST", body: fd });
+          const r = await fetch("/api/voice/analyze" + engineQuery(), { method: "POST", body: fd, headers: authHeaders() });
           if (!r.ok) { let m = "HTTP " + r.status; try { m = (await r.text()) || m; } catch (e) {} throw new Error(m); }
           const d = await r.json();
           scoreThreshold = d.threshold != null ? d.threshold : scoreThreshold;
@@ -4260,7 +4280,7 @@ def voice_clone_ui():
         const seq = ++clonesSeq;
         const engine = currentEngine();
         try {
-          const r = await fetch("/api/voice/clones" + engineQuery("", engine));
+          const r = await fetch("/api/voice/clones" + engineQuery("", engine), { headers: authHeaders() });
           const d = await r.json();
           if (seq !== clonesSeq) return;
           const list = d.clones || [];
@@ -4377,7 +4397,7 @@ def voice_clone_ui():
         clearTestAudio();
         try {
           const r = await fetch("/api/voice/synthesise", {
-            method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(p),
+            method: "POST", headers: Object.assign({ "Content-Type": "application/json" }, authHeaders()), body: JSON.stringify(p),
           });
           if (!r.ok) { let m = "HTTP " + r.status; try { m = (await r.text()) || m; } catch (e) {} throw new Error(m); }
           const d = await r.json();
@@ -4419,7 +4439,7 @@ def voice_clone_ui():
         let reader = null, finished = false;
         try {
           const resp = await fetch("/api/voice/synthesise/pcm", {
-            method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(p),
+            method: "POST", headers: Object.assign({ "Content-Type": "application/json" }, authHeaders()), body: JSON.stringify(p),
           });
           if (!resp.ok) { let m = "HTTP " + resp.status; try { m = (await resp.text()) || m; } catch (e) {} throw new Error(m); }
           sr = parseInt(resp.headers.get("X-Sample-Rate") || "24000", 10) || 24000;

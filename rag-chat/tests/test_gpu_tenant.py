@@ -4,7 +4,7 @@ argus-cortex validates the schema in CI (the gpu-tenant job); this checks what t
 can't: each argus-http resident is one the gateway serves, at the gateway's paths.
 """
 
-import re
+import ast
 import typing
 import unittest
 from pathlib import Path
@@ -17,6 +17,25 @@ from app.routers import runtime
 
 MANIFEST = Path(__file__).resolve().parents[2] / "gpu-tenant.yaml"
 GATEWAY = "/api/runtime/residents/"
+
+
+def lease_kinds(source: str, filename: str = "<src>") -> set[str]:
+    """Every literal ``kind=`` an ``ollama_lease(...)`` call in *source* passes. A call
+    whose kind isn't a string literal fails: the manifest check can't see it."""
+    kinds = set()
+    for node in ast.walk(ast.parse(source, filename)):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
+        if name != "ollama_lease":
+            continue
+        for kw in node.keywords:
+            if kw.arg == "kind":
+                if not (isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str)):
+                    raise AssertionError(f"{filename}:{node.lineno}: ollama_lease kind= must be a string literal")
+                kinds.add(kw.value.value)
+    return kinds
 
 
 @unittest.skipUnless(MANIFEST.exists(), "gpu-tenant.yaml is in the repo checkout, not the image")
@@ -52,9 +71,16 @@ class GpuTenantManifestTest(unittest.TestCase):
         used = {config.XTTS_LEASE_KIND}
         for app_dir in (MANIFEST.parent / "rag-chat" / "app", MANIFEST.parent / "rag-ingest" / "app"):
             for src in app_dir.rglob("*.py"):
-                used |= set(re.findall(r'ollama_lease\([^)]*?kind="([a-z0-9-]+)"', src.read_text(encoding="utf-8"), re.S))
+                used |= lease_kinds(src.read_text(encoding="utf-8"), str(src))
         declared = {k["kind"] for k in self.manifest["kinds"]}
         self.assertEqual(used, declared)
+
+    # pack-agent-composer-785fcf5160
+    def test_lease_kinds_sees_past_nested_calls_and_rejects_dynamic_kinds(self) -> None:
+        src = 'async def f():\n    async with gpu_lease.ollama_lease(pick(m), kind="embed-x", priority=p()):\n        pass\n'
+        self.assertEqual(lease_kinds(src), {"embed-x"})
+        with self.assertRaisesRegex(AssertionError, "string literal"):
+            lease_kinds('ollama_lease(m, kind=KIND, priority="batch")\n')
 
     def test_kind_footprints_match_the_lease_tables(self) -> None:
         """A kind's vram_mb/model_mb are what ollama_lease sends for its target model (#50)."""

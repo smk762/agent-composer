@@ -97,8 +97,25 @@ class SharedSecretTests(unittest.TestCase):
             self._secret(None, {"INGEST_SHARED_SECRET": ""})
 
     def test_env_then_dotenv(self) -> None:
-        self.assertEqual(self._secret("INGEST_SHARED_SECRET=fromfile\n", {"INGEST_SHARED_SECRET": "fromenv"}), "fromenv")
-        self.assertEqual(self._secret("INGEST_SHARED_SECRET='fromfile'\n", {}), "fromfile")
+        self.assertEqual(self._secret("INGEST_SHARED_SECRET=fromfile-0123456789\n",
+                                      {"INGEST_SHARED_SECRET": "fromenv-0123456789"}), "fromenv-0123456789")
+        self.assertEqual(self._secret("INGEST_SHARED_SECRET='fromfile-0123456789'\n", {}), "fromfile-0123456789")
+
+    def test_blank_or_short_env_value_exits(self) -> None:
+        for value in (" " * 32, "\t\n", "short", "  short-padded  "):
+            with self.subTest(value=repr(value)), self.assertRaises(SystemExit):
+                self._secret(None, {"INGEST_SHARED_SECRET": value})
+
+    def test_env_value_is_trimmed(self) -> None:
+        self.assertEqual(self._secret(None, {"INGEST_SHARED_SECRET": " fromenv-0123456789\n"}), "fromenv-0123456789")
+
+    def test_only_one_matching_quote_pair_is_removed(self) -> None:
+        # A quote that belongs to the secret survives; mismatched quotes are kept as-is.
+        self.assertEqual(self._secret("INGEST_SHARED_SECRET=\"abc-0123456789-xyz'\"\n", {}), "abc-0123456789-xyz'")
+        self.assertEqual(self._secret("INGEST_SHARED_SECRET=abc-0123456789-xyz'\n", {}), "abc-0123456789-xyz'")
+
+    def test_export_prefix_and_indent_are_understood(self) -> None:
+        self.assertEqual(self._secret("  export INGEST_SHARED_SECRET=fromfile-0123456789\n", {}), "fromfile-0123456789")
 
 
 if __name__ == "__main__":

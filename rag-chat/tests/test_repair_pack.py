@@ -64,6 +64,10 @@ def _ok_handler(request: httpx.Request) -> httpx.Response:
     return httpx.Response(404, json={"detail": "nope"})
 
 
+async def _audit_passes(patch_text: str, repo: str, url: str):
+    return True, []
+
+
 class PackBlockTests(unittest.TestCase):
     def test_block_has_key_fields(self) -> None:
         ctx = build_pack_block(PACK, BRIEF)
@@ -268,23 +272,23 @@ class RepairEndpointTests(unittest.TestCase):
         async def no_db():
             yield None
 
-        async def fake_user(request, db):
-            return AuthContext(user_id="test", via="dev")
+        from app.auth import require_user
 
         app.dependency_overrides[get_db] = no_db
+        # Every repair route needs a user: stand one in through the dependency the routes
+        # declare (patching the module attribute wouldn't reach Depends()).
+        app.dependency_overrides[require_user] = lambda: AuthContext(user_id="test", via="dev")
         self.client = TestClient(app)
-        self.prompts: list[tuple[str, str]] = []  # (repo, prompt)
-        self._cur_repo = ""
+        self.prompts: list[str] = []
 
         async def fake_generate(prompt: str, model: str, system: str) -> str:
-            self.prompts.append((self._cur_repo, prompt))
+            self.prompts.append(prompt)
             return ""
 
         self._patches = [
             patch.object(multi_model, "_generate", fake_generate),
             patch.object(repair_router, "AUDIT_API_URL", ""),
             patch.object(repair_router, "QDRANT_URL", ""),
-            patch.object(repair_router, "require_user", fake_user),
             patch.object(repair_router, "AUDIT_API_ALLOWED_HOSTS", "audit.test:8765"),
             patch.object(url_policy, "_resolve", _fake_resolve),
         ]
@@ -311,7 +315,7 @@ class RepairEndpointTests(unittest.TestCase):
         self.assertIn("pack_loaded", names)
         self.assertEqual(dict(events)["pack_loaded"]["repo"], "argus-cortex")
         self.assertEqual(names[-1], "complete")
-        prompt = self.prompts[0][1]
+        prompt = self.prompts[0]
         self.assertIn(PACK_ID, prompt)
         self.assertIn("Extract shared retry helper", prompt)
         self.assertIn("Retry helper lives in one module", prompt)
@@ -330,7 +334,7 @@ class RepairEndpointTests(unittest.TestCase):
         self.assertIn("warning", names)
         self.assertNotIn("pack_loaded", names)
         self.assertEqual(names[-1], "complete")
-        self.assertNotIn("Agent work pack", self.prompts[0][1])
+        self.assertNotIn("Agent work pack", self.prompts[0])
 
     def test_pack_failure_without_repo_errors(self) -> None:
         _, events = self._post({"pack_id": PACK_ID}, handler=lambda req: httpx.Response(404))
@@ -343,7 +347,8 @@ class RepairEndpointTests(unittest.TestCase):
 
     def test_repo_mismatch_with_apply_is_rejected(self) -> None:
         _, events = self._post(
-            {"pack_id": PACK_ID, "repo": "other", "diff": "--- a\n+++ b\n", "apply": True, "mode": "auto_fix"}
+            {"pack_id": PACK_ID, "repo": "other", "diff": "--- a\n+++ b\n", "apply": True, "mode": "auto_fix",
+             "audit_api_url": BASE}
         )
         self.assertEqual(events[-1][0], "error")
         self.assertEqual(self.prompts, [])
@@ -353,7 +358,7 @@ class RepairEndpointTests(unittest.TestCase):
         names = [e for e, _ in events]
         self.assertNotIn("pack_loaded", names)
         self.assertNotIn("warning", names)
-        self.assertNotIn("Agent work pack", self.prompts[0][1])
+        self.assertNotIn("Agent work pack", self.prompts[0])
 
     def test_applied_auto_fix_reports_resolved(self) -> None:
         posts: list[httpx.Request] = []
@@ -371,10 +376,12 @@ class RepairEndpointTests(unittest.TestCase):
             return "/tmp/repo"
 
         with patch.object(multi_model, "_generate", fake_generate), \
+                patch.object(multi_model, "_validate_via_api", _audit_passes), \
                 patch.object(self.router_mod, "_resolve_repo_path", fake_path), \
                 patch.object(self.router_mod, "apply_inplace", lambda path, patch_text: None):
             _, events = self._post(
-                {"pack_id": PACK_ID, "diff": "--- a\n+++ b\n", "apply": True, "mode": "auto_fix"},
+                {"pack_id": PACK_ID, "diff": "--- a\n+++ b\n", "apply": True, "mode": "auto_fix",
+                 "audit_api_url": BASE},
                 handler=handler,
             )
         self.assertEqual(events[-1][0], "complete")
@@ -399,13 +406,69 @@ class RepairEndpointTests(unittest.TestCase):
 
         for resolve, apply_fn, why in ((found, broken_apply, "apply failed"), (missing, lambda p, t: None, "no local checkout")):
             with patch.object(multi_model, "_generate", fake_generate), \
+                    patch.object(multi_model, "_validate_via_api", _audit_passes), \
                     patch.object(self.router_mod, "_resolve_repo_path", resolve), \
                     patch.object(self.router_mod, "apply_inplace", apply_fn):
-                _, events = self._post({"pack_id": PACK_ID, "diff": "--- a\n+++ b\n", "apply": True, "mode": "auto_fix"})
+                _, events = self._post({"pack_id": PACK_ID, "diff": "--- a\n+++ b\n", "apply": True,
+                                        "mode": "auto_fix", "audit_api_url": BASE})
             done = events[-1][1]
             self.assertEqual((events[-1][0], done["applied"], done["status"]), ("complete", False, "failed"), why)
             self.assertIn(why, done["error"])
             self.assertEqual(self.router_mod._get_job(done["job_id"])["status"], "failed", why)
+
+    def test_apply_without_an_audit_api_is_refused(self) -> None:
+        """No audit API means no validation, so nothing may be written (2ddf94f0cd)."""
+        for body in ({"apply": True, "mode": "auto_fix"}, {"git_ops": {"enabled": True}}):
+            r = self.client.post("/api/repair/run", json={"repo": "argus-cortex", "diff": "--- a\n+++ b\n", **body})
+            self.assertEqual(r.status_code, 422, (body, r.text))
+            self.assertIn("audit API", r.text)
+        self.assertEqual(self.prompts, [])
+
+    def test_apply_runs_off_the_event_loop(self) -> None:
+        """git apply is a blocking subprocess: it runs in a worker thread (6ae583a745)."""
+        import threading
+
+        threads: dict[str, int] = {}
+
+        async def fake_generate(prompt: str, model: str, system: str) -> str:
+            return "```diff\n--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-a\n+b\n```"
+
+        async def fake_path(repo: str):
+            threads["loop"] = threading.get_ident()
+            return "/tmp/repo"
+
+        def fake_apply(path, patch_text):
+            threads["apply"] = threading.get_ident()
+
+        with patch.object(multi_model, "_generate", fake_generate), \
+                patch.object(multi_model, "_validate_via_api", _audit_passes), \
+                patch.object(self.router_mod, "_resolve_repo_path", fake_path), \
+                patch.object(self.router_mod, "apply_inplace", fake_apply):
+            _, events = self._post({"repo": "argus-cortex", "diff": "--- a\n+++ b\n", "apply": True,
+                                    "mode": "auto_fix", "audit_api_url": BASE})
+        self.assertTrue(events[-1][1]["applied"], events[-1])
+        self.assertNotEqual(threads["apply"], threads["loop"])
+
+    def test_push_without_commit_is_reported(self) -> None:
+        """push=True with commit=False pushes nothing, and says so (5a02da07d2)."""
+        import asyncio
+
+        from app.repair.models import GitOpsConfig
+
+        paths: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            paths.append(request.url.path)
+            return httpx.Response(200, json={"branch": "repair/x"})
+
+        with _patch_http(handler):
+            branch, sha, push_url, git_error = asyncio.run(self.router_mod._run_git_ops(
+                job_id="repair-x", final_patch="p", repo="argus-cortex", audit_api_url=BASE,
+                git_ops=GitOpsConfig(enabled=True, commit=False, push=True),
+            ))
+        self.assertEqual(paths, ["/audit/git/branch"])
+        self.assertEqual((branch, sha, push_url), ("repair/x", "", ""))
+        self.assertIn("push needs commit", git_error)
 
     def test_rejected_patch_is_never_applied_or_resolved(self) -> None:
         """Iteration 1 proposes a patch the audit rejects; iteration 2 proposes nothing."""
@@ -454,7 +517,7 @@ class RepairEndpointTests(unittest.TestCase):
 
         async def scenario():
             resp = await self.router_mod.run_repair(
-                Req(repo="argus-cortex", diff="--- a\n+++ b\n", validate_tests=False), None, None)
+                Req(repo="argus-cortex", diff="--- a\n+++ b\n", validate_tests=False))
             it = resp.body_iterator
             first = await it.__anext__()
             job_id = json.loads(first.split("data:", 1)[1])["job_id"]
@@ -527,7 +590,7 @@ if __name__ == "__main__":
 
 
 class RepairAuthGateTest(unittest.TestCase):
-    """apply / git_ops need an authenticated caller; read-only runs stay open."""
+    """Every repair run (read-only ones too) and the job lookup need an authenticated caller."""
 
     def setUp(self) -> None:
         from fastapi import FastAPI
@@ -550,7 +613,7 @@ class RepairAuthGateTest(unittest.TestCase):
         for p in (
             patch.object(auth, "DEV_AUTH_BYPASS", False),
             patch.object(multi_model, "_generate", fake_generate),
-            patch.object(repair_router, "AUDIT_API_URL", ""),
+            patch.object(repair_router, "AUDIT_API_URL", BASE),  # apply needs an audit API
             patch.object(repair_router, "QDRANT_URL", ""),
         ):
             p.start()
@@ -581,9 +644,24 @@ class RepairAuthGateTest(unittest.TestCase):
                                  headers={"Cf-Access-Authenticated-User-Email": "ops@example.com"})
             self.assertEqual(r.status_code, 401)
 
-    def test_read_only_runs_stay_open(self) -> None:
-        self.assertEqual(self._run(mode="review").status_code, 200)
-        self.assertEqual(self._run(git_ops={"enabled": False}).status_code, 200)
+    def test_read_only_runs_require_auth(self) -> None:
+        # Read-only runs still drive the LLM loop, search the private code index and fetch
+        # from audit hosts, so they need a user too.
+        with patch.object(multi_model, "_generate") as generate:
+            self.assertEqual(self._run(mode="review").status_code, 401)
+            self.assertEqual(self._run(git_ops={"enabled": False}).status_code, 401)
+            self.assertEqual(self._run(pack_id="ext-retry-core-001").status_code, 401)
+            generate.assert_not_called()
+
+    def test_job_lookup_requires_auth(self) -> None:
+        self.assertEqual(self.client.get("/api/repair/jobs/abc").status_code, 401)
+
+    def test_read_only_run_passes_with_a_user(self) -> None:
+        from app import auth
+
+        with patch.object(auth, "DEV_AUTH_BYPASS", True):
+            self.assertEqual(self._run(mode="review").status_code, 200)
+            self.assertEqual(self.client.get("/api/repair/jobs/missing").status_code, 404)
 
 
 class AuditUrlPolicyTests(unittest.TestCase):

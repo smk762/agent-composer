@@ -6,20 +6,19 @@ Every service reads its settings from environment variables, which compose passe
 
 | Variable | Service | Default | Notes |
 |---|---|---|---|
-| `INGEST_SHARED_SECRET` | rag-ingest | (none; compose refuses to start) | **Required**, at least 16 characters. HMAC signing key, and the source of the Fernet envelope key. |
-| `INGEST_REQUIRE_ENCRYPTION` | rag-ingest | `0` | `1` requires a Fernet envelope `{"token": …}` on `/ingest` |
+| `INGEST_SHARED_SECRET` | rag-ingest | (none; compose refuses to start) | **Required**, at least 16 characters not counting surrounding whitespace (use `openssl rand -hex 32`). HMAC signing key (`sha256(secret)`); the Fernet envelope key is derived from it separately with HKDF-SHA256 (`info=rag-ingest/envelope-fernet/v1`), so the two keys never share bytes. |
+| `INGEST_REQUIRE_ENCRYPTION` | rag-ingest | `0` | `1` requires a Fernet envelope `{"token": …}` on `/ingest` (younger than `INGEST_MAX_SKEW_S`). Opt-in by design: HMAC authenticates the body but gives no confidentiality, so with `0` ingested text is readable on the path unless the transport is TLS (Cloudflare) or a trusted LAN. |
 | `INGEST_MAX_SKEW_S` | rag-ingest | `300` | Accepted clock skew for `X-Timestamp` |
-| `DEV_AUTH_BYPASS` | rag-chat | `0` | **`1` disables authentication.** Every request is accepted as `DEV_DEFAULT_USER`, or as an `X-Dev-User` listed in `DEV_AUTH_USERS` (any other `X-Dev-User` is a 403). Local development only; rag-chat logs a warning at startup when it is on. |
+| `DEV_AUTH_BYPASS` | rag-chat | `0` | **`1` disables authentication.** Every request is accepted as `DEV_DEFAULT_USER`, or as an `X-Dev-User` listed in `DEV_AUTH_USERS` (any other `X-Dev-User` is a 403). Local development only; rag-chat logs a warning at startup when it is on. Ignored (an error is logged) when `CF_ACCESS_TEAM_DOMAIN` or `CF_ACCESS_AUD` is set. |
 | `CF_ACCESS_TEAM_DOMAIN` | rag-chat | (empty) | Cloudflare Access team domain (e.g. `myteam.cloudflareaccess.com`). With `CF_ACCESS_AUD`, enables Access identity: the Access JWT is verified against this team's certs. Empty = Access tokens refused. |
 | `CF_ACCESS_AUD` | rag-chat | (empty) | Application Audience (AUD) tag of the Access app; the JWT's `aud` must contain it. |
 | `DEV_DEFAULT_USER` | rag-chat | `dev@example.com` | User id when bypassing auth without `X-Dev-User` |
 | `DEV_AUTH_USERS` | rag-chat | (empty) | Comma-separated extra users the dev bypass may act as via `X-Dev-User`. Empty: only `DEV_DEFAULT_USER` |
-| `PROVIDER_ENCRYPTION_KEY` | rag-chat | (empty) | Passphrase (PBKDF2 → Fernet) that encrypts stored image/video provider API keys. **If unset, saving a provider key is refused (503)** and startup logs an error; set but unusable (`cryptography` missing) fails startup. Keys saved by older versions as plain base64 stay readable (re-save them to encrypt). Changing the passphrase later makes encrypted keys unreadable. |
-| `ALLOW_PLAINTEXT_PROVIDER_KEYS` | rag-chat | (unset) | `1` lets provider keys be saved without `PROVIDER_ENCRYPTION_KEY`, as `plain:`-prefixed base64. Development only. |
+| `PROVIDER_ENCRYPTION_KEY` | rag-chat | (empty) | Passphrase (PBKDF2 → Fernet) that encrypts stored image/video provider API keys. **Required to save a provider key: if unset, saving or updating one is refused (503)**, never stored as base64, and startup logs an error; set but unusable (`cryptography` missing) fails startup. Keys saved by older versions as base64 (un-prefixed, or `plain:` from the retired `ALLOW_PLAINTEXT_PROVIDER_KEYS`) stay readable; re-save them once the key is set to encrypt them. Changing the passphrase later makes encrypted keys unreadable. |
 | `CF_TUNNEL_TOKEN` | cloudflared | (empty) | Only needed with `--profile cloud` |
 | `BIND_ADDR`, `*_BIND_IP` | compose | `127.0.0.1` | Host interface for published ports (`RAG_CHAT_BIND_IP`, `RAG_INGEST_BIND_IP`, …). Ollama ignores `BIND_ADDR`: only `OLLAMA_BIND_IP` exposes it |
 
-Some rag-chat APIs are unauthenticated: guard, `/metrics`, and the read-only and generative voice, pipeline and repair calls. Destructive and git actions (clone delete, label replace, repair `apply`/`git_ops`) require auth. See [api.md](api.md#authentication). Binding rag-chat beyond loopback exposes the open routes.
+Every generative, cost-bearing or state-changing rag-chat route requires auth: guard checks, voice synthesis/transcription/analysis and clone listing, the pipeline stages and `classify`, and every repair run and job lookup. Only health and status reads stay open: `/health`, `/models`, `/metrics` (for the Prometheus scrape; keep it off the public tunnel), `/api/guard/categories`, `/api/guard/policy`, `/api/voice/engines`, `/api/pipeline/status`, `GET /api/pipeline/labels` and the UI HTML pages. See [api.md](api.md#authentication).
 
 ## rag-chat: chat and RAG
 
@@ -45,21 +44,21 @@ Some rag-chat APIs are unauthenticated: guard, `/metrics`, and the read-only and
 
 ## rag-chat and rag-ingest: argus-iris GPU leases
 
-With `ARGUS_GPU_COORDINATOR=broker`, every Ollama call holds an `ollama:<model>` lease from the argus-iris broker (`app/gpu_lease.py`, the same file in both services). The lease kinds are declared in `gpu-tenant.yaml`, and the manifest is registered with the broker on the first lease. If the grant is on the home node, the call goes to `OLLAMA_URL`; if it's on another node, it goes to that node's Ollama. A refused or timed-out lease is a **503** with `Retry-After`, and `run_with_oom_wait` never retries it as an OOM. A streamed chat or pipeline reports it in the stream instead. If the broker is unreachable, or answers with a 4xx (a bad token, say), the call goes to local Ollama unleased. Metadata calls (`/api/tags`, `/api/show`, `/api/ps`) and `/api/runtime/ollama/*` aren't leased.
+With `ARGUS_GPU_COORDINATOR=broker`, every Ollama call holds an `ollama:<model>` lease from the argus-iris broker (`app/gpu_lease.py`, the same file in both services). The lease kinds are declared in `gpu-tenant.yaml`, and the manifest is registered with the broker on the first lease. If the grant is on the home node, the call goes to `OLLAMA_URL`; if it's on another node, it goes to that node's Ollama. A refused or timed-out lease is a **503** with `Retry-After`, and `run_with_oom_wait` never retries it as an OOM. A streamed chat or pipeline reports it in the stream instead. A broker that answers **401 or 403** (a bad token, a revoked tenant) is a 503 with `Retry-After` too, logged as an error: a credentials problem must not quietly bypass GPU arbitration. If the broker is unreachable (or answers with a 5xx), or answers with a 404 or another 4xx (an incompatible version, an unreadable payload), the call goes to local Ollama unleased, the `ARGUS_GPU_BROKER_FALLBACK=none` behaviour. Metadata calls (`/api/tags`, `/api/show`, `/api/ps`) and `/api/runtime/ollama/*` aren't leased.
 
 | Variable | Default | Notes |
 |---|---|---|
 | `ARGUS_GPU_COORDINATOR` | `none` | `broker` turns leases on |
 | `ARGUS_GPU_BROKER_URL` / `ARGUS_GPU_BROKER_TOKEN` | (empty) | The broker and the suite's caller token |
-| `ARGUS_GPU_BROKER_FALLBACK` | `none` | When the broker is unreachable. `lease` (a host flock) would serialise every Ollama call |
+| `ARGUS_GPU_BROKER_FALLBACK` | `none` | What a call does when the broker is unreachable: `none` runs it on local Ollama ungated; `lease` takes a host flock instead, which would serialise every Ollama call. A 401/403 never falls back |
 | `ARGUS_GPU_HOME_NODE` | `dragon` (compose) | This stack's node: a grant here uses `OLLAMA_URL`, and pinned models stay here |
 | `OLLAMA_LEASE_PINNED_MODELS` | `EMBED_MODEL` | Comma list; `none` pins nothing |
-| `RAG_CHAT_GPU_LEASE_TIMEOUT_S` / `RAG_INGEST_GPU_LEASE_TIMEOUT_S` | `60` / `300` | Wait for a grant before the 503 (compose maps each to the service's `ARGUS_GPU_LEASE_TIMEOUT_S`) |
+| `RAG_CHAT_GPU_LEASE_TIMEOUT_S` / `RAG_INGEST_GPU_LEASE_TIMEOUT_S` | `60` / `300` | Wait for a grant before the 503 (compose maps each to the service's `ARGUS_GPU_LEASE_TIMEOUT_S`). Must be a finite number of seconds above 0: anything else (`nan`, `inf`, `0`, text) is a configuration error on the first lease |
 | `OLLAMA_LEASE_VRAM_MB` | nomic-embed-text `600` | `model=MiB,…`; anything unlisted is `OLLAMA_LEASE_DEFAULT_VRAM_MB` (`6000`) |
 | `OLLAMA_LEASE_MODEL_MB` | qwen3:8b `5300`, nomic-embed-text `320` | `model=MiB,…`: the weights part of the footprint (Ollama `/api/ps` `size_vram`), sent as the lease's `model_mb` so iris doesn't ask for room again while the model is loaded. The rest is the working set; a larger `num_ctx` grows that, so raise `OLLAMA_LEASE_VRAM_MB`. Unlisted models send none (all working set). Keep `gpu-tenant.yaml`'s kinds in step |
 | `OLLAMA_NODE_URLS` | (empty) | `node=url,…` when the broker's `base_url` for a node doesn't resolve in the containers |
 
-Priority comes from the call site (`chat`, `embed-query` and `pipeline` are `interactive`; `repair` and `embed-ingest` are `batch`). A request's `X-Argus-Priority` header (`realtime`, `interactive`, `batch`, `background`) overrides it.
+Priority comes from the call site (`chat`, `embed-query` and `pipeline` are `interactive`; `repair` and `embed-ingest` are `batch`). A request's `X-Argus-Priority` header (`realtime`, `interactive`, `batch`, `background`) can lower it, never raise it: a caller can yield to other work but not jump the broker's queue.
 
 ## rag-chat: media generation
 
@@ -95,6 +94,7 @@ Priority comes from the call site (`chat`, `embed-query` and `pipeline` are `int
 | `XTTS_LEASE_VRAM_MB` / `XTTS_LEASE_MODEL_MB` | `2000` / `1800` | Footprint and weights each XTTS lease declares (match `gpu-tenant.yaml`'s `tts-synth`) |
 | `VOICE_TIMEOUT` | `30` | Proxy timeout (seconds) |
 | `VOICE_MAX_CLIPS` / `VOICE_CLIP_MAX_BYTES` | `16` / `16777216` | Clips per `/api/voice/clone` or `/api/voice/analyze` request, and bytes per clip; more is a 413 |
+| `VOICE_ARCHIVE_MAX_BYTES` | `67108864` | Bytes of an archive `/api/voice/clones/import` accepts; more is a 413 |
 | `MISO_SENTENCE_PAUSE_MS` / `MAX_SENTENCE_PAUSE_MS` | `300` / `2000` | Silence inserted between Miso sentences |
 | `S3_ENDPOINT_URL`, `S3_PUBLIC_URL`, `S3_BUCKET_NAME`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | | Compose requires the endpoint, public URL and both keys (no `minioadmin` fallback). The "voice" MinIO bucket for rag-chat's re-hosted and stitched audio. A clip already served from `S3_PUBLIC_URL`'s origin (any bucket there) isn't re-hosted |
 
@@ -108,13 +108,13 @@ Composer runs no voice engines (#81, `voice.md`): argus-echo runs them from its 
 |---|---|---|
 | `MODERNBERT_URL` | `http://modernbert:7998` | Target of the `/api/pipeline/*` proxy |
 | `INFINITY_URL` | `http://infinity:7997` | Target of the `/api/runtime/infinity/*` controls, and the embedder for the repair loop's related-code search |
-| `AUDIT_API_URL` | `http://127.0.0.1:8765` | ai-code-auditor API for diff validation between repair iterations; empty disables validation |
+| `AUDIT_API_URL` | `http://127.0.0.1:8765` | ai-code-auditor API for diff validation between repair iterations. This is the code default when the variable is unset. `.env.example` and docker-compose use `http://host.docker.internal:8765` when the service runs in a container. An empty value disables validation, and repair `apply` and `git_ops` then return 422. |
 | `AI_AUDIT_PUBLIC_BASE_URL` | falls back to `AUDIT_API_URL` | Base URL for fetching `pack_id` packs |
 | `AUDIT_PACK_TIMEOUT_S` | `10` | Per-request timeout for pack fetches |
 | `AUDIT_API_ALLOWED_HOSTS` | (empty) | Extra origins a repair request's `audit_api_url` / `audit_api_base` may name: comma-separated `host` (any port) or `host:port`. There is no wildcard: `*` is ignored with a warning. The configured `AUDIT_API_URL` and `AI_AUDIT_PUBLIC_BASE_URL` origins are always allowed; link-local hosts never are. Others get a 422. |
 | `REPAIR_PACK_STATUS_CALLBACK` | `1` | Report `resolved` to the audit API after a clean applied `auto_fix` |
 | `AI_AUDIT_API_TOKEN` | (empty) | Sent as `X-API-Token` on audit API writes |
-| `ECOSYSTEM_CONFIG_PATH` | (empty) | Path (inside the container, so mount it) to ai-code-auditor's `config/ecosystem.yaml`; resolves repo paths for `apply` and `compare_branch`. Unset, an apply reports that no local checkout was found. |
+| `ECOSYSTEM_CONFIG_PATH` | (empty) | No developer-home default. `.env.example` shows the placeholder `/path/to/ai-code-auditor/config/ecosystem.yaml`. Path (inside the container, so mount it) to ai-code-auditor's `config/ecosystem.yaml`; resolves repo paths for `apply` and `compare_branch`. Unset, an apply reports that no local checkout was found. |
 
 ## rag-ingest
 

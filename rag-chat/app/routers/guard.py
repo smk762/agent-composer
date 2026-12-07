@@ -18,9 +18,10 @@ import time
 from typing import Any, List, Optional
 
 import httpx
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from app.auth import require_user
 from app.config import GUARD_THINKING, GUARD_TIMEOUT, GUARD_URL, log
 from app.guard_policy import DEFAULT_POLICY, THINKING_MODES, normalize_thinking, policy_rules, rule_text
 
@@ -147,7 +148,12 @@ def _response(body: dict, policy: str, elapsed_ms: int) -> GuardCheckResponse:
     )
 
 
-@router.post("/check", response_model=GuardCheckResponse, response_model_exclude_none=True)
+@router.post(
+    "/check",
+    response_model=GuardCheckResponse,
+    response_model_exclude_none=True,
+    dependencies=[Depends(require_user)],
+)
 async def guard_check(req: GuardCheckRequest):
     try:
         thinking = normalize_thinking(req.thinking or GUARD_THINKING)

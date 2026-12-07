@@ -204,6 +204,7 @@ class ComfyUIProvider(ImageProvider, VideoProvider):
                 await self._cancel_prompt(prompt_id)
                 raise
             outputs = result.get("outputs", {})
+            produced = len(all_media)
             for node_id, node_out in outputs.items():
                 for img in node_out.get("images", []):
                     data = await self._download_output(
@@ -215,6 +216,9 @@ class ComfyUIProvider(ImageProvider, VideoProvider):
                         filename=img["filename"],
                         width=w, height=h,
                     ))
+            if len(all_media) == produced:
+                # A "completed" prompt with no images is a failure, not an empty success.
+                raise _WorkflowFailed(f"ComfyUI prompt {prompt_id} finished with no images")
 
         return GenerationResult(media=all_media, model=model, provider=self.name)
 

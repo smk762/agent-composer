@@ -20,7 +20,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import (
-    CHAT_HISTORY_MAX_MSGS, CHAT_MODEL, DEV_AUTH_BYPASS, EMBED_MODEL,
+    CHAT_HISTORY_MAX_MSGS, CHAT_MODEL, EMBED_MODEL,
     OLLAMA_TIMEOUT, OLLAMA_URL, QUERY_PREFIX, ollama_keep_alive,
     RAG_ENABLED, RAG_MAX_CONTEXT_CHARS, RAG_TOP_K, SYSTEM_PROMPT, UTC,
 )
@@ -428,7 +428,6 @@ def health():
     return {
         "ok": True,
         "model": CHAT_MODEL,
-        "auth": "dev-bypass" if DEV_AUTH_BYPASS else "access/api-key",
         # Last embedder check of the RAG collection (null until the first one finishes).
         "embedder": retrieval.cached_embedder_status(),
     }
