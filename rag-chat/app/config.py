@@ -152,6 +152,8 @@ VOICE_TIMEOUT = get_int("VOICE_TIMEOUT", 30)
 # (bytes): they are buffered in memory before forwarding, so more is a 413.
 VOICE_MAX_CLIPS = get_int("VOICE_MAX_CLIPS", 16)
 VOICE_CLIP_MAX_BYTES = get_int("VOICE_CLIP_MAX_BYTES", 16 * 1024 * 1024)
+# Bytes of a voice archive /api/voice/clones/import accepts (buffered in memory); more is a 413.
+VOICE_ARCHIVE_MAX_BYTES = get_int("VOICE_ARCHIVE_MAX_BYTES", 64 * 1024 * 1024)
 
 
 def _clean_url(value: str) -> str:

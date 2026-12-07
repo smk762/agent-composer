@@ -27,6 +27,7 @@ import asyncio
 import contextlib
 import json
 import re
+import secrets
 import time
 import uuid
 import wave
@@ -56,6 +57,7 @@ from app.config import (
     VOICE_S3_ENDPOINT_URL,
     VOICE_S3_PUBLIC_URL,
     VOICE_S3_REHOST,
+    VOICE_ARCHIVE_MAX_BYTES,
     VOICE_CLIP_MAX_BYTES,
     VOICE_MAX_CLIPS,
     VOICE_S3_SECRET_ACCESS_KEY,
@@ -839,7 +841,8 @@ def _clone_lock(base: str, companion_id: str) -> asyncio.Lock:
 def _slugify(name: str) -> str:
     # TTS sidecars accept companion ids of at most 64 chars ([A-Za-z0-9_-]).
     slug = _SLUG_RE.sub("-", (name or "").strip().lower()).strip("-")[:64].strip("-")
-    return slug or f"voice-{int(time.time())}"
+    # Random, not the clock: two nameless clones in one second would share a timestamp id.
+    return slug or f"voice-{secrets.token_hex(6)}"
 
 
 @router.post("/clone", dependencies=[Depends(require_user)])
@@ -968,7 +971,7 @@ async def import_clone(
     _require_tts()
     base = _tts_base(engine)
 
-    data = await archive.read()
+    data = await read_upload(archive, "archive", VOICE_ARCHIVE_MAX_BYTES)
     files = {"archive": (archive.filename or "voice.zip", data, archive.content_type or "application/zip")}
     form = {"voice_name": voice_name or "", "companion_id": companion_id or ""}
 

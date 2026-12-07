@@ -215,6 +215,39 @@ class ClipLimitTests(_Base):
         self.assertIn(("POST", f"{BASE}/analyze-clips"), calls)
 
 
+class ArchiveLimitTests(_Base):
+    bypass = True
+
+    def test_oversized_archive_is_413_and_not_forwarded(self) -> None:
+        calls = self._with()
+        files = {"archive": ("v.zip", b"P" * 2048, "application/zip")}
+        with patch.object(voice, "VOICE_ARCHIVE_MAX_BYTES", 1024, create=True):
+            r = self.client.post("/api/voice/clones/import", files=files)
+        self.assertEqual(r.status_code, 413, r.text)
+        self.assertNotIn(("POST", f"{BASE}/clones/import"), calls)
+
+    def test_archive_within_the_limit_is_forwarded(self) -> None:
+        calls = self._with()
+        files = {"archive": ("v.zip", b"PK", "application/zip")}
+        with patch.object(voice, "VOICE_ARCHIVE_MAX_BYTES", 1024, create=True):
+            r = self.client.post("/api/voice/clones/import", files=files)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertIn(("POST", f"{BASE}/clones/import"), calls)
+
+
+class SlugFallbackTests(unittest.TestCase):
+    def test_nameless_ids_in_the_same_second_differ(self) -> None:
+        with patch.object(voice.time, "time", lambda: 1_700_000_000.0):
+            ids = {voice._slugify("\u58f0\u97f3") for _ in range(20)}
+        self.assertEqual(len(ids), 20)
+        for cid in ids:
+            self.assertTrue(cid.startswith("voice-"))
+            voice._companion_segment(cid)
+
+    def test_named_ids_are_still_slugs(self) -> None:
+        self.assertEqual(voice._slugify("Alice Smith!"), "alice-smith")
+
+
 class ConcurrentCreateTests(unittest.IsolatedAsyncioTestCase):
     """Two creates of one new id at once: the second must see the first, not overwrite it."""
 
