@@ -6,16 +6,15 @@ Every service reads its settings from environment variables, which compose passe
 
 | Variable | Service | Default | Notes |
 |---|---|---|---|
-| `INGEST_SHARED_SECRET` | rag-ingest | (none; compose refuses to start) | **Required**, at least 16 characters. HMAC signing key, and the source of the Fernet envelope key. |
-| `INGEST_REQUIRE_ENCRYPTION` | rag-ingest | `0` | `1` requires a Fernet envelope `{"token": …}` on `/ingest` |
+| `INGEST_SHARED_SECRET` | rag-ingest | (none; compose refuses to start) | **Required**, at least 16 characters not counting surrounding whitespace (use `openssl rand -hex 32`). HMAC signing key (`sha256(secret)`); the Fernet envelope key is derived from it separately with HKDF-SHA256 (`info=rag-ingest/envelope-fernet/v1`), so the two keys never share bytes. |
+| `INGEST_REQUIRE_ENCRYPTION` | rag-ingest | `0` | `1` requires a Fernet envelope `{"token": …}` on `/ingest` (younger than `INGEST_MAX_SKEW_S`). Opt-in by design: HMAC authenticates the body but gives no confidentiality, so with `0` ingested text is readable on the path unless the transport is TLS (Cloudflare) or a trusted LAN. |
 | `INGEST_MAX_SKEW_S` | rag-ingest | `300` | Accepted clock skew for `X-Timestamp` |
 | `DEV_AUTH_BYPASS` | rag-chat | `0` | **`1` disables authentication.** Every request is accepted as `DEV_DEFAULT_USER`, or as an `X-Dev-User` listed in `DEV_AUTH_USERS` (any other `X-Dev-User` is a 403). Local development only; rag-chat logs a warning at startup when it is on. |
 | `CF_ACCESS_TEAM_DOMAIN` | rag-chat | (empty) | Cloudflare Access team domain (e.g. `myteam.cloudflareaccess.com`). With `CF_ACCESS_AUD`, enables Access identity: the Access JWT is verified against this team's certs. Empty = Access tokens refused. |
 | `CF_ACCESS_AUD` | rag-chat | (empty) | Application Audience (AUD) tag of the Access app; the JWT's `aud` must contain it. |
 | `DEV_DEFAULT_USER` | rag-chat | `dev@example.com` | User id when bypassing auth without `X-Dev-User` |
 | `DEV_AUTH_USERS` | rag-chat | (empty) | Comma-separated extra users the dev bypass may act as via `X-Dev-User`. Empty: only `DEV_DEFAULT_USER` |
-| `PROVIDER_ENCRYPTION_KEY` | rag-chat | (empty) | Passphrase (PBKDF2 → Fernet) that encrypts stored image/video provider API keys. **If unset, saving a provider key is refused (503)** and startup logs an error; set but unusable (`cryptography` missing) fails startup. Keys saved by older versions as plain base64 stay readable (re-save them to encrypt). Changing the passphrase later makes encrypted keys unreadable. |
-| `ALLOW_PLAINTEXT_PROVIDER_KEYS` | rag-chat | (unset) | `1` lets provider keys be saved without `PROVIDER_ENCRYPTION_KEY`, as `plain:`-prefixed base64. Development only. |
+| `PROVIDER_ENCRYPTION_KEY` | rag-chat | (empty) | Passphrase (PBKDF2 → Fernet) that encrypts stored image/video provider API keys. **Required to save a provider key: if unset, saving or updating one is refused (503)**, never stored as base64, and startup logs an error; set but unusable (`cryptography` missing) fails startup. Keys saved by older versions as base64 (un-prefixed, or `plain:` from the retired `ALLOW_PLAINTEXT_PROVIDER_KEYS`) stay readable; re-save them once the key is set to encrypt them. Changing the passphrase later makes encrypted keys unreadable. |
 | `CF_TUNNEL_TOKEN` | cloudflared | (empty) | Only needed with `--profile cloud` |
 | `BIND_ADDR`, `*_BIND_IP` | compose | `127.0.0.1` | Host interface for published ports (`RAG_CHAT_BIND_IP`, `RAG_INGEST_BIND_IP`, …). Ollama ignores `BIND_ADDR`: only `OLLAMA_BIND_IP` exposes it |
 

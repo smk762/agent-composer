@@ -46,7 +46,7 @@ Qdrant, Postgres and MinIO run outside this compose file (`QDRANT_URL`, `DATABAS
   - Requires a shared secret.
   - Verifies an HMAC signature over the request body + timestamp + nonce.
   - Persists nonces (SQLite) and rejects replays within the timestamp window.
-  - Optionally requires an encrypted envelope (Fernet) derived from the same shared secret.
+  - Optionally accepts or requires an encrypted envelope (Fernet, key HKDF-derived from the shared secret).
   - Has two ingest paths, chosen per document:
     - **Text** (default): char-window chunking → Ollama embeddings → `QDRANT_COLLECTION`.
     - **Code** (`RETRIEVAL_PROFILE=code`, `kind: "code"`, or a source-file `path`): tree-sitter chunks, one per function or class → Infinity `EMBED_MODEL_CODE` → `QDRANT_COLLECTION_CODE` (default `code_audit`), with optional BM25 (`HYBRID_SPARSE=1`). Code docs can carry `path`, `language`, `repo` and `commit_sha`. See [docs/api.md](docs/api.md#rag-ingest-port-9050).
@@ -93,11 +93,11 @@ cp .env.example .env
 
 Required:
 - `CF_TUNNEL_TOKEN`: Cloudflared tunnel token (from Cloudflare Zero Trust)
-- `INGEST_SHARED_SECRET`: shared secret used for ingestion HMAC (and for optional envelope encryption)
+- `INGEST_SHARED_SECRET`: shared secret used for ingestion HMAC (and, through HKDF, for optional envelope encryption). At least 16 characters, not counting surrounding whitespace; use a random value (`openssl rand -hex 32`), not a typed password
 - `QDRANT_URL`: external Qdrant HTTP endpoint (example: `http://<INFRA_HOST>:6333`)
 
 Optional:
-- `INGEST_REQUIRE_ENCRYPTION`: set to `1` to require encrypted envelopes for ingestion
+- `INGEST_REQUIRE_ENCRYPTION`: set to `1` to require encrypted envelopes for ingestion. Off by default: HMAC signing authenticates a request but doesn't hide it, so without an envelope the body is readable to anything on the path unless the transport is TLS (Cloudflare) or a trusted LAN
 - `CHAT_MODEL`: default Ollama model for chat (example: `llama3.2:3b`)
 - `CHAT_SYSTEM_PROMPT`: default system prompt
 - `QDRANT_COLLECTION`: collection that `rag-ingest` writes text docs to and `rag-chat` retrieves from for `/chat` and `/search` (default `audit_docs`, which holds ai-code-auditor's wiki sections and agent packs). Code docs go to `QDRANT_COLLECTION_CODE`.
@@ -105,7 +105,7 @@ Optional:
 - `RAG_ENABLED`: `1` (default) injects Qdrant context into `/chat`; `0` turns retrieval off. Tune with `RAG_TOP_K` and `RAG_MAX_CONTEXT_CHARS`.
 - `CHAT_HISTORY_MAX_MSGS`: messages kept per conversation (default `100`; older ones are pruned; `0` keeps everything).
 - `DEV_AUTH_BYPASS`: **`1` disables rag-chat authentication** (requests run as `DEV_DEFAULT_USER`, or an `X-Dev-User` listed in `DEV_AUTH_USERS`). Local development only. Never enable it on an exposed instance.
-- `PROVIDER_ENCRYPTION_KEY`: passphrase that encrypts stored image/video provider API keys. **If unset, saving a provider key is refused (503)** unless `ALLOW_PLAINTEXT_PROVIDER_KEYS=1` (development only; stored as `plain:`-prefixed base64). Keys saved by older versions as plain base64 stay readable; re-save them to encrypt them.
+- `PROVIDER_ENCRYPTION_KEY`: passphrase that encrypts stored image/video provider API keys (PBKDF2 → Fernet). **Required to save a provider key: if unset, saving or updating one is refused (503)**, never stored as base64. Keys saved by older versions as base64 (un-prefixed, or `plain:` from the retired `ALLOW_PLAINTEXT_PROVIDER_KEYS`) stay readable; re-save them once the key is set to encrypt them.
 - `RETRIEVAL_PROFILE`: `text` (default) or `code`, the default ingest path (see above).
 - `OLLAMA_KEEP_ALIVE`: the Ollama daemon's default keep-alive (example: `15m`), and what rag-chat/rag-ingest send per request unless `OLLAMA_REQUEST_KEEP_ALIVE` is set (`server` sends none)
 - `INFINITY_IDLE_TIMEOUT`: seconds before the managed Infinity child is evicted after idle; next inference request starts it again
@@ -365,23 +365,27 @@ If you set `INGEST_REQUIRE_ENCRYPTION=1`, the request body must be:
 {"token":"..."}
 ```
 
-Where `token` is a Fernet token produced using a key derived from `INGEST_SHARED_SECRET`:
-- `fernet_key = base64.urlsafe_b64encode(sha256(INGEST_SHARED_SECRET))`
+Where `token` is a Fernet token under a key derived from `INGEST_SHARED_SECRET` with HKDF, so it is never the same bytes as the HMAC signing key (`sha256(secret)`):
+- `fernet_key = base64.urlsafe_b64encode(HKDF-SHA256(INGEST_SHARED_SECRET, salt=None, info=b"rag-ingest/envelope-fernet/v1", length=32))`
+- The token must be younger than `INGEST_MAX_SKEW_S` (default 300 s) when it arrives; an older one is a 400.
+- Envelopes made with the old key (`urlsafe_b64(sha256(secret))`) are refused: update clients to the derivation above.
 
 Python example for envelope encryption:
 
 ```python
-import base64, hashlib, json, os
+import base64, json, os
 from cryptography.fernet import Fernet
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 secret = os.environ["INGEST_SHARED_SECRET"]
-fernet_key = base64.urlsafe_b64encode(hashlib.sha256(secret.encode("utf-8")).digest())
+hkdf = HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=b"rag-ingest/envelope-fernet/v1")
+fernet_key = base64.urlsafe_b64encode(hkdf.derive(secret.encode("utf-8")))
 f = Fernet(fernet_key)
 
 inner = {"docs": [{"id": "doc-1", "text": "hello"}]}
-token = f.encrypt(json.dumps(inner).encode("utf-8")).decode("utf-8")
-outer = {"token": token}
-print(json.dumps(outer))
+token = f.encrypt(json.dumps(inner).encode("utf-8")).decode("utf-8")  # sign and send within INGEST_MAX_SKEW_S
+print(json.dumps({"token": token}))
 ```
 
 ## Model recommendation script
