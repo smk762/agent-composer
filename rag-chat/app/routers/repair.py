@@ -453,14 +453,18 @@ async def _resolve_repo_path(repo: str):
     """Best-effort: find the local path for a named repo.
 
     Reads the ai-code-auditor ecosystem config if it's on this host.
-    Returns None if the path cannot be determined.
+    Returns None if the path cannot be determined. The file read and path checks run in a
+    worker thread, off the event loop.
     """
-    from pathlib import Path
-
-    config_path = ECOSYSTEM_CONFIG_PATH
-    if not config_path:
+    if not ECOSYSTEM_CONFIG_PATH:
         log.warning("ECOSYSTEM_CONFIG_PATH is not set: cannot resolve a local checkout for %r", repo)
         return None
+    return await asyncio.to_thread(_find_repo_path, ECOSYSTEM_CONFIG_PATH, repo)
+
+
+def _find_repo_path(config_path: str, repo: str):
+    from pathlib import Path
+
     try:
         import yaml
         raw = yaml.safe_load(Path(config_path).read_text(encoding="utf-8"))

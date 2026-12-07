@@ -1,0 +1,5 @@
+services:
+  app:
+    environment:
+      - DEV_AUTH_BYPASS=${DEV_AUTH_BYPASS:-1}
+      - SKIP_VERIFY_TLS=${SKIP_VERIFY_TLS:-yes}

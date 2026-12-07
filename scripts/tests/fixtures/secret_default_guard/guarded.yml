@@ -1,0 +1,6 @@
+services:
+  app:
+    environment:
+      - S3_SECRET_ACCESS_KEY=${S3_SECRET_ACCESS_KEY:?set S3_SECRET_ACCESS_KEY}
+      - ADMIN_TOKEN=${ADMIN_TOKEN:-}
+      - NONCE_KEY_PREFIX=${NONCE_KEY_PREFIX:-ingest:nonce:}

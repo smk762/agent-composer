@@ -1,0 +1,5 @@
+services:
+  app:
+    environment:
+      - DEV_AUTH_BYPASS=${DEV_AUTH_BYPASS:-0}
+      - ARGUS_ADMIN_OPEN=${ARGUS_ADMIN_OPEN:-false}

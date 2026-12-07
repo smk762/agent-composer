@@ -172,7 +172,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     try:
         result = asyncio.run(sync(args.src, args.dst, scheme=args.prefixes, dry_run=args.dry_run, batch=args.batch))
     except (ValueError, EmbedderMismatchError) as e:
-        print(f"error: {e}", file=sys.stderr)
+        print(f"error: {e}", file=sys.stderr)  # noqa: T201 CLI error message, to stderr
         return 2
     return 1 if result.get("failed") else 0
 

@@ -1,0 +1,83 @@
+"""Secret-exposure class guard (ai-code-auditor pack-class-secret-exposure). Stdlib only:
+
+    python3 -m unittest discover -s scripts/tests
+
+A secret must never have a working default: a default anyone can read in the repo (or guess,
+like ``minioadmin``) is a credential that ships with every deployment that forgets to set it.
+
+* **Python**: ``os.getenv(NAME, default)`` / ``os.environ.get(NAME, default)`` where *NAME* names a
+  secret (``SECRET``, ``TOKEN``, ``PASSWORD``, ``API_KEY``, ``ACCESS_KEY``, ``PRIVATE_KEY``,
+  ``CREDENTIAL``) and the default is a non-empty string. Default to ``""``/``None`` and refuse to
+  start (or disable the feature) when it is unset. Names that only describe a secret's settings
+  (``…_TTL``, ``…_PREFIX``, ``…_LEN``, ``…_FILE``, ``…_URL``, ``…_HEADER``) are not secrets.
+* **Compose**: ``${NAME:-value}`` / ``${NAME-value}`` with a non-empty value for such a name. Use
+  ``${NAME:?message}`` or an empty default.
+
+This covers the "defaulted" part of the class; secrets sent, logged or stored elsewhere are other
+packs. A deliberate default is marked ``# secret-default: <why it is not a credential>``. It fires
+on ``fixtures/secret_default_guard/unguarded.*``, stays quiet on ``guarded.*``, and finds nothing
+in the repo.
+"""
+
+import ast
+import re
+import unittest
+
+from _guard_scan import FIXTURES, MIN_REASON, REPO, compose_files, python_files
+
+_SECRET = re.compile(r"SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|CREDENTIAL", re.I)
+_NOT_SECRET = re.compile(r"_(TTL|TTL_S|PREFIX|LEN|LENGTH|FILE|PATH|URL|HEADER|NAME|ID|BYTES|TIMEOUT|EXPIRY|EXPIRES)(_S)?$", re.I)
+_ENV_GET = {"os.getenv", "os.environ.get", "getenv", "environ.get"}
+_COMPOSE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*):?-([^}]*)\}")
+_MARK = re.compile(rf"#\s*secret-default:\s*\S.{{{MIN_REASON - 1},}}")
+
+
+def _is_secret(name: str) -> bool:
+    return bool(_SECRET.search(name)) and not _NOT_SECRET.search(name)
+
+
+def py_violations(source: str, name: str = "<src>") -> list[str]:
+    lines = source.splitlines()
+    out = []
+    for node in ast.walk(ast.parse(source)):
+        if not (isinstance(node, ast.Call) and ast.unparse(node.func) in _ENV_GET and len(node.args) >= 2):
+            continue
+        key, default = node.args[0], node.args[1]
+        if (isinstance(key, ast.Constant) and isinstance(key.value, str) and _is_secret(key.value)
+                and isinstance(default, ast.Constant) and isinstance(default.value, str) and default.value.strip()
+                and not _MARK.search(lines[node.lineno - 1])):
+            out.append(f"{name}:{node.lineno}: {key.value} defaults to a literal")
+    return out
+
+
+def compose_violations(text: str, name: str = "<compose>") -> list[str]:
+    out = []
+    for no, line in enumerate(text.splitlines(), 1):
+        for var, value in _COMPOSE.findall(line):
+            if _is_secret(var) and value.strip() and not _MARK.search(line):
+                out.append(f"{name}:{no}: {var} defaults to a literal")
+    return out
+
+
+class SecretDefaultGuardTests(unittest.TestCase):
+    def test_fires_on_the_unguarded_fixtures(self) -> None:
+        d = FIXTURES / "secret_default_guard"
+        self.assertEqual(len(py_violations((d / "unguarded.py").read_text())), 2)
+        self.assertEqual(len(compose_violations((d / "unguarded.yml").read_text())), 2)
+
+    def test_silent_on_the_guarded_fixtures(self) -> None:
+        d = FIXTURES / "secret_default_guard"
+        self.assertEqual(py_violations((d / "guarded.py").read_text()), [])
+        self.assertEqual(compose_violations((d / "guarded.yml").read_text()), [])
+
+    def test_repo_has_no_defaulted_secret(self) -> None:
+        found = []
+        for path in python_files():
+            found += py_violations(path.read_text(encoding="utf-8"), str(path.relative_to(REPO)))
+        for path in compose_files():
+            found += compose_violations(path.read_text(encoding="utf-8"), path.name)
+        self.assertEqual(found, [], "\n".join(found))
+
+
+if __name__ == "__main__":
+    unittest.main()
