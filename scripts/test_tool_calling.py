@@ -10,11 +10,19 @@ import json
 import os
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any, Tuple
 
 
-CHAT_BASE = os.environ.get("CHAT_URL", "http://127.0.0.1:9150")
+def _http_url(url: str) -> str:
+    """An operator-supplied endpoint must be http(s): urllib would also open file:// and others."""
+    if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
+        raise SystemExit(f"not an http(s) URL: {url!r}")
+    return url
+
+
+CHAT_BASE = _http_url(os.environ.get("CHAT_URL", "http://127.0.0.1:9150"))
 API_KEY = os.environ.get("RAG_API_KEY") or os.environ.get("CHAT_API_KEY", "")
 
 
