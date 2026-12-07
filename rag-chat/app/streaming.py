@@ -75,10 +75,10 @@ async def stream_ollama_chat(
         async with client.stream("POST", f"{url}/api/chat", json=payload) as response:
             if response.status_code != 200:
                 error_body = (await response.aread()).decode("utf-8", errors="replace")
+                # The body (hosts, model paths, stack text) stays in the log; callers send the
+                # StreamError's text to the client.
                 log.error("ollama stream error %d: %s", response.status_code, error_body[:500])
-                raise StreamError(
-                    f"Ollama returned {response.status_code}: {error_body}"
-                )
+                raise StreamError(f"upstream model error (status {response.status_code})")
 
             # First chunk: send role
             yield StreamChunk(
@@ -107,7 +107,8 @@ async def stream_ollama_chat(
                 # Ollama can answer 200 and then report a failure (OOM, unload, context overflow)
                 # as an {"error": ...} line: surface it rather than ending as a normal completion.
                 if isinstance(chunk_data, dict) and chunk_data.get("error"):
-                    raise StreamError(f"Ollama error mid-stream: {chunk_data['error']}")
+                    log.error("ollama error mid-stream: %s", str(chunk_data["error"])[:500])
+                    raise StreamError("upstream model error mid-stream")
 
                 message = chunk_data.get("message", {})
                 content = message.get("content")
@@ -192,11 +193,13 @@ async def stream_ollama_chat(
     except StreamError:
         raise
     except Exception as e:
-        raise StreamError(f"Stream error: {e}") from e
+        log.error("ollama stream failed: %r", e)  # the text can name hosts: log only
+        raise StreamError("upstream model stream failed") from e
     finally:
         if owns_client:
             await client.aclose()
 
 
 class StreamError(Exception):
-    """Raised when streaming from Ollama fails."""
+    """Raised when streaming from Ollama fails. Its text is client-safe (no upstream body or
+    exception text): the detail is logged where it is raised."""
