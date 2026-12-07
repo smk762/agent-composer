@@ -163,7 +163,7 @@ infinity-manager is a small proxy on port 7997. It starts an Infinity child proc
 | `INFINITY_ENGINE` / `INFINITY_DEVICE` | `torch` / `cuda` | |
 | `INFINITY_EXTRA_ARGS` | (empty; compose: `--batch-size 8`) | Extra CLI args for the child. Batch size drives peak VRAM: CodeRankEmbed peaks at 1.3 GB with batch 8 and 3.5 GB with batch 32 on 4000-char chunks, and the peak stays reserved until the idle stop |
 | `INFINITY_CHILD_CMD` | (empty) | Full override of the child command |
-| `INFINITY_MANAGER_HOST`/`_PORT`, `INFINITY_CHILD_HOST`/`_PORT` | `0.0.0.0:7997`, `127.0.0.1:7998` | Internal wiring; rarely changed |
+| `INFINITY_MANAGER_HOST`/`_PORT`, `INFINITY_CHILD_HOST`/`_PORT` | `0.0.0.0:7997`, `127.0.0.1:7998` | Internal wiring; rarely changed. `0.0.0.0` is inside the container, so rag-chat and rag-ingest reach `http://infinity:7997` on `rag-internal`; compose publishes the host port on `127.0.0.1` only, and the admin POSTs need `ARGUS_ADMIN_TOKEN` (503 when unset) |
 
 ## Client scripts (`scripts/`)
 

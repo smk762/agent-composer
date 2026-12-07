@@ -271,7 +271,7 @@ services:
       - DEV_AUTH_USERS=${DEV_AUTH_USERS:-}
       - CF_ACCESS_TEAM_DOMAIN=${CF_ACCESS_TEAM_DOMAIN:-}
       - CF_ACCESS_AUD=${CF_ACCESS_AUD:-}
-      - LOG_LEVEL=${LOG_LEVEL:-DEBUG}
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
       - OLLAMA_TIMEOUT=${OLLAMA_TIMEOUT:-300}
       - MEDIA_DIR=/data/media
       - MEDIA_BACKEND=${MEDIA_BACKEND:-local}
@@ -408,6 +408,9 @@ services:
     profiles: [cloud]
     depends_on: [rag-ingest, rag-chat]
     environment:
+      # Not `:?`: compose interpolates every service, profile or not, so a required
+      # token would stop LAN-only `up` too. An empty token makes cloudflared exit at
+      # start; see `docker compose logs cloudflared`.
       - TUNNEL_TOKEN=${CF_TUNNEL_TOKEN}
     command: tunnel --no-autoupdate run
     networks: [internal]
