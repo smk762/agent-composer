@@ -4,6 +4,7 @@ revocation, voice-clone score/record races and the chat page's conversation-id c
 There is no browser harness, so these assert on the served page source.
 """
 
+import json
 import re
 import unittest
 from unittest import mock
@@ -75,9 +76,13 @@ class ChatConversationIdTests(unittest.TestCase):
         m = re.search(r"const CONV_ID_RE = /(.+?)/i;", page)
         self.assertIsNotNone(m)
         rx = re.compile(m.group(1), re.I)
-        self.assertTrue(rx.match("0f8fad5b-d9cb-469f-a165-70867728950e"))
-        for bad in ("..", "../admin", "..%2Fclones%2Fx%2Fdownload", "x/../y"):
-            self.assertIsNone(rx.match(bad), bad)
+        uuid = "0f8fad5b-d9cb-469f-a165-70867728950e"
+        self.assertTrue(rx.search(uuid))
+        # search(), like JS RegExp.test(), is unanchored: only ^...$ in the pattern rejects a valid
+        # id wrapped in a traversal.
+        for bad in ("..", "../admin", "..%2Fclones%2Fx%2Fdownload", "x/../y",
+                    "../admin/" + uuid, uuid + "/../../api-keys", uuid + "x"):
+            self.assertIsNone(rx.search(bad), bad)
         fn = page.index("async function loadConversation(convId)")
         self.assertLess(page.index("CONV_ID_RE.test(convId)", fn), page.index("fetch(", fn))
 
@@ -96,6 +101,33 @@ class GenerateCheckImageTests(unittest.TestCase):
         self.assertNotIn("fetch(url, { headers: authHeaders() })", self.check)
         self.assertIn("=== window.location.origin", self.check)
         self.assertIn('sameOrigin ? { headers: authHeaders() } : { credentials: "omit" }', self.check)
+
+
+class ConfigInScriptTests(unittest.TestCase):
+    """CHAT_MODEL is emitted into inline <script> as an escaped JS literal (pack 210b62660a)."""
+
+    HOSTILE = 'm"; alert(1); "</script><script>alert(2)//\\'
+    # The literal a safe page must contain: JSON, with "<" escaped so "</script>" can't close the block.
+    EXPECTED = json.dumps(HOSTILE).replace("<", "\\u003c")
+
+    def _rendered(self, name: str) -> str:
+        with mock.patch.object(ui, "CHAT_MODEL", self.HOSTILE):
+            return _page(name)
+
+    def test_pipeline_default_model_is_a_json_literal(self):
+        page = self._rendered("pipeline_ui")
+        self.assertIn("const DEFAULT_MODEL = " + self.EXPECTED + ";", page)
+        self.assertNotIn("</script><script>alert(2)", page)
+
+    def test_chat_model_list_is_a_json_literal(self):
+        page = self._rendered("chat_ui")
+        self.assertIn("modelList = [" + self.EXPECTED + "]", page)
+        self.assertNotIn("</script><script>alert(2)", page)
+
+    def test_js_literal_round_trips_and_cannot_close_the_script(self):
+        lit = ui.js_literal(self.HOSTILE)
+        self.assertNotIn("<", lit)
+        self.assertEqual(json.loads(lit), self.HOSTILE)
 
 
 if __name__ == "__main__":

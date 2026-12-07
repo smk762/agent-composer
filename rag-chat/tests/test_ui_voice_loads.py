@@ -97,12 +97,6 @@ class LoadVoicesRaceTests(unittest.TestCase):
         self.assertEqual(res["stale"], expected)
         self.assertEqual(res["interleaved"], expected)
 
-    def test_load_voices_uses_a_request_token(self) -> None:
-        page = _page()
-        fn = page[page.index("function loadVoices("):page.index('fetch("/api/voice/engines")')]
-        self.assertIn("const token = ++voicesReq;", fn)
-        self.assertIn("if (token !== voicesReq) return;", fn)
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -11,12 +11,15 @@ class HistoryPageTests(unittest.TestCase):
         html = history_ui().body.decode("utf-8")
         script = html[html.index("function render(convs)"):html.index("async function loadConversations")]
 
-        # Only the grid reset may touch innerHTML; nothing interpolates into it.
-        self.assertEqual(re.findall(r"(\w+)\.innerHTML\s*=", script), ["gridEl"])
+        # Only the grid reset may touch an HTML sink (=, += or the other markup APIs); nothing
+        # interpolates into it.
+        self.assertEqual(re.findall(r"(\w+)\.(?:innerHTML|outerHTML)\s*\+?=(?!=)", script), ["gridEl"])
         self.assertIn('gridEl.innerHTML = ""', script)
+        for sink in ("insertAdjacentHTML", "document.write", "createContextualFragment"):
+            self.assertNotIn(sink, script)
+        self.assertNotIn("${", script)  # no template literal builds markup from conversation fields
         self.assertIn("textContent", script)
         self.assertIn("dataset.open = c.id", script)
-        self.assertNotIn("${c.title", script.replace("{{", "{"))
 
 
 if __name__ == "__main__":
