@@ -5,6 +5,10 @@ on:
     branches: ["**"]
   pull_request:
 
+# Least privilege: the jobs only check out and test the code.
+permissions:
+  contents: read
+
 jobs:
   ruff:
     runs-on: ubuntu-latest

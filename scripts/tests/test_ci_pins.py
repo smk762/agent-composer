@@ -29,5 +29,12 @@ class CiPinTests(unittest.TestCase):
                 self.assertRegex(line, r"ruff==\d+\.\d+\.\d+")
 
 
+class CiPermissionsTests(unittest.TestCase):
+    def test_workflow_token_is_read_only(self) -> None:
+        # A top-level block caps every job's GITHUB_TOKEN; without one it gets the repo default.
+        self.assertRegex(CI, r"(?m)^permissions:\n  contents: read\n")
+        self.assertNotRegex(CI, r"(?m)^\s+\w[\w-]*: write\b")
+
+
 if __name__ == "__main__":
     unittest.main()
