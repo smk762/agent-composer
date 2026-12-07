@@ -24,6 +24,14 @@ jobs:
         # zip() must say strict= or not; an except that only passes or continues needs a
         # "# noqa: S110 <reason>" (scripts/tests/test_silent_failure_guard.py checks the reasons)
         run: ruff check . --select B905,S110,S112 --extend-exclude "**/tests/fixtures/**"
+      - name: ruff (debug-print and blocking-I/O-in-async guards, services' code)
+        # print() in a service bypasses logging; a blocking call in an async def stalls the loop.
+        # A deliberate one takes "# noqa: <code> <reason>" (scripts/tests/test_*_guard.py check
+        # the reasons, plus the defaulted-secret, fail-open switch and client-leak guards).
+        run: >-
+          ruff check rag-chat/app rag-ingest/app modernbert/app infinity-manager
+          --select T201,ASYNC210,ASYNC220,ASYNC221,ASYNC222,ASYNC230,ASYNC240,ASYNC250,ASYNC251
+          --extend-exclude "**/tests/**"
 
   tests:
     # Unit tests per service, with the service's own pinned requirements on the same Python as its

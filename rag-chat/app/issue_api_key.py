@@ -21,7 +21,7 @@ from app.db import SessionLocal
 async def _main(user: str, name: str | None) -> str:
     async with SessionLocal() as db:
         rec, secret = await issue_api_key(db, user, name)
-    print(f"issued key {rec.id} (prefix {rec.prefix}) for user {user!r}", file=sys.stderr)
+    print(f"issued key {rec.id} (prefix {rec.prefix}) for user {user!r}", file=sys.stderr)  # noqa: T201 CLI status line, to stderr
     return secret
 
 
@@ -30,7 +30,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--user", required=True, help="user id the key acts as, e.g. argus-iris")
     ap.add_argument("--name", default=None, help="label shown in /ui/api-keys")
     args = ap.parse_args(argv)
-    print(asyncio.run(_main(args.user, args.name)))
+    print(asyncio.run(_main(args.user, args.name)))  # noqa: T201 CLI output: the issued key, once
 
 
 if __name__ == "__main__":
