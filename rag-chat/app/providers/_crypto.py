@@ -4,14 +4,13 @@ Uses Fernet (AES-128-CBC + HMAC-SHA256) via the ``cryptography`` library.
 The encryption key is derived from PROVIDER_ENCRYPTION_KEY env var using
 PBKDF2 so operators can use a human-readable passphrase.
 
-Fails closed: with no PROVIDER_ENCRYPTION_KEY a key is refused rather than
-stored as reversible base64, unless ALLOW_PLAINTEXT_PROVIDER_KEYS=1 opts in
-(dev only), in which case it is stored with a ``plain:`` prefix so it can be
-found and re-saved once a key is set. A key that is set but can't be used
-(``cryptography`` missing) is an error, never a silent downgrade.
+Fails closed: with no PROVIDER_ENCRYPTION_KEY a key is refused, never stored
+as reversible base64. A key that is set but can't be used (``cryptography``
+missing) is an error, never a silent downgrade.
 
-Reading still accepts values written before this (un-prefixed base64), so
-existing deployments keep working; re-save those keys to encrypt them.
+Reading still accepts values written by older versions (un-prefixed base64, or
+``plain:``-prefixed base64 from the retired ALLOW_PLAINTEXT_PROVIDER_KEYS opt-in),
+so existing deployments keep working; re-save those keys to encrypt them.
 """
 
 import base64
@@ -40,10 +39,6 @@ def _warn_once(key: str, msg: str) -> None:
     if key not in _warned:
         _warned.add(key)
         log.warning(msg)
-
-
-def _plaintext_allowed() -> bool:
-    return os.getenv("ALLOW_PLAINTEXT_PROVIDER_KEYS", "").strip().lower() in ("1", "true", "yes")
 
 
 def _get_fernet():
@@ -82,32 +77,23 @@ def check_provider_encryption() -> None:
     """Startup check: raise if a configured key can't be used; log loudly if keys can't be saved."""
     if _get_fernet() is not None:
         return
-    if _plaintext_allowed():
-        log.warning(
-            "ALLOW_PLAINTEXT_PROVIDER_KEYS=1 and no PROVIDER_ENCRYPTION_KEY: provider API keys are "
-            "stored as reversible base64. Development only."
-        )
-    else:
-        log.error(
-            "PROVIDER_ENCRYPTION_KEY is not set: saving a provider API key will be refused. Set it "
-            "(or ALLOW_PLAINTEXT_PROVIDER_KEYS=1 for development). Keys already stored stay readable."
-        )
+    log.error(
+        "PROVIDER_ENCRYPTION_KEY is not set: saving a provider API key will be refused. Set it to "
+        "enable provider keys. Keys already stored stay readable."
+    )
 
 
 def encrypt_value(plaintext: str) -> str:
     """Encrypt a string value, returning a storable token.
 
-    Raises ProviderKeyEncryptionError when it can't be encrypted and plaintext isn't allowed."""
+    Raises ProviderKeyEncryptionError when it can't be encrypted: never stored as plaintext."""
     f = _get_fernet()
-    if f is not None:
-        return f.encrypt(plaintext.encode()).decode()
-    if not _plaintext_allowed():
+    if f is None:
         raise ProviderKeyEncryptionError(
             "PROVIDER_ENCRYPTION_KEY is not set, so provider API keys can't be stored encrypted. "
-            "Set it (or ALLOW_PLAINTEXT_PROVIDER_KEYS=1 for development)."
+            "Set it to save provider keys."
         )
-    _warn_once("plain-write", "storing a provider API key unencrypted (ALLOW_PLAINTEXT_PROVIDER_KEYS=1)")
-    return PLAIN_PREFIX + base64.urlsafe_b64encode(plaintext.encode()).decode()
+    return f.encrypt(plaintext.encode()).decode()
 
 
 def _b64_text(value: str) -> Optional[str]:

@@ -18,6 +18,8 @@ from textwrap import dedent
 from typing import Any, Dict, Literal, Optional
 
 from cryptography.fernet import Fernet, InvalidToken
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
@@ -71,10 +73,10 @@ MIN_SECRET_LEN = 16
 
 
 def _check_secret(secret: str) -> None:
-    """Refuse to start with no secret or a short one."""
-    if not secret:
+    """Refuse to start with no secret or a short one (surrounding whitespace doesn't count)."""
+    if not secret.strip():
         raise RuntimeError("INGEST_SHARED_SECRET is required")
-    if len(secret) < MIN_SECRET_LEN:
+    if len(secret.strip()) < MIN_SECRET_LEN:
         raise RuntimeError(f"INGEST_SHARED_SECRET must be at least {MIN_SECRET_LEN} characters")
 
 
@@ -84,11 +86,15 @@ _NONCE_TTL_S = max(600, MAX_SKEW_S + 120)
 
 
 def _redacted(url: str) -> str:
-    """Strip the password from a redis URL for safe logging."""
+    """Strip the password from a redis URL for safe logging.
+
+    The query string is always dropped: redis-py also reads ``?password=`` from it."""
     try:
         from urllib.parse import urlsplit, urlunsplit
 
         parts = urlsplit(url)
+        if parts.query and not parts.password:
+            return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
         if parts.password:
             netloc = parts.hostname or ""
             if parts.username:
@@ -186,9 +192,35 @@ def verify_signature(ts: str, nonce: str, signature: str, body_bytes: bytes, max
         log.error("nonce store (%s) unavailable: %s", NONCE_BACKEND, e)
         raise HTTPException(503, "Replay-protection store unavailable", headers={"Retry-After": "5"})
 
+# Domain-separation label for the envelope key: the Fernet key is HKDF-derived from
+# INGEST_SHARED_SECRET, never the same bytes as the HMAC signing key (sha256(secret)).
+ENVELOPE_KDF_INFO = b"rag-ingest/envelope-fernet/v1"
+
+
+def envelope_key(secret: str) -> bytes:
+    """The Fernet key for /ingest envelopes: HKDF-SHA256(secret, info=ENVELOPE_KDF_INFO), b64."""
+    hkdf = HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=ENVELOPE_KDF_INFO)
+    return base64.urlsafe_b64encode(hkdf.derive(secret.encode("utf-8")))
+
+
+_FERNET = Fernet(envelope_key(SHARED_SECRET))
+
+
 def _fernet() -> Fernet:
-    key = base64.urlsafe_b64encode(hashlib.sha256(SHARED_SECRET.encode("utf-8")).digest())
-    return Fernet(key)
+    return _FERNET
+
+
+def _open_envelope(token: Any) -> Any:
+    """Decrypt a Fernet envelope. A token older than the signed-timestamp window is refused,
+    so a captured envelope can't be re-signed and replayed later. Only a bad token or bad
+    JSON is the client's fault (400); anything else surfaces as a server error."""
+    if not isinstance(token, str):
+        raise HTTPException(400, "Invalid encrypted envelope")
+    try:
+        plaintext = _fernet().decrypt(token.encode("utf-8"), ttl=MAX_SKEW_S)
+        return json.loads(plaintext.decode("utf-8"))
+    except (InvalidToken, ValueError):  # ValueError covers JSON and UTF-8 decode errors
+        raise HTTPException(400, "Invalid encrypted envelope")
 
 class IngestDoc(BaseModel):
     docs: list[Dict[str, Any]] = Field(
@@ -381,10 +413,6 @@ def ingest_ui():
                   return hex(hash);
                 }
 
-                async function sha256Raw(data) {
-                  return new Uint8Array(await crypto.subtle.digest("SHA-256", data));
-                }
-
                 async function hmacHex(secret, data) {
                   // Server derives the HMAC key as SHA256(secret); mirror that here.
                   const secretHash = await crypto.subtle.digest("SHA-256", enc.encode(secret));
@@ -397,50 +425,6 @@ def ingest_ui():
                   );
                   const sig = await crypto.subtle.sign("HMAC", key, data);
                   return hex(sig);
-                }
-
-                function base64UrlEncode(bytes) {
-                  const b64 = btoa(String.fromCharCode(...bytes));
-                  return b64.replace(/\\+/g, "-").replace(/\\//g, "_").replace(/=+$/g, "");
-                }
-
-                function pkcs7Pad(buf) {
-                  const block = 16;
-                  const padLen = block - (buf.length % block);  // 1..16: a full block when aligned
-                  const out = new Uint8Array(buf.length + padLen);
-                  out.set(buf, 0);
-                  out.fill(padLen, buf.length);
-                  return out;
-                }
-
-                async function fernetEncrypt(secret, plaintextBytes) {
-                  // Implements Fernet compatible with Python cryptography.
-                  const keyHash = await sha256Raw(enc.encode(secret));
-                  const signKey = keyHash.slice(0, 16);
-                  const encKey = keyHash.slice(16, 32);
-
-                  const iv = crypto.getRandomValues(new Uint8Array(16));
-                  const ts = Math.floor(Date.now() / 1000);
-                  const tsBuf = new ArrayBuffer(8);
-                  new DataView(tsBuf).setBigUint64(0, BigInt(ts), false); // big-endian
-
-                  const padded = pkcs7Pad(plaintextBytes);
-                  const aesKey = await crypto.subtle.importKey("raw", encKey, { name: "AES-CBC" }, false, ["encrypt"]);
-                  const ciphertext = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-CBC", iv }, aesKey, padded));
-
-                  const base = new Uint8Array(1 + 8 + 16 + ciphertext.length);
-                  base[0] = 0x80;
-                  base.set(new Uint8Array(tsBuf), 1);
-                  base.set(iv, 9);
-                  base.set(ciphertext, 25);
-
-                  const hmacKey = await crypto.subtle.importKey("raw", signKey, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-                  const sig = new Uint8Array(await crypto.subtle.sign("HMAC", hmacKey, base));
-
-                  const token = new Uint8Array(base.length + sig.length);
-                  token.set(base, 0);
-                  token.set(sig, base.length);
-                  return base64UrlEncode(token);
                 }
 
                 function randomHex(bytes) {
@@ -470,14 +454,8 @@ def ingest_ui():
                   const tags = tagsRaw ? tagsRaw.split(",").map(t => t.trim()).filter(Boolean) : [];
                   const payload = { docs: [{ id: docId, text, meta: { source } }], source, tags };
 
-                  let bodyStr;
-                  if (REQUIRE_ENCRYPTION) {
-                    const plaintext = enc.encode(JSON.stringify(payload));
-                    const token = await fernetEncrypt(secret, plaintext);
-                    bodyStr = JSON.stringify({ token });
-                  } else {
-                    bodyStr = JSON.stringify(payload);
-                  }
+                  // Plaintext only: envelopes (INGEST_REQUIRE_ENCRYPTION=1) need your own client.
+                  const bodyStr = JSON.stringify(payload);
 
                   const bodyBytes = enc.encode(bodyStr);
                   const bodyHash = await sha256Hex(bodyBytes);
@@ -542,21 +520,12 @@ async def _signed_json(request: Request, x_timestamp: str, x_nonce: str, x_signa
     if REQUIRE_ENCRYPTION:
         if "token" not in payload_json:
             raise HTTPException(400, "Encryption required: body must be an envelope with {token}")
-        try:
-            plaintext = _fernet().decrypt(payload_json["token"].encode("utf-8"))
-            data = json.loads(plaintext.decode("utf-8"))
-        except (InvalidToken, Exception):
-            raise HTTPException(400, "Invalid encrypted envelope")
+        data = _open_envelope(payload_json["token"])
+    elif isinstance(payload_json.get("token"), str):
+        # Encryption is opt-in: decrypt an envelope when one is sent, else accept plaintext.
+        data = _open_envelope(payload_json["token"])
     else:
-        # If token present, decrypt; else accept plaintext
-        if "token" in payload_json and isinstance(payload_json["token"], str):
-            try:
-                plaintext = _fernet().decrypt(payload_json["token"].encode("utf-8"))
-                data = json.loads(plaintext.decode("utf-8"))
-            except (InvalidToken, Exception):
-                raise HTTPException(400, "Invalid encrypted envelope")
-        else:
-            data = payload_json
+        data = payload_json
 
     if not isinstance(data, dict):
         raise HTTPException(400, "Encrypted envelope must hold a JSON object")

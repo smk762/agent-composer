@@ -56,7 +56,8 @@ docker exec -it ollama ollama pull qwen2.5-coder:32b
 
 Copy `.env.example` → `.env`. Hosts in this file are placeholders (`<STATEFUL_HOST>`, `<AGENT_HOST>`, …); the real host/IP is in the local `.env`, so check it there. Key variables:
 
-- `INGEST_SHARED_SECRET` — required for rag-ingest HMAC signing (at least 16 characters)
+- `INGEST_SHARED_SECRET` — required for rag-ingest HMAC signing (at least 16 characters, whitespace not counted); also the HKDF source of the optional envelope key
+- `PROVIDER_ENCRYPTION_KEY` — encrypts users' image/video provider API keys at rest (rag-chat); unset ⇒ saving one is a 503, never base64. Older base64 rows stay readable
 - `QDRANT_URL` — defaults to `http://<STATEFUL_HOST>:6333` (Qdrant, Postgres and MinIO run on the stateful node, not in this compose file; `S3_ENDPOINT_URL` / `S3_PUBLIC_URL` default there too)
 - `DATABASE_URL` — Postgres on the stateful node (compose default `postgresql://ragchat:ragchat@<STATEFUL_HOST>:5432/ragchat`)
 - `RETRIEVAL_PROFILE` — `text` (default, Ollama) or `code` (tree-sitter + Infinity)
@@ -109,6 +110,7 @@ GPU passthrough requires NVIDIA Container Toolkit on the host. Remove `gpus: all
 Every `POST /ingest` requires:
 - `X-Timestamp`, `X-Nonce`, `X-Signature` headers
 - Signature: `HMAC-SHA256(sha256(secret), "{ts}.{nonce}.{sha256(body)}")`
+- Optional Fernet envelope `{"token": …}` (required with `INGEST_REQUIRE_ENCRYPTION=1`, opt-in by design): its key is `urlsafe_b64(HKDF-SHA256(secret, info=b"rag-ingest/envelope-fernet/v1"))` (`app.main.envelope_key`), never the HMAC key; tokens older than `INGEST_MAX_SKEW_S` are refused. The `/ui/ingest` page sends plaintext only.
 
 See `scripts/example_tool_calling_client.py` and `scripts/test_endpoints.py` for working Python examples.
 

@@ -18,7 +18,7 @@ Otherwise the route returns `401 Authentication required`. `GET /health` reports
 
 ### rag-ingest
 
-`POST /ingest` requires HMAC request signing (`X-Timestamp`, `X-Nonce`, `X-Signature`) with replay protection. Envelope encryption is optional. See [Request signing](../README.md#request-signing-required) in the README.
+`POST /ingest` requires HMAC request signing (`X-Timestamp`, `X-Nonce`, `X-Signature`) with replay protection. Envelope encryption is optional (`INGEST_REQUIRE_ENCRYPTION=1` requires it); its Fernet key is HKDF-derived from `INGEST_SHARED_SECRET`, separate from the HMAC key. See [Request signing](../README.md#request-signing-required) in the README.
 
 ---
 
@@ -132,7 +132,7 @@ It prints the secret once (only the hash is stored). The key acts as `--user`.
 
 ### Media generation (`routers/generation.py`, `routers/media.py`, `routers/providers.py`)
 
-Image and video generation go through pluggable providers (`app/providers/`: `openai`, `stability`, `replicate`, `together`, `comfyui`). Each user configures their own provider API keys. Keys are encrypted at rest with `PROVIDER_ENCRYPTION_KEY`; without it, saving a key is a 503 unless `ALLOW_PLAINTEXT_PROVIDER_KEYS=1` (see [configuration.md](configuration.md#security-relevant)).
+Image and video generation go through pluggable providers (`app/providers/`: `openai`, `stability`, `replicate`, `together`, `comfyui`). Each user configures their own provider API keys. Keys are encrypted at rest with `PROVIDER_ENCRYPTION_KEY`; without it, saving or updating a key is a 503 (never stored as base64). Keys stored as base64 by older versions stay readable; re-save them once the key is set to encrypt them (see [configuration.md](configuration.md#security-relevant)).
 
 | Method | Path | Auth | Key fields |
 |---|---|---|---|
