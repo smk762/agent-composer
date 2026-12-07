@@ -216,10 +216,86 @@ class StoreFailureTests(_GenerationDB):
 
             db.refresh = broken_refresh
             result = await _Provider().generate_image("p")
-            with self.assertRaises(Exception):
+            # pack-agent-composer-8d9bc6fbd6, pack-agent-composer-87c4d4f239: the refresh's own
+            # failure, reported as "completed, read it back later", not as a storage failure.
+            with self.assertRaises(HTTPException) as cm:
                 await generation._store_results(db, gen, result, user_id="u1", media_type="image")
+        self.assertEqual(cm.exception.status_code, 503)
+        self.assertIn("completed", cm.exception.detail)
+        self.assertIn(f"/api/generations/{gen_id}", cm.exception.detail)
         row, assets = await self._row(gen_id)
         self.assertEqual((row.status, len(assets), self.store.deleted), ("completed", 2, []))
+
+    # pack-agent-composer-87c4d4f239
+    async def test_a_landed_commit_whose_assets_cant_be_read_is_not_a_storage_failure(self) -> None:
+        self._all_writes_succeed()
+        async with self.Session() as db:
+            gen = await self._running_gen(db)
+            gen_id = gen.id
+            real_commit = db.commit
+
+            async def commit_then_drop():
+                await real_commit()
+                raise ConnectionError("connection dropped")  # landed, but reported an error
+
+            async def unreadable(db, gen_id):
+                return None
+
+            db.commit = commit_then_drop
+            result = await _Provider().generate_image("p")
+            with patch.object(generation, "_committed_assets", unreadable), \
+                    self.assertRaises(HTTPException) as cm:
+                await generation._store_results(db, gen, result, user_id="u1", media_type="image")
+        self.assertEqual(cm.exception.status_code, 503)
+        self.assertIn("completed", cm.exception.detail)
+        self.assertNotIn("storing its results failed", cm.exception.detail)
+        row, assets = await self._row(gen_id)
+        self.assertEqual((row.status, len(assets), self.store.deleted), ("completed", 2, []))
+
+    # pack-agent-composer-0e070d68da
+    async def test_a_cleanup_that_raises_still_answers_the_store_failure(self) -> None:
+        async def broken_mark_failed(*a, **kw):
+            raise RuntimeError("database down")
+
+        async with self.Session() as db:
+            gen = await self._running_gen(db)
+            result = await _Provider().generate_image("p")
+            with patch.object(generation, "_mark_failed_after_store_error", broken_mark_failed), \
+                    self.assertLogs(generation.log, "ERROR") as logs, \
+                    self.assertRaises(HTTPException) as cm:
+                await generation._store_results(db, gen, result, user_id="u1", media_type="image")
+        self.assertEqual(cm.exception.status_code, 500)
+        self.assertTrue(any("database down" in line for line in logs.output))
+
+    # pack-agent-composer-f7b3659362
+    async def test_the_failed_session_is_closed_before_the_fresh_retry(self) -> None:
+        async with self.Session() as db:
+            gen = await self._running_gen(db)
+            gen_id = gen.id
+            order = []
+            real_close = db.close
+
+            async def dead_connection():
+                raise ConnectionError("connection dropped")
+
+            async def close():
+                order.append("close")
+                await real_close()
+
+            db.commit = dead_connection
+            db.rollback = dead_connection
+            db.close = close
+            real_session = generation.AsyncSession
+
+            def fresh_session(*a, **kw):
+                order.append("fresh")
+                return real_session(*a, **kw)
+
+            with patch.object(generation, "AsyncSession", fresh_session):
+                await generation._mark_failed_after_store_error(db, gen, gen_id, "boom")
+        self.assertEqual(order[:2], ["close", "fresh"])
+        row, _ = await self._row(gen_id)
+        self.assertEqual((row.status, row.error_message), ("failed", "boom"))
 
     async def test_cancellation_while_storing_cleans_up_and_marks_failed(self) -> None:
         async def cancelled_write(rel_path, data):
