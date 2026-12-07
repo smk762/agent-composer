@@ -7,8 +7,8 @@
 # kinds: with ARGUS_GPU_COORDINATOR=broker, rag-chat and rag-ingest take an
 # ollama:<model> lease around each Ollama call (app/gpu_lease.py, #48), and rag-chat an
 # xtts lease around each XTTS synth (#79); they register this manifest on their first lease. Each kind's target names its default model; a lease
-# names the model actually called. A request's X-Argus-Priority header overrides the
-# priority. residents: the models agent-composer keeps loaded, which iris reads and evicts.
+# names the model actually called. A request's X-Argus-Priority header can lower the
+# priority, never raise it. residents: the models agent-composer keeps loaded, which iris reads and evicts.
 #
 # The sidecars listen on loopback, so iris reaches every argus-http resident through
 # rag-chat's gateway, <rag-chat>/api/runtime/residents/<name>. The gateway needs a
