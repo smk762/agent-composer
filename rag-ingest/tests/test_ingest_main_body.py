@@ -1,4 +1,4 @@
-"""rag-ingest main: signed-body shape checks, redis URL redaction, the ingest UI's PKCS#7 pad."""
+"""rag-ingest main: signed-body shape checks, redis URL redaction, the ingest UI."""
 
 import json
 import os
@@ -79,11 +79,11 @@ class RedactedTests(unittest.TestCase):
         self.assertEqual(main._redacted("redis://host:6379/0"), "redis://host:6379/0")
 
 
-class IngestUiPaddingTests(unittest.TestCase):
-    def test_pkcs7_pad_adds_a_full_block_when_aligned(self) -> None:
+class IngestUiTests(unittest.TestCase):
+    def test_ui_sends_plaintext_only(self) -> None:
+        # The page never builds envelopes: their key derivation lives server-side only.
         html = TestClient(main.app).get("/ui/ingest").text
-        self.assertIn("const padLen = block - (buf.length % block);", html)
-        self.assertNotIn("buf.length % block || block", html)
+        self.assertNotIn("fernetEncrypt", html)
 
 
 if __name__ == "__main__":
