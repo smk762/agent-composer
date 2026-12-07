@@ -11,9 +11,11 @@ Off by default. ``ARGUS_GPU_COORDINATOR=broker`` turns it on, with argus-cortex'
 ``TENANT_MANIFEST``, ``LEASE_TIMEOUT_S``). Here ``ARGUS_GPU_BROKER_FALLBACK`` defaults
 to ``none``, not cortex's ``lease``: a host flock would serialise every Ollama call.
 
-* **Fails open.** An unreachable broker is cortex's fallback (no gating, local Ollama).
-  A broker that answers with a 4xx (a bad token, an incompatible version) is logged and
-  the call goes to local Ollama too: a config slip must not take chat and ingest down.
+* **Fails open only when the broker can't decide.** An unreachable broker (or a 5xx) is
+  cortex's fallback (``none``: no gating, local Ollama). A broker that answers with another
+  4xx (404, an incompatible version, an unreadable payload) is logged and the call goes to
+  local Ollama too. A **401 or 403** fails closed: :class:`GpuLeaseUnavailable` (a 503),
+  because a bad token or revoked tenant must not quietly bypass GPU arbitration.
 * **Refusals are not OOMs.** A refused or timed-out lease raises
   :class:`GpuLeaseUnavailable` (alias ``OllamaLeaseUnavailable``), which is not a ``RuntimeError``, and the lease is taken
   outside ``run_with_oom_wait``, so the OOM loop never polls on it. Routes answer 503
@@ -25,7 +27,8 @@ to ``none``, not cortex's ``lease``: a host flock would serialise every Ollama c
   ``model_mb`` its weights (``OLLAMA_LEASE_MODEL_MB``), so iris asks only for the working
   set when the model is already loaded. ``gpu-tenant.yaml``'s kinds carry the same figures.
 * **Priority**: each call site passes its class; a request's ``X-Argus-Priority`` header
-  overrides it (:class:`PriorityMiddleware`).
+  (:class:`PriorityMiddleware`) can lower it, never raise it, so a caller can yield to
+  other work but can't jump the broker's queue (:func:`_effective_priority`).
 
 rag-chat and rag-ingest each carry a copy of this module (like ``inference_retry.py``);
 keep them identical.
@@ -37,8 +40,11 @@ import contextlib
 import contextvars
 import ipaddress
 import logging
+import math
 import os
+import re
 import socket
+import threading
 from typing import AsyncIterator, Optional
 from urllib.parse import urlsplit
 
@@ -144,30 +150,72 @@ class PriorityMiddleware:
             _priority.reset(token)
 
 
+def _effective_priority(call_site: str) -> str:
+    """The call site's class, or the request's ``X-Argus-Priority`` when that is lower."""
+    asked = _priority.get()
+    if asked is None or asked == call_site:
+        return call_site
+    if call_site not in PRIORITIES or PRIORITIES.index(asked) > PRIORITIES.index(call_site):
+        return asked
+    return call_site
+
+
+def _lease_timeout() -> float | None:
+    """``ARGUS_GPU_LEASE_TIMEOUT_S``: unset means cortex's default; anything but a finite
+    positive number is a configuration error (``nan`` would never time out)."""
+    raw = os.getenv("ARGUS_GPU_LEASE_TIMEOUT_S", "").strip()
+    if not raw:
+        return None
+    try:
+        value = float(raw)
+    except ValueError:
+        value = math.nan
+    if not (math.isfinite(value) and value > 0):
+        raise ValueError(f"ARGUS_GPU_LEASE_TIMEOUT_S must be a finite number of seconds above 0, not {raw!r}")
+    return value
+
+
 _coordinator = None
+_coordinator_lock = threading.Lock()
 
 
 def coordinator():
     """The process's coordinator, built once from the environment (``none`` when unset)."""
     global _coordinator
-    if _coordinator is None:
+    if _coordinator is not None:
+        return _coordinator
+    with _coordinator_lock:
+        if _coordinator is not None:
+            return _coordinator
         from argus_cortex.gpu import build_coordinator
 
-        timeout = os.getenv("ARGUS_GPU_LEASE_TIMEOUT_S", "").strip()
-        _coordinator = build_coordinator(
+        built = build_coordinator(
             os.getenv("ARGUS_GPU_COORDINATOR", "none"),
-            timeout_s=float(timeout) if timeout else None,
+            timeout_s=_lease_timeout(),
             broker_url=os.getenv("ARGUS_GPU_BROKER_URL", "").strip() or None,
             broker_token=os.getenv("ARGUS_GPU_BROKER_TOKEN", "").strip() or None,
             tenant=os.getenv("ARGUS_GPU_TENANT", "").strip() or None,
             manifest_path=os.getenv("ARGUS_GPU_TENANT_MANIFEST", "").strip() or None,
             fallback=os.getenv("ARGUS_GPU_BROKER_FALLBACK", "none"),
         )
-        if _coordinator.name == "broker" and PINNED_MODELS and not HOME_NODE:
+        if built.name == "broker" and PINNED_MODELS and not HOME_NODE:
             log.warning("ARGUS_GPU_HOME_NODE is unset: pinned models %s may be placed on any node",
                         sorted(PINNED_MODELS))
-        log.info("GPU leases for Ollama: %s coordinator", _coordinator.name)
+        log.info("GPU leases for Ollama: %s coordinator", built.name)
+        _coordinator = built
     return _coordinator
+
+
+# BrokerError carries the status only in its message ("broker refused the request (401): …").
+_AUTH_REFUSAL = re.compile(r"\brefused the request \((401|403)\)")
+
+
+def _auth_refusal(exc: Exception) -> bool:
+    """Did the broker refuse our credentials (401/403), rather than fail some other way?"""
+    status = getattr(exc, "status_code", None)
+    if isinstance(status, int):
+        return status in (401, 403)
+    return bool(_AUTH_REFUSAL.search(str(exc)))
 
 
 def _lookup(table: dict[str, int], model: str) -> int | None:
@@ -298,9 +346,11 @@ def url_for(handle, home_url: str | None = None, node_urls: dict[str, str] | Non
 async def _broker_lease(*, target: str, kind: str, priority: str, caller: str, min_vram_mb: int,
                         model_mb: int | None, node: str | None) -> AsyncIterator[object | None]:
     """Hold a lease on *target* for the body; yields its handle, or ``None`` when calls go
-    to the local service unleased (no broker configured, or a broker error: fails open).
+    to the local service unleased (no broker configured, or a broker error other than a
+    401/403: fails open).
 
-    A refusal or a timeout raises :class:`GpuLeaseUnavailable`. *node* constrains placement.
+    A refusal, a timeout or a 401/403 raises :class:`GpuLeaseUnavailable`. *node*
+    constrains placement.
     """
     coord = coordinator()
     if coord.name == "none":
@@ -315,7 +365,7 @@ async def _broker_lease(*, target: str, kind: str, priority: str, caller: str, m
         caller=caller or kind,
         min_vram_mb=min_vram_mb,
         model_mb=model_mb,
-        priority=_priority.get() or priority,
+        priority=_effective_priority(priority),
         target=target,
         kind=kind,
         preemptible=False,
@@ -328,6 +378,10 @@ async def _broker_lease(*, target: str, kind: str, priority: str, caller: str, m
     except GpuLeaseTimeout as exc:
         raise GpuLeaseUnavailable(f"no GPU lease for {kind} on {target}: {exc}") from exc
     except BrokerError as exc:
+        if _auth_refusal(exc):
+            log.error("GPU broker rejected our credentials for %s on %s (%s); failing closed", kind, target, exc)
+            raise GpuLeaseUnavailable(
+                f"GPU broker rejected this service's credentials for {kind} on {target}: {exc}") from exc
         log.error("GPU broker error for %s on %s (%s); calling the local service unleased", kind, target, exc)
         yield None
         return

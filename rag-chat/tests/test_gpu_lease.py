@@ -6,7 +6,10 @@ rag-chat and rag-ingest carry identical copies of gpu_lease.py and of this test.
 import contextlib
 import json
 import socket
+import threading
+import time
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import httpx
@@ -31,12 +34,13 @@ FAKE_DNS = {
 }
 
 
-def fake_getaddrinfo(host, port, *args, **kwargs):
+def fake_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
     if host in FAKE_DNS:
         return [(socket.AF_INET6 if ":" in a else socket.AF_INET, socket.SOCK_STREAM, 6, "",
                  (a, port, 0, 0) if ":" in a else (a, port)) for a in FAKE_DNS[host]]
     try:
-        return _REAL_GETADDRINFO(host, port, *args, flags=socket.AI_NUMERICHOST, **kwargs)
+        # Literals only: never real DNS. Keep the caller's flags (asyncio passes all six positionally).
+        return _REAL_GETADDRINFO(host, port, family, type, proto, flags | socket.AI_NUMERICHOST)
     except socket.gaierror:
         raise socket.gaierror(socket.EAI_NONAME, f"no such host {host!r}") from None
 
@@ -205,6 +209,20 @@ class OllamaLeaseTest(unittest.IsolatedAsyncioTestCase):
             gpu_lease._priority.reset(token)
         self.assertEqual(coord.requests[0]["priority"], "batch")
 
+    # pack-agent-composer-b13e15d22a
+    async def test_header_priority_can_lower_but_never_raise_the_call_site(self) -> None:
+        for asked, call_site, want in (("realtime", "batch", "batch"), ("interactive", "batch", "batch"),
+                                       ("realtime", "interactive", "interactive"),
+                                       ("background", "batch", "background"), (None, "batch", "batch")):
+            coord = self._use(_FakeCoordinator())
+            token = gpu_lease._priority.set(asked)
+            try:
+                async with ollama_lease("qwen3:8b", kind="repair", priority=call_site):
+                    pass
+            finally:
+                gpu_lease._priority.reset(token)
+            self.assertEqual(coord.requests[0]["priority"], want, (asked, call_site))
+
     async def test_refusal_and_timeout_are_lease_errors_not_ooms(self) -> None:
         for error, retry_after in ((GpuLeaseRefused("can never fit"), None), (GpuLeaseTimeout("queued"), 30)):
             with self.subTest(error=type(error).__name__):
@@ -226,11 +244,45 @@ class OllamaLeaseTest(unittest.IsolatedAsyncioTestCase):
             await run_with_oom_wait(refused, max_wait_s=60, interval_s=1, on_oom=lambda: None)
         self.assertEqual(calls, [1])
 
-    async def test_broker_4xx_falls_back_to_local_ollama(self) -> None:
-        self._use(_FakeCoordinator(error=BrokerError("broker refused the request (401)")))
-        with self.assertLogs("gpu-lease", "ERROR"):
-            async with ollama_lease("qwen3:8b", kind="chat", priority="interactive") as url:
-                self.assertEqual(url, LOCAL)
+    # pack-agent-composer-0c436a0e75, 2f48d9e9ba, 9c4f4e2d3a
+    async def test_broker_auth_refusal_fails_closed(self) -> None:
+        for code in (401, 403):
+            with self.subTest(code=code):
+                self._use(_FakeCoordinator(error=BrokerError(f"broker refused the request ({code}): bad token")))
+                with self.assertLogs("gpu-lease", "ERROR"), self.assertRaises(OllamaLeaseUnavailable) as caught:
+                    async with ollama_lease("qwen3:8b", kind="chat", priority="interactive"):
+                        self.fail("a rejected token must not run the call unleased")
+                self.assertEqual(caught.exception.retry_after, gpu_lease.LEASE_RETRY_AFTER_S)
+                self.assertIn("credentials", caught.exception.detail)
+
+    async def test_other_broker_4xx_falls_back_to_local_ollama(self) -> None:
+        for error in (BrokerError("broker refused the request (404): no such route"),
+                      BrokerError("broker refused the request (400): bad lease_version"),
+                      BrokerError("broker sent an unreadable GpuLeaseResponse: 4011 is not a state")):
+            with self.subTest(error=str(error)):
+                self._use(_FakeCoordinator(error=error))
+                with self.assertLogs("gpu-lease", "ERROR"):
+                    async with ollama_lease("qwen3:8b", kind="chat", priority="interactive") as url:
+                        self.assertEqual(url, LOCAL)
+
+    async def test_against_cortex_broker_client_401_and_unreachable(self) -> None:
+        """The real BrokerCoordinator: a 401 fails closed, an unreachable broker falls back."""
+
+        def rejecting(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(401, json={"detail": "bad token"})
+
+        def down(request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("refused", request=request)
+
+        self._use(BrokerCoordinator("http://morpheus:8120", tenant="agent-composer", token="wrong",
+                                    async_transport=httpx.MockTransport(rejecting)))
+        with self.assertLogs("gpu-lease", "ERROR"), self.assertRaises(OllamaLeaseUnavailable):
+            async with ollama_lease("qwen3:8b", kind="chat", priority="interactive"):
+                self.fail("a 401 must not run the call unleased")
+        self._use(BrokerCoordinator("http://morpheus:8120", tenant="agent-composer", token="t",
+                                    async_transport=httpx.MockTransport(down)))
+        async with ollama_lease("qwen3:8b", kind="chat", priority="interactive") as url:
+            self.assertEqual(url, LOCAL)
 
     async def test_a_failure_resolving_the_url_releases_the_lease(self) -> None:
         coord = self._use(_FakeCoordinator())
@@ -398,6 +450,68 @@ class VramAndPinsTest(unittest.TestCase):
                 self.assertEqual(gpu_lease._pinned_models(), set())
             with patch.dict("os.environ", {"OLLAMA_LEASE_PINNED_MODELS": "a, b"}):
                 self.assertEqual(gpu_lease._pinned_models(), {"a", "b"})
+
+
+class CoordinatorConfigTest(unittest.TestCase):
+    def setUp(self) -> None:
+        p = patch.object(gpu_lease, "_coordinator", None)
+        p.start()
+        self.addCleanup(p.stop)
+
+    # pack-agent-composer-1a57e7deb1, ea24f61d3a
+    def test_lease_timeout_must_be_finite_and_positive(self) -> None:
+        for raw in ("nan", "inf", "-inf", "0", "-1", "soon"):
+            env = {"ARGUS_GPU_COORDINATOR": "none", "ARGUS_GPU_LEASE_TIMEOUT_S": raw}
+            with patch.dict("os.environ", env), \
+                    self.assertRaisesRegex(ValueError, "ARGUS_GPU_LEASE_TIMEOUT_S", msg=raw):
+                gpu_lease.coordinator()
+
+    # pack-agent-composer-09293cc389, f1253d1eda
+    def test_concurrent_first_calls_build_one_coordinator(self) -> None:
+        import argus_cortex.gpu
+
+        built = []
+
+        def slow_build(*args, **kwargs):
+            time.sleep(0.05)
+            built.append(NullCoordinator())
+            return built[-1]
+
+        got = []
+        with patch.object(argus_cortex.gpu, "build_coordinator", slow_build), \
+                patch.dict("os.environ", {"ARGUS_GPU_LEASE_TIMEOUT_S": ""}):
+            threads = [threading.Thread(target=lambda: got.append(gpu_lease.coordinator())) for _ in range(4)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+        self.assertEqual(len(built), 1)
+        self.assertTrue(all(c is built[0] for c in got))
+
+
+class FakeDnsTest(unittest.TestCase):
+    # pack-agent-composer-243f0008d0, a5cc064850, 4dabff3248
+    def test_fallback_accepts_the_full_signature_and_refuses_names(self) -> None:
+        # asyncio's loop.getaddrinfo passes family, type, proto and flags positionally.
+        infos = fake_getaddrinfo("127.0.0.1", 80, 0, socket.SOCK_STREAM, 0, socket.AI_PASSIVE)
+        self.assertEqual(infos[0][4][0], "127.0.0.1")
+        self.assertEqual(fake_getaddrinfo("10.0.0.1", 80, flags=socket.AI_ADDRCONFIG)[0][4][0], "10.0.0.1")
+        with self.assertRaises(socket.gaierror):
+            fake_getaddrinfo("nowhere.example", 80, 0, 0, 0, 0)
+
+
+_REPO = Path(__file__).resolve().parents[2]
+
+
+@unittest.skipUnless((_REPO / "rag-ingest" / "app").is_dir() and (_REPO / "rag-chat" / "app").is_dir(),
+                     "needs the repo checkout with both services")
+class SharedModulesTest(unittest.TestCase):
+    def test_the_two_services_carry_identical_copies(self) -> None:
+        for name in ("gpu_lease.py", "inference_retry.py"):
+            with self.subTest(module=name):
+                self.assertEqual((_REPO / "rag-chat" / "app" / name).read_text(encoding="utf-8"),
+                                 (_REPO / "rag-ingest" / "app" / name).read_text(encoding="utf-8"),
+                                 f"rag-chat/app/{name} and rag-ingest/app/{name} must stay identical")
 
 
 class PriorityMiddlewareTest(unittest.TestCase):

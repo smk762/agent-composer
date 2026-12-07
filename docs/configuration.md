@@ -44,21 +44,21 @@ Every generative, cost-bearing or state-changing rag-chat route requires auth: g
 
 ## rag-chat and rag-ingest: argus-iris GPU leases
 
-With `ARGUS_GPU_COORDINATOR=broker`, every Ollama call holds an `ollama:<model>` lease from the argus-iris broker (`app/gpu_lease.py`, the same file in both services). The lease kinds are declared in `gpu-tenant.yaml`, and the manifest is registered with the broker on the first lease. If the grant is on the home node, the call goes to `OLLAMA_URL`; if it's on another node, it goes to that node's Ollama. A refused or timed-out lease is a **503** with `Retry-After`, and `run_with_oom_wait` never retries it as an OOM. A streamed chat or pipeline reports it in the stream instead. If the broker is unreachable, or answers with a 4xx (a bad token, say), the call goes to local Ollama unleased. Metadata calls (`/api/tags`, `/api/show`, `/api/ps`) and `/api/runtime/ollama/*` aren't leased.
+With `ARGUS_GPU_COORDINATOR=broker`, every Ollama call holds an `ollama:<model>` lease from the argus-iris broker (`app/gpu_lease.py`, the same file in both services). The lease kinds are declared in `gpu-tenant.yaml`, and the manifest is registered with the broker on the first lease. If the grant is on the home node, the call goes to `OLLAMA_URL`; if it's on another node, it goes to that node's Ollama. A refused or timed-out lease is a **503** with `Retry-After`, and `run_with_oom_wait` never retries it as an OOM. A streamed chat or pipeline reports it in the stream instead. A broker that answers **401 or 403** (a bad token, a revoked tenant) is a 503 with `Retry-After` too, logged as an error: a credentials problem must not quietly bypass GPU arbitration. If the broker is unreachable (or answers with a 5xx), or answers with a 404 or another 4xx (an incompatible version, an unreadable payload), the call goes to local Ollama unleased, the `ARGUS_GPU_BROKER_FALLBACK=none` behaviour. Metadata calls (`/api/tags`, `/api/show`, `/api/ps`) and `/api/runtime/ollama/*` aren't leased.
 
 | Variable | Default | Notes |
 |---|---|---|
 | `ARGUS_GPU_COORDINATOR` | `none` | `broker` turns leases on |
 | `ARGUS_GPU_BROKER_URL` / `ARGUS_GPU_BROKER_TOKEN` | (empty) | The broker and the suite's caller token |
-| `ARGUS_GPU_BROKER_FALLBACK` | `none` | When the broker is unreachable. `lease` (a host flock) would serialise every Ollama call |
+| `ARGUS_GPU_BROKER_FALLBACK` | `none` | What a call does when the broker is unreachable: `none` runs it on local Ollama ungated; `lease` takes a host flock instead, which would serialise every Ollama call. A 401/403 never falls back |
 | `ARGUS_GPU_HOME_NODE` | `dragon` (compose) | This stack's node: a grant here uses `OLLAMA_URL`, and pinned models stay here |
 | `OLLAMA_LEASE_PINNED_MODELS` | `EMBED_MODEL` | Comma list; `none` pins nothing |
-| `RAG_CHAT_GPU_LEASE_TIMEOUT_S` / `RAG_INGEST_GPU_LEASE_TIMEOUT_S` | `60` / `300` | Wait for a grant before the 503 (compose maps each to the service's `ARGUS_GPU_LEASE_TIMEOUT_S`) |
+| `RAG_CHAT_GPU_LEASE_TIMEOUT_S` / `RAG_INGEST_GPU_LEASE_TIMEOUT_S` | `60` / `300` | Wait for a grant before the 503 (compose maps each to the service's `ARGUS_GPU_LEASE_TIMEOUT_S`). Must be a finite number of seconds above 0: anything else (`nan`, `inf`, `0`, text) is a configuration error on the first lease |
 | `OLLAMA_LEASE_VRAM_MB` | nomic-embed-text `600` | `model=MiB,…`; anything unlisted is `OLLAMA_LEASE_DEFAULT_VRAM_MB` (`6000`) |
 | `OLLAMA_LEASE_MODEL_MB` | qwen3:8b `5300`, nomic-embed-text `320` | `model=MiB,…`: the weights part of the footprint (Ollama `/api/ps` `size_vram`), sent as the lease's `model_mb` so iris doesn't ask for room again while the model is loaded. The rest is the working set; a larger `num_ctx` grows that, so raise `OLLAMA_LEASE_VRAM_MB`. Unlisted models send none (all working set). Keep `gpu-tenant.yaml`'s kinds in step |
 | `OLLAMA_NODE_URLS` | (empty) | `node=url,…` when the broker's `base_url` for a node doesn't resolve in the containers |
 
-Priority comes from the call site (`chat`, `embed-query` and `pipeline` are `interactive`; `repair` and `embed-ingest` are `batch`). A request's `X-Argus-Priority` header (`realtime`, `interactive`, `batch`, `background`) overrides it.
+Priority comes from the call site (`chat`, `embed-query` and `pipeline` are `interactive`; `repair` and `embed-ingest` are `batch`). A request's `X-Argus-Priority` header (`realtime`, `interactive`, `batch`, `background`) can lower it, never raise it: a caller can yield to other work but not jump the broker's queue.
 
 ## rag-chat: media generation
 
