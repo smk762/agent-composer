@@ -21,16 +21,21 @@ _OPERAND = r"[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*|\[[^\]]*\]|\([^()]*\))*"
 
 # What may still be concatenated into innerHTML after esc(...) calls and literals are removed:
 # numbers, ternary conditions choosing between literals, and strings already built from esc().
+# Scoped per page, so a generic name exempt on one page is still audited on every other.
 _SAFE_OPERANDS = {
-    "list.children.length",              # pipeline turn placeholder number
-    "d.scores[i].toFixed(3)", "score.toFixed(3)", "pct",   # pipeline scores (numbers)
-    "role", "why", "rule", "cls", "i", "ok",                # conditions of `x ? '...' : '...'`
-    "parts.map(esc).join('')",          # voice health banner
-    "detailHtml",                        # voice-clone: built from esc() pieces just above
-    "clipHtml",                          # voice-clone clip report: built from esc() pieces just above
-    "mkSel(2)", "mkSel(3)", "mkSel(4)",  # pipeline stage <select>: esc() pieces and static stage names
-    "URL.createObjectURL", "floatChunksToWav(collected, sr)",  # a local blob: URL
+    "pipeline_ui": {
+        "list.children.length",              # turn placeholder number
+        "d.scores[i].toFixed(3)", "score.toFixed(3)", "pct",   # scores (numbers)
+        "mkSel(2)", "mkSel(3)", "mkSel(4)",  # stage <select>: esc() pieces and static stage names
+    },
+    "guard_ui": {"role", "why", "rule", "cls", "i"},   # conditions of `x ? '...' : '...'`
+    "voice_ui": {"ok", "parts.map(esc).join('')"},     # health banner: a condition, esc()'d parts
+    "voice_clone_ui": {"ok", "detailHtml", "clipHtml"},
 }
+
+# Local HTML strings exempted above because they are built only from literals and esc(...): every
+# assignment to them is audited like an innerHTML sink, so that stays true.
+_ESC_BUILT = {"voice_clone_ui": ("detailHtml", "clipHtml")}
 
 
 def _page(name: str) -> str:
@@ -61,10 +66,11 @@ def _strip_esc_calls(src: str) -> str:
     return "".join(out)
 
 
-def _innerhtml_operands(html: str) -> set[str]:
+def _innerhtml_operands(html: str, sink: str = r"\.innerHTML") -> set[str]:
     js = _strip_esc_calls(_STR.sub("''", _template_to_concat(html.replace("\\'", ""))))
     found: set[str] = set()
-    for m in re.finditer(r"\.innerHTML\s*\+?=", js):
+    # `=` or `+=`, never the `==`/`===` of a comparison.
+    for m in re.finditer(sink + r"\s*\+?=(?!=)", js):
         stmt = js[m.end():_statement_end(js, m.end())]
         found |= set(re.findall(r"\+\s*\(?\s*(" + _OPERAND + ")", stmt))
         found |= set(re.findall(r"(" + _OPERAND + r")\s*\)?\s*\+", stmt))
@@ -112,8 +118,19 @@ def _section(html: str, start: str, end: str) -> str:
 
 class InnerHtmlAuditTests(unittest.TestCase):
     def _assert_no_raw_values(self, page: str) -> None:
-        raw = _innerhtml_operands(_page(page)) - _SAFE_OPERANDS
+        html = _page(page)
+        raw = _innerhtml_operands(html) - _SAFE_OPERANDS.get(page, set())
         self.assertEqual(raw, set(), f"{page}: values concatenated into innerHTML without esc()")
+        for name in _ESC_BUILT.get(page, ()):
+            self.assertIn(name, _SAFE_OPERANDS[page])
+            built = _innerhtml_operands(html, sink=r"\b" + name)
+            self.assertEqual(built, set(), f"{page}: {name} is built from values without esc()")
+
+    def test_chat_page(self) -> None:
+        self._assert_no_raw_values("chat_ui")
+
+    def test_history_page(self) -> None:
+        self._assert_no_raw_values("history_ui")
 
     def test_api_keys_page(self) -> None:
         self._assert_no_raw_values("api_keys_ui")
@@ -140,6 +157,29 @@ class InnerHtmlAuditTests(unittest.TestCase):
         self.assertEqual(_innerhtml_operands("x.innerHTML = '<b>' + k.name + '</b>';"), {"k.name"})
         self.assertEqual(_innerhtml_operands("x.innerHTML = '<b>' + esc(k.name) + '</b>';"), set())
         self.assertEqual(_innerhtml_operands("x.innerHTML = `<i title=\"${k.name}\"></i>`;"), {"k.name"})
+
+    # pack-agent-composer-f74de03817
+    def test_exemptions_are_scoped_to_their_page(self) -> None:
+        # A name exempt on the guard page is still reported anywhere else.
+        self.assertEqual(_innerhtml_operands("x.innerHTML = '<b>' + rule;") - _SAFE_OPERANDS.get("voice_ui", set()),
+                         {"rule"})
+        # An esc()-built string that picks up a raw value is caught.
+        self.assertEqual(_innerhtml_operands("let detailHtml = '<i>' + esc(a);\ndetailHtml += b;", sink=r"\bdetailHtml"),
+                         {"b"})
+
+
+class InnerHtmlComparisonTests(unittest.TestCase):
+    # pack-agent-composer-e1906d0c7d
+    def test_comparisons_are_not_assignments(self) -> None:
+        self.assertEqual(_innerhtml_operands("if (el.innerHTML === a + b) { go(); }"), set())
+        self.assertEqual(_innerhtml_operands("ok = el.innerHTML == a + b;"), set())
+        self.assertEqual(_innerhtml_operands("el.innerHTML += a;"), {"a"})
+
+    # pack-agent-composer-354f3765b1: literals are blanked before the statement scan
+    def test_semicolons_and_brackets_inside_literals_do_not_end_the_statement(self) -> None:
+        self.assertEqual(_innerhtml_operands("el.innerHTML = '<b style=\"x;\">' + v;"), {"v"})
+        self.assertEqual(_innerhtml_operands("el.innerHTML = '<b>)}' + v + '{(</b>';"), {"v"})
+        self.assertEqual(_innerhtml_operands("el.innerHTML = `<b style=\"x;\">${v}</b>`;"), {"v"})
 
 
 class InnerHtmlScannerTests(unittest.TestCase):

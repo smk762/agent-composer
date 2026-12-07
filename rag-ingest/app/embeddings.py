@@ -76,7 +76,6 @@ OLLAMA_KEEP_ALIVE = "" if _KEEP_ALIVE_RAW.lower() in ("", "server", "none", "off
 EMBED_TIMEOUT_S = get_int("EMBED_TIMEOUT_S", 120)
 EMBED_MAX_CHARS = get_int("EMBED_MAX_CHARS", 4000)
 EMBED_MIN_CHARS = get_int("EMBED_MIN_CHARS", 200)
-EMBED_RETRIES = get_int("EMBED_RETRIES", 6)
 OOM_WAIT_MAX_SECONDS = get_int("OOM_WAIT_MAX_SECONDS", 180)
 OOM_WAIT_INTERVAL_SECONDS = get_int("OOM_WAIT_INTERVAL_SECONDS", 5)
 INGEST_WORKER_CONCURRENCY = get_int("INGEST_WORKER_CONCURRENCY", 1)
@@ -133,6 +132,9 @@ async def text_embed_lease(model: str = EMBED_MODEL) -> AsyncIterator[None]:
 
 
 class EmbeddingClient:
+    """Every text must hold something besides whitespace: a blank one raises RuntimeError and
+    fails the whole call. Callers drop blank chunks before embedding (ingest_pipeline does)."""
+
     async def embed(self, texts: Sequence[str], *, profile: str = "text") -> EmbedResult:
         raise NotImplementedError
 
@@ -159,10 +161,10 @@ class OllamaEmbeddingClient(EmbeddingClient):
         if budget > 0 and len(body) > budget:
             body = body[:budget].strip()
 
-        tries = max(1, EMBED_RETRIES)
+        # Each context-length error halves the body, down to EMBED_MIN_CHARS. That bounds the
+        # loop by itself (log2(budget / min) requests), so no retry count caps the shrinking.
         min_len = max(1, EMBED_MIN_CHARS)
-        last_r: httpx.Response | None = None
-        for _ in range(tries):
+        while True:
             prompt = self.prefix + body
             payload = {"model": self.model, "prompt": prompt}
             if OLLAMA_KEEP_ALIVE:
@@ -175,7 +177,6 @@ class OllamaEmbeddingClient(EmbeddingClient):
                     on_oom=lambda: observe_gpu_oom(operation="ingest_embed"),
                 )
             )
-            last_r = r
             if r.status_code == 200:
                 data = r.json()
                 emb = data.get("embedding")
@@ -190,14 +191,6 @@ class OllamaEmbeddingClient(EmbeddingClient):
                     continue
                 raise ContextOverflowError(f"Ollama embeddings: still over the context at {len(body)} chars: {err}")
             raise RuntimeError(f"Ollama embeddings failed: {r.status_code} {err}")
-
-        if last_r is not None and _is_context_len_error(last_r.status_code, last_r.text or ""):
-            raise ContextOverflowError(f"Ollama embeddings: still over the context after {tries} tries")
-        if last_r is not None:
-            raise RuntimeError(
-                f"Ollama embeddings failed after retries: {last_r.status_code} {last_r.text}"
-            )
-        raise RuntimeError("Ollama embeddings failed after retries")
 
     async def embed(self, texts: Sequence[str], *, profile: str = "text") -> EmbedResult:
         # The Ollama backend only serves the prose model (profile is informational).
@@ -308,7 +301,7 @@ class InfinityEmbeddingClient(EmbeddingClient):
 
 # ---- Reranker (Infinity only) ------------------------------------------------
 
-RERANK_ENABLED = os.getenv("RERANK_ENABLED", "0") == "1"
+RERANK_ENABLED = os.getenv("RERANK_ENABLED", "0").strip().lower() in ("1", "true", "yes")  # as EMBEDDER_STRICT
 RERANK_MODEL = os.getenv("RERANK_MODEL", "BAAI/bge-reranker-v2-m3")
 
 

@@ -200,7 +200,10 @@ class ReplaceOnResendTests(unittest.TestCase):
         self.ingest([{"id": "a", "text": "A" * 150}, {"id": "b", "text": "b"}])
         self.ingest([{"id": "a", "text": "other source"}], source="else")
         res = asyncio.run(ip.delete_docs(["a", "a", "missing"], source="ai-code-auditor", collection=COLL))
-        self.assertEqual((res["deleted"], res["docs"]), (2, 2))
+        # "docs" counts the distinct ids asked for ("a", "missing"), found or not;
+        # "deleted" counts the points removed (a's two chunks from this source).
+        self.assertEqual(res["docs"], len({"a", "missing"}))
+        self.assertEqual(res["deleted"], 2)
         self.assertEqual([t[1] for t in self.points("a")], ["else"])
         self.assertEqual(len(self.points("b")), 1)
 

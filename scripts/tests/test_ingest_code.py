@@ -64,6 +64,19 @@ class ArgsTests(unittest.TestCase):
             self.assertEqual(cm.exception.code, 2)
 
 
+class UrlSchemeTests(unittest.TestCase):
+    def test_non_http_url_is_rejected(self) -> None:
+        for bad in ("file:///etc/passwd", "ftp://host/x", "127.0.0.1:9050"):
+            with self.subTest(url=bad), contextlib.redirect_stderr(io.StringIO()), \
+                    self.assertRaises(SystemExit) as cm:
+                ingest_code.main(["--url", bad, "--dry-run"])
+            self.assertEqual(cm.exception.code, 2)
+
+    def test_http_and_https_are_accepted(self) -> None:
+        for good in ("http://127.0.0.1:9050", "https://ingest.example"):
+            self.assertEqual(ingest_code.http_url(good), good)
+
+
 class SharedSecretTests(unittest.TestCase):
     def _secret(self, env_text: str | None, environ: dict) -> str:
         with tempfile.TemporaryDirectory() as tmp:

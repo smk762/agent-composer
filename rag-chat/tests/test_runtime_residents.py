@@ -15,10 +15,17 @@ from app.routers import runtime
 
 
 class _Upstream:
-    """Fake httpx.AsyncClient recording requests and answering from a table."""
+    """Fake httpx.AsyncClient recording requests and answering from a table.
 
-    calls: list = []
-    answers: dict = {}
+    ``calls`` and ``answers`` are per test: setUp gives each test fresh ones and its cleanup
+    sets them back to None, so a test without that setUp fails loudly instead of seeing
+    another test's state.
+    Answers are keyed by the full URL (query included); the response carries its request,
+    so ``raise_for_status()`` behaves as it does on a real httpx response.
+    """
+
+    calls = None
+    answers = None
 
     def __init__(self, *a, **kw):
         pass
@@ -29,13 +36,15 @@ class _Upstream:
     async def __aexit__(self, *exc):
         return False
 
-    async def request(self, method, url, headers=None):
-        type(self).calls.append((method, url, headers or {}))
-        answer = type(self).answers.get(url)
+    async def request(self, method, url, *, headers=None, params=None, **kwargs):
+        request = httpx.Request(method, url, headers=headers, params=params)
+        full = str(request.url)
+        type(self).calls.append((method, full, headers or {}))
+        answer = type(self).answers.get(full)
         if answer is None:
-            raise httpx.ConnectError("down")
+            raise httpx.ConnectError("down", request=request)
         status, body = answer
-        return httpx.Response(status, json=body)
+        return httpx.Response(status, json=body, request=request)
 
 
 class ResidentGatewayTest(unittest.TestCase):
@@ -49,6 +58,8 @@ class ResidentGatewayTest(unittest.TestCase):
         self.client = TestClient(app)
         _Upstream.calls = []
         _Upstream.answers = {}
+        self.addCleanup(setattr, _Upstream, "calls", None)
+        self.addCleanup(setattr, _Upstream, "answers", None)
         for p in (
             patch.object(auth, "DEV_AUTH_BYPASS", True),
             patch.object(runtime.httpx, "AsyncClient", _Upstream),
@@ -119,6 +130,21 @@ class ResidentGatewayTest(unittest.TestCase):
         self.assertEqual(by_name["modernbert"]["detail"], '{"code": "oom", "free_mb": 12}')
         self.assertEqual(by_name["infinity"]["detail"], "7")
 
+    def test_the_fake_matches_httpx(self) -> None:
+        # packs 1b4f8d6d21, cd08c7a199, aa796a5a28: the fake must behave like the real client.
+        import asyncio
+
+        _Upstream.answers["http://inf:7997/x?a=1"] = (503, {"detail": "busy"})
+
+        async def go():
+            async with _Upstream() as client:
+                response = await client.request("GET", "http://inf:7997/x", params={"a": "1"}, timeout=5)
+            with self.assertRaises(httpx.HTTPStatusError):
+                response.raise_for_status()
+
+        asyncio.run(go())
+        self.assertEqual(_Upstream.calls, [("GET", "http://inf:7997/x?a=1", {})])
+
     def test_unreachable_admin_is_503(self) -> None:
         self.assertEqual(self.client.post("/api/runtime/residents/modernbert/admin/wake").status_code, 503)
 
@@ -181,6 +207,15 @@ class ExtraResidentsTest(unittest.TestCase):
             {"tts": "http://tts:8031", "foo": "https://foo:1"},
         )
         self.assertEqual(_parse_residents(""), {})
+
+    def test_a_comma_inside_a_url_drops_the_entry_rather_than_truncating_it(self) -> None:
+        # pack 73978f06a9: "x=http://host/p?a=1" must not survive as x's URL.
+        from app.config import _parse_residents
+
+        self.assertEqual(
+            _parse_residents("x=http://host/p?a=1,b=2,y=http://y:1"),
+            {"y": "http://y:1"},
+        )
 
     def test_extras_join_the_gateway_and_backends_win_on_a_clash(self) -> None:
         extras = {"tts": "http://tts:8031/", "modernbert": "http://elsewhere:1"}
@@ -267,6 +302,13 @@ class OllamaEvictTest(unittest.TestCase):
         r = self.client.post("/api/runtime/ollama/evict", json={})
         self.assertEqual(r.json()["evicted"], ["qwen2.5:7b", "llama3:latest"])
 
+    def test_a_blank_model_is_refused_not_evict_all(self) -> None:
+        # pack a7f1bf16cf: "  " meant one model; it must not unload every resident model.
+        for model in ("", "   "):
+            r = self.client.post("/api/runtime/ollama/evict", json={"model": model})
+            self.assertEqual(r.status_code, 422, repr(model))
+        self.assertEqual(self.generated, [])
+
     def test_a_failure_partway_reports_what_was_already_evicted(self) -> None:
         async def failing_second(path, payload, *, timeout=None):
             if payload["model"] == "llama3:latest":
@@ -345,6 +387,44 @@ class OllamaWakeAndErrorsTest(unittest.TestCase):
         with self._client_raising(httpx.RemoteProtocolError("dropped")):
             r = self.client.post("/api/runtime/ollama/wake", json={})
         self.assertEqual(r.status_code, 503)
+
+    def _client_answering(self, response):
+        class _Answering:
+            def __init__(self, *a, **kw):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *e):
+                return False
+
+            async def get(self, url, **kw):
+                return response(url)
+
+            post = get
+
+        return patch.object(runtime.httpx, "AsyncClient", _Answering)
+
+    def test_a_non_json_2xx_is_a_502(self) -> None:
+        # packs 4efc24a107 (_infinity_get), f7d7140d25 (_infinity_post): a proxy page with a 200.
+        html = lambda url: httpx.Response(200, text="<html>restarting</html>")
+        calls = (("get", "/api/runtime/infinity/status", "Infinity"),
+                 ("post", "/api/runtime/infinity/evict", "Infinity"),
+                 ("post", "/api/runtime/infinity/wake", "Infinity"),
+                 ("get", "/api/runtime/ollama/status", "Ollama"),
+                 ("post", "/api/runtime/ollama/wake", "Ollama"))
+        with self._client_answering(html):
+            client = TestClient(self.client.app, raise_server_exceptions=False)
+            for method, path, service in calls:
+                r = getattr(client, method)(path, **({"json": {}} if path.endswith("ollama/wake") else {}))
+                self.assertEqual(r.status_code, 502, path)
+                self.assertEqual(r.json()["detail"], f"{service} returned an unreadable answer", path)
+
+    def test_an_empty_2xx_is_still_an_empty_object(self) -> None:
+        with self._client_answering(lambda url: httpx.Response(200)):
+            r = self.client.post("/api/runtime/infinity/evict")
+        self.assertEqual((r.status_code, r.json()), (200, {}))
 
     def test_infinity_timeout_is_a_504(self) -> None:
         with self._client_raising(httpx.ConnectTimeout("slow")):

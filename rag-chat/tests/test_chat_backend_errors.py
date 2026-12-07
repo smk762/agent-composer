@@ -113,6 +113,60 @@ class BackendErrorTests(_Base):
             await chat.ollama_embed("q")
         self.assert_generic_502(cm.exception)
 
+    # pack-agent-composer-ca320e6b53
+    async def test_embed_non_json_body_is_a_502(self) -> None:
+        self.ollama(lambda req: httpx.Response(200, text="<html>proxy error</html>"))
+        with self.assertRaises(HTTPException) as cm:
+            await chat.ollama_embed("q")
+        self.assertEqual(cm.exception.status_code, 502)
+
+    # pack-agent-composer-ca320e6b53, pack-agent-composer-e35ead416c
+    async def test_embed_non_object_body_is_a_502(self) -> None:
+        self.ollama(lambda req: httpx.Response(200, json=[0.1, 0.2]))
+        with self.assertRaises(HTTPException) as cm:
+            await chat.ollama_embed("q")
+        self.assertEqual(cm.exception.status_code, 502)
+
+    # pack-agent-composer-e35ead416c
+    async def test_embed_non_numeric_elements_are_a_502(self) -> None:
+        for bad in ([0.1, None], [0.1, "x"], [[0.1], 0.2], [True, 0.2]):
+            self.ollama(lambda req, bad=bad: httpx.Response(200, json={"embedding": bad}))
+            with self.subTest(bad=bad), self.assertRaises(HTTPException) as cm:
+                await chat.ollama_embed("q")
+            self.assertEqual(cm.exception.status_code, 502)
+
+    async def test_embed_numeric_vector_passes(self) -> None:
+        self.ollama(lambda req: httpx.Response(200, json={"embedding": [1, 0.5]}))
+        self.assertEqual(await chat.ollama_embed("q"), [1.0, 0.5])
+
+    # pack-agent-composer-97e313ff52
+    async def test_embed_transport_error_is_a_generic_502(self) -> None:
+        def unreachable(req):
+            raise httpx.ConnectError("connection refused by gpu-node-7:11434")
+
+        self.ollama(unreachable)
+        with self.assertLogs(chat.log, "ERROR") as logs, self.assertRaises(HTTPException) as cm:
+            await chat.ollama_embed("q")
+        self.assert_generic_502(cm.exception)
+        self.assertIn("gpu-node-7", "\n".join(logs.output))
+
+    # pack-agent-composer-ca320e6b53 (same defect in the model list)
+    async def test_tags_non_json_body_is_a_502(self) -> None:
+        self.ollama(lambda req: httpx.Response(200, text="<html>proxy error</html>"))
+        with self.assertRaises(HTTPException) as cm:
+            await chat._ollama_tag_names()
+        self.assertEqual(cm.exception.status_code, 502)
+
+    # pack-agent-composer-ca320e6b53 (same defect in the non-streaming chat)
+    async def test_chat_non_json_body_is_a_502_and_stores_nothing(self) -> None:
+        self.ollama(lambda req: httpx.Response(200, text="<html>proxy error</html>"))
+        db = FakeDB()
+        req = ChatRequest(messages=[Msg(role="user", content="hi")], stream=False)
+        with self.assertRaises(HTTPException) as cm:
+            await chat.chat(req, AUTH, db)
+        self.assertEqual(cm.exception.status_code, 502)
+        self.assertEqual(db.conversations(), [])
+
     async def test_tags_backend_error_is_a_generic_502(self) -> None:
         self.ollama(lambda req: httpx.Response(500, text=SECRET))
         with self.assertRaises(HTTPException) as cm:

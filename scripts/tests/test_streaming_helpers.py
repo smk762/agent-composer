@@ -13,6 +13,14 @@ streaming_smoke = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(streaming_smoke)
 
 
+class UrlSchemeTests(unittest.TestCase):
+    def test_only_http_urls(self) -> None:
+        self.assertEqual(streaming_smoke._http_url("https://chat.example"), "https://chat.example")
+        for bad in ("file:///etc/passwd", "data:,x"):
+            with self.subTest(url=bad), self.assertRaises(SystemExit):
+                streaming_smoke._http_url(bad)
+
+
 class DeltaTests(unittest.TestCase):
     def test_empty_or_missing_choices(self) -> None:
         self.assertEqual(streaming_smoke._delta({"choices": [], "usage": {}}), {})

@@ -20,6 +20,17 @@ from app.routers import media, ui
 AUTH = AuthContext(user_id="u1", via="dev")
 
 
+def _function_body(page: str, signature: str) -> str:
+    """The source of the function declared by ``signature``, up to its matching closing brace."""
+    start = page.index(signature)
+    depth, j = 0, page.index("{", start)
+    while True:
+        depth += {"{": 1, "}": -1}.get(page[j], 0)
+        j += 1
+        if depth == 0:
+            return page[start:j]
+
+
 class ListGenerationsPromptTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self.engine = create_async_engine("sqlite+aiosqlite:///:memory:")
@@ -74,13 +85,15 @@ class RenderMediaPromptTests(unittest.TestCase):
         self.page = ui.generate_ui().body.decode("utf-8")
 
     def test_history_passes_the_stored_prompt(self) -> None:
-        hist = self.page[self.page.index('const gallery = document.getElementById("hist-gallery")'):]
+        hist = _function_body(self.page, "async function loadHistory()")
+        self.assertIn('const gallery = document.getElementById("hist-gallery")', hist)
         self.assertIn('renderMedia("hist-gallery", g.media, g.prompt)', hist)
 
     @unittest.skipUnless(shutil.which("node"), "node not installed")
     def test_no_check_button_without_a_prompt(self) -> None:
+        # The served page is already rendered: its JS has single braces, so it runs as is.
         fns = self.page[self.page.index("function safeMediaUrl("):self.page.index("async function checkOutputImage")]
-        script = _HARNESS + fns.replace("{{", "{").replace("}}", "}") + _SCENARIO
+        script = _HARNESS + fns + _SCENARIO
         out = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True, timeout=30).stdout
         self.assertEqual(json.loads(out), {"withPrompt": 1, "withoutPrompt": 0, "items": 1})
 

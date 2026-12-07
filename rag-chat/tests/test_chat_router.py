@@ -162,6 +162,49 @@ class StreamingChatTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(db.messages(), [])
         self.assertTrue(self.save_db.closed)
 
+    # pack-agent-composer-88b3b0aa73, pack-agent-composer-61c4b170a6
+    async def test_a_failed_save_is_reported_to_the_client(self) -> None:
+        async def broken_flush():
+            raise RuntimeError("connection dropped")
+
+        self.save_db.flush = broken_flush
+        resp = await self._start(FakeDB())
+        events = [e async for e in resp.body_iterator]
+        self.assertEqual(self.save_db.rollbacks, 1)
+        self.assertEqual(events[-1], "data: [DONE]\n\n")
+        self.assertIn("could not be saved", events[-2])
+        self.assertNotIn("connection dropped", "".join(events))
+
+    # pack-agent-composer-88b3b0aa73
+    async def test_a_stream_that_fails_before_output_stores_no_empty_reply(self) -> None:
+        async def failing_stream(base_url, payload, model, conv_id):
+            yield _chunk(None)  # the role chunk, then Ollama fails
+            raise streaming.StreamError("upstream model error (status 500)")
+
+        with patch.object(streaming, "stream_ollama_chat", failing_stream):
+            resp = await self._start(FakeDB())
+            events = [e async for e in resp.body_iterator]
+        self.assertIn("upstream model error", "".join(events))
+        self.assertEqual([(m.role, m.content) for m in self.save_db.messages()], [("user", "hi")])
+
+    # pack-agent-composer-3185e8682f
+    async def test_user_message_is_saved_on_disconnect_before_any_output(self) -> None:
+        started = asyncio.Event()
+
+        async def slow_stream(base_url, payload, model, conv_id):
+            yield _chunk(None)
+            started.set()
+            await asyncio.Event().wait()  # the model hasn't produced a token yet
+            yield _chunk("never")
+
+        with patch.object(streaming, "stream_ollama_chat", slow_stream):
+            resp = await self._start(FakeDB())
+            body = resp.body_iterator
+            await body.__anext__()
+            await body.aclose()  # the client goes away before the first token
+            await self._settle()
+        self.assertEqual([(m.role, m.content) for m in self.save_db.messages()], [("user", "hi")])
+
     async def test_unknown_conversation_is_a_404_before_streaming(self) -> None:
         with self.assertRaises(HTTPException) as cm:
             await self._start(FakeDB(conv=None), conversation_id="someone-elses")

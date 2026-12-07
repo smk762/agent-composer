@@ -123,6 +123,16 @@ class SupervisedLabelTests(unittest.IsolatedAsyncioTestCase):
             await clf._supervised("hello", 10, 0.0)
 
 
+def _single(seq):
+    """One sequence, given bare or as a batch of one. The fake models no batches: a longer
+    batch is an error rather than a silent look at its first item."""
+    if isinstance(seq, list):
+        if len(seq) != 1:
+            raise ValueError(f"_TruncatingTokenizer takes one sequence, got a batch of {len(seq)}")
+        return seq[0]
+    return seq
+
+
 class _TruncatingTokenizer:
     """Word-level stand-in for an HF tokenizer. A pair costs 3 special tokens, one sequence 2.
     ``truncation=True`` (longest_first) trims the longer sequence first; ``only_first`` trims
@@ -140,10 +150,10 @@ class _TruncatingTokenizer:
 
     def __call__(self, first, second=None, truncation=False, max_length=None,
                  add_special_tokens=True, **_kw):
-        a = (first[0] if isinstance(first, list) else first).split()
+        a = _single(first).split()
         if not add_special_tokens:
             return {"input_ids": a}
-        b = (second[0] if isinstance(second, list) else second).split() if second else []
+        b = _single(second).split() if second else []
         specials = self.num_special_tokens_to_add(pair=bool(second))
         while truncation and len(a) + len(b) + specials > max_length:
             if truncation == "only_first":
@@ -160,7 +170,8 @@ class _TruncatingTokenizer:
             def to(self, _device):
                 return self
 
-        return Inputs()
+        ids = a + b
+        return Inputs(input_ids=[ids], attention_mask=[[1] * len(ids)])
 
 
 class LongContextTests(unittest.IsolatedAsyncioTestCase):
@@ -208,7 +219,9 @@ class LongContextTests(unittest.IsolatedAsyncioTestCase):
         text = " ".join(f"t{i}" for i in range(10))
         await clf.classify(ClassifyRequest(text=text, context=["earlier turn"]))
 
-        self.assertEqual(manager.tokenizer.seen[-1], text.split()[:6])
+        # The context is dropped, so the text goes alone: 8 - 2 single-sequence specials = 6.
+        single = manager.tokenizer.num_special_tokens_to_add(pair=False)
+        self.assertEqual(manager.tokenizer.seen[-1], text.split()[:8 - single])
 
 
 if __name__ == "__main__":
