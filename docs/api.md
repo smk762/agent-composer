@@ -312,5 +312,5 @@ These are internal to the compose network unless noted. rag-chat proxies the one
 
 | Service | Port | Routes |
 |---|---|---|
-| `modernbert` | 7998 | `GET /health` (always 200; check `model_state`), `GET /model/status`, `POST /model/load\|evict\|unload`, `GET\|PUT /labels`, `POST /classify`, `POST /embed` |
+| `modernbert` | 7998 | `GET /health` (always 200; check `model_state`), `GET /model/status`, `POST /model/load\|evict\|unload` (`ARGUS_ADMIN_TOKEN`, like `/admin/*`), `GET\|PUT /labels`, `POST /classify`, `POST /embed` |
 | `infinity` (infinity-manager) | 7997 (loopback) | Proxies the Infinity embeddings/rerank API to a child process that starts on demand and is evicted after `INFINITY_IDLE_TIMEOUT`; `GET /health`, `GET /admin/status`, `POST /admin/wake\|evict` |

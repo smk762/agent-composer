@@ -14,7 +14,7 @@ from app.auth import require_user
 from app.db import get_db
 from app.gpu_lease import OllamaLeaseUnavailable, ollama_lease
 from app.upstream_errors import upstream_error
-from app.config import CHAT_MODEL, MODERNBERT_URL, OLLAMA_TIMEOUT, ollama_keep_alive
+from app.config import ARGUS_ADMIN_TOKEN, CHAT_MODEL, MODERNBERT_URL, OLLAMA_TIMEOUT, ollama_keep_alive
 
 router = APIRouter(prefix="/api/pipeline", tags=["pipeline"])
 
@@ -118,9 +118,12 @@ async def _get(path: str, timeout: float = _TIMEOUT_FAST):
 
 
 async def _post(path: str, json=None, timeout: float = _TIMEOUT_FAST):
+    # The sidecar gates its /model/* lifecycle with ARGUS_ADMIN_TOKEN, like /admin/*.
+    admin = path.startswith("/model/") and ARGUS_ADMIN_TOKEN
+    headers = {"Authorization": f"Bearer {ARGUS_ADMIN_TOKEN}"} if admin else {}
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
-            r = await client.post(f"{MODERNBERT_URL}{path}", json=json)
+            r = await client.post(f"{MODERNBERT_URL}{path}", json=json, headers=headers)
             r.raise_for_status()
             return r.json()
     except httpx.ConnectError:
