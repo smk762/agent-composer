@@ -145,3 +145,23 @@ class ModelFallbackTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# pack-agent-composer-63bab6310e
+class ChatModelFilterTests(unittest.TestCase):
+    def test_embedding_models_without_embed_in_the_name_are_not_chat_models(self) -> None:
+        from app.routers.chat import _is_chat_model
+
+        for name in ("bge-m3", "bge-large:latest", "all-minilm:l6-v2", "snowflake-arctic-embed2",
+                     "mxbai-embed-large", "nomic-embed-text", "granite-embedding:30m",
+                     "jeffh/intfloat-multilingual-e5-large:f16", "gte-base"):
+            with self.subTest(name=name):
+                self.assertFalse(_is_chat_model(name))
+
+    def test_chat_models_stay_chat_models(self) -> None:
+        from app.routers.chat import _is_chat_model
+
+        for name in ("qwen2.5-coder:32b", "llama3.1:8b", "gemma3:27b", "mistral-nemo", "gpt-oss:20b",
+                     "deepseek-r1:14b", "phi4", "hf.co/bartowski/Qwen2.5-7B-Instruct-GGUF:Q4_K_M"):
+            with self.subTest(name=name):
+                self.assertTrue(_is_chat_model(name))
