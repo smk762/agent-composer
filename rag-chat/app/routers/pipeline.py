@@ -71,17 +71,33 @@ def _single_line(value: str, field: str, max_len: int) -> str:
     return value
 
 
+# A name also goes into the system prompt and ends the prose prompt outside any block, so it
+# is held to name characters: letters, digits, spaces and . , ' ’ ( ) - (no <, >, :, {, }).
+_NAME_CHARS = re.compile(r"[\w .,'’()\-]+")
+
+
 def _check_name(value: str) -> str:
-    return _single_line(value, "character_name", 80)
+    _single_line(value, "character_name", 80)
+    if not _NAME_CHARS.fullmatch(value):
+        raise ValueError("character_name may hold only letters, digits, spaces and . , ' ( ) -")
+    return value
 
 
 def _check_labels(values: List[str]) -> List[str]:
     return [_single_line(v, "label", 64) for v in values]
 
 
+# Every tag the prompts use to fence data. Inside a block, any of them (opening or closing,
+# any case) is defused to "< tag>" / "</ tag>", so text can't end its block early or open a
+# block of another kind (a fake <directive> inside <user_message>).
+_BLOCK_TAGS = ("character", "persona", "state", "classifier", "context",
+               "directive", "plan", "history", "user_message")
+_TAG_RE = re.compile(rf"<(/?)\s*({'|'.join(_BLOCK_TAGS)})\b", re.IGNORECASE)
+
+
 def _block(tag: str, text: str) -> str:
-    """``text`` inside <tag>...</tag>; a closing tag inside it can't end the block early."""
-    body = re.sub(rf"</\s*{tag}\s*>", f"</ {tag}>", text, flags=re.IGNORECASE)
+    """``text`` inside <tag>...</tag>; no wrapper tag inside it can end or open a block."""
+    body = _TAG_RE.sub(r"<\1 \2", text)
     return f"<{tag}>\n{body}\n</{tag}>"
 
 
