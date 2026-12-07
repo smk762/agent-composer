@@ -1,5 +1,6 @@
 """Pipeline Lab, stage 4: a prose stream that closes before the server's [DONE] sentinel (dropped
-connection, proxy timeout) is an error, not a shorter answer, so the partial prose is not kept.
+connection, proxy timeout) is an error, not a shorter answer, so the partial prose is not kept; a
+last line that arrives without a trailing newline is still parsed.
 
 Runs the page's own runProse() in node with a stubbed fetch stream.
 """
@@ -51,6 +52,21 @@ _SCENARIO = r"""
 })();
 """
 
+_UNTERMINATED = r"""
+(async () => {
+  const out = {};
+  const tok = t => 'data: ' + JSON.stringify({ token: t }) + '\n\n';
+  chunks = [tok("Hello"), 'data: ' + JSON.stringify({ token: " world" }) + '\ndata: [DONE]'];
+  await runProse();
+  out.done = { state: states[states.length - 1], kept: _runData.stage4 && _runData.stage4.response, errors: errors.length };
+  states.length = 0; errors.length = 0; _runData = {};
+  chunks = [tok("Hello"), 'data: ' + JSON.stringify({ token: " world" })];   // no [DONE]: still cut short
+  await runProse();
+  out.token = { state: states[states.length - 1], kept: !!_runData.stage4, errors: errors.length };
+  process.stdout.write(JSON.stringify(out));
+})();
+"""
+
 
 class ProseStreamTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -66,9 +82,16 @@ class ProseStreamTests(unittest.TestCase):
             "complete": {"state": "complete", "kept": "Hello world", "errors": 0},
         })
 
-    def test_done_sentinel_is_recorded(self) -> None:
-        self.assertIn('if (pl === "[DONE]") { sawDone = true; continue; }', self.fn)
-        self.assertIn("!sawDone", self.fn)
+    @unittest.skipUnless(shutil.which("node"), "node not installed")
+    def test_last_line_without_a_newline_is_parsed(self) -> None:
+        # The final token and the [DONE] sentinel arrive with no trailing newline: the response is
+        # complete, not cut short, and the last token is kept.
+        script = _HARNESS + self.fn + _UNTERMINATED
+        out = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True, timeout=30).stdout
+        self.assertEqual(json.loads(out), {
+            "done": {"state": "complete", "kept": "Hello world", "errors": 0},
+            "token": {"state": "error", "kept": False, "errors": 1},
+        })
 
 
 if __name__ == "__main__":
