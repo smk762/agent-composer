@@ -79,11 +79,14 @@ class RedactedTests(unittest.TestCase):
         self.assertEqual(main._redacted("redis://host:6379/0"), "redis://host:6379/0")
 
 
-class IngestUiTests(unittest.TestCase):
-    def test_ui_sends_plaintext_only(self) -> None:
-        # The page never builds envelopes: their key derivation lives server-side only.
-        html = TestClient(main.app).get("/ui/ingest").text
-        self.assertNotIn("fernetEncrypt", html)
+class NoBrowserIngestFormTests(unittest.TestCase):
+    def test_no_page_asks_for_the_shared_secret(self) -> None:
+        # Signing in the browser meant typing INGEST_SHARED_SECRET into a page any script on
+        # the origin could read; the form is gone, ingest is signed by API clients only.
+        client = TestClient(main.app)
+        self.assertEqual(client.get("/ui/ingest").status_code, 404)
+        for route in main.app.routes:
+            self.assertFalse(getattr(route, "path", "").startswith("/ui"), route)
 
 
 if __name__ == "__main__":

@@ -11,6 +11,10 @@ import httpx
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from app import auth
+from app.auth import require_user
+from app.db import get_db
+from app.models.schemas import AuthContext
 from app.routers import guard
 
 UPSTREAM = "http://retina-singguard:8080"
@@ -51,6 +55,7 @@ class GuardProxyTests(unittest.TestCase):
     def setUp(self) -> None:
         app = FastAPI()
         app.include_router(guard.router)
+        app.dependency_overrides[require_user] = lambda: AuthContext(user_id="test", via="dev")
         self.client = TestClient(app)
         self.sent: list[httpx.Request] = []
         for name, value in {"GUARD_URL": UPSTREAM, "GUARD_THINKING": "fast-slow", "_upstream_model": None}.items():
@@ -271,6 +276,32 @@ class GuardPolicyRouteTests(unittest.TestCase):
         self.assertIn("### G. Animal Abuse", policy["policy"])
         self.assertEqual(policy["thinking_modes"], ["fast", "fast-slow", "slow", "cascade"])
         self.assertEqual(categories[0]["title"], "A. Sexual Content Risk")
+
+
+class GuardAuthTests(unittest.TestCase):
+    """/check runs a GPU model on caller input, so it needs a user; the policy reads stay open."""
+
+    def setUp(self) -> None:
+        async def no_db():
+            yield None
+
+        app = FastAPI()
+        app.include_router(guard.router)
+        app.dependency_overrides[get_db] = no_db
+        self.client = TestClient(app)
+        for p in (patch.object(auth, "DEV_AUTH_BYPASS", False), patch.object(guard, "GUARD_URL", UPSTREAM)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_check_requires_auth(self) -> None:
+        with patch.object(guard.httpx, "AsyncClient") as upstream:
+            r = self.client.post("/api/guard/check", json={"input": "hello"})
+            self.assertEqual(r.status_code, 401)
+            upstream.assert_not_called()
+
+    def test_policy_reads_stay_open(self) -> None:
+        self.assertEqual(self.client.get("/api/guard/policy").status_code, 200)
+        self.assertEqual(self.client.get("/api/guard/categories").status_code, 200)
 
 
 if __name__ == "__main__":

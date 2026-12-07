@@ -476,7 +476,7 @@ async def engines():
     }
 
 
-@router.post("/transcribe")
+@router.post("/transcribe", dependencies=[Depends(require_user)])
 async def transcribe(
     audio: UploadFile = File(...),
     language: Optional[str] = Query(default=None),
@@ -504,7 +504,7 @@ async def transcribe(
     return data
 
 
-@router.post("/synthesise")
+@router.post("/synthesise", dependencies=[Depends(require_user)])
 async def synthesise(req: SynthesiseRequest):
     """Proxy text to the selected TTS engine (falling back if it's unreachable)."""
     _require_tts()
@@ -574,7 +574,7 @@ async def synthesise(req: SynthesiseRequest):
     return data
 
 
-@router.post("/synthesise/stream")
+@router.post("/synthesise/stream", dependencies=[Depends(require_user)])
 async def synthesise_stream(req: SynthesiseStreamRequest):
     """SSE streaming TTS — split text into sentences and synthesise each chunk.
 
@@ -654,7 +654,7 @@ async def synthesise_stream(req: SynthesiseStreamRequest):
     return StreamingResponse(event_stream(), media_type="text/event-stream")
 
 
-@router.post("/synthesise/pcm")
+@router.post("/synthesise/pcm", dependencies=[Depends(require_user)])
 async def synthesise_pcm(req: SynthesiseRequest):
     """Low-latency passthrough of the TTS sidecar's raw PCM stream.
 
@@ -761,7 +761,7 @@ async def synthesise_pcm(req: SynthesiseRequest):
     )
 
 
-@router.get("/speakers")
+@router.get("/speakers", dependencies=[Depends(require_user)])
 async def speakers(engine: Optional[str] = Query(default=None)):
     """List available TTS speakers for the selected engine."""
     _require_tts()
@@ -910,7 +910,7 @@ async def clone_voice(
     return data
 
 
-@router.post("/analyze")
+@router.post("/analyze", dependencies=[Depends(require_user)])
 async def analyze_clips(
     audio: list[UploadFile] = File(...),
     engine: Optional[str] = Query(default=None),
@@ -940,7 +940,7 @@ async def analyze_clips(
     return _json_body(r, "TTS server")
 
 
-@router.get("/clones")
+@router.get("/clones", dependencies=[Depends(require_user)])
 async def clones(engine: Optional[str] = Query(default=None)):
     """List stored voice clones from the selected TTS engine."""
     _require_tts()

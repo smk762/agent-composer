@@ -36,6 +36,28 @@ class DestructiveRoutesNeedAuthTest(unittest.TestCase):
             self.assertEqual(self.client.get("/api/voice/clones/abc/download").status_code, 401)
             upstream.assert_not_called()
 
+    def test_generative_voice_routes_require_auth(self) -> None:
+        # Synthesis, transcription and clip analysis cost GPU time on the engines, and the
+        # clone/speaker lists name stored voices: none reaches an engine without a user.
+        clip = {"audio": ("a.wav", b"RIFF0000", "audio/wav")}
+        calls = [
+            ("post", "/api/voice/transcribe", {"files": clip}),
+            ("post", "/api/voice/synthesise", {"json": {"text": "hi"}}),
+            ("post", "/api/voice/synthesise/stream", {"json": {"text": "hi"}}),
+            ("post", "/api/voice/synthesise/pcm", {"json": {"text": "hi"}}),
+            ("post", "/api/voice/analyze", {"files": clip}),
+            ("get", "/api/voice/clones", {}),
+            ("get", "/api/voice/speakers", {}),
+        ]
+        with patch.object(voice.httpx, "AsyncClient") as upstream:
+            for method, path, kw in calls:
+                with self.subTest(path=path):
+                    self.assertEqual(getattr(self.client, method)(path, **kw).status_code, 401)
+            upstream.assert_not_called()
+
+    def test_voice_engine_list_stays_open(self) -> None:
+        self.assertEqual(self.client.get("/api/voice/engines").status_code, 200)
+
     def test_label_replace_requires_auth(self) -> None:
         r = self.client.put("/api/pipeline/labels", json={"labels": ["a"]})
         self.assertEqual(r.status_code, 401)

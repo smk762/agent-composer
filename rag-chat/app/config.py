@@ -80,7 +80,6 @@ EMBEDDER_STRICT = os.getenv("EMBEDDER_STRICT", "0").strip().lower() in ("1", "tr
 RAG_ENABLED = os.getenv("RAG_ENABLED", "1") == "1"
 RAG_TOP_K = int(os.getenv("RAG_TOP_K", "5"))
 RAG_MAX_CONTEXT_CHARS = int(os.getenv("RAG_MAX_CONTEXT_CHARS", "4000"))
-DEV_AUTH_BYPASS = os.getenv("DEV_AUTH_BYPASS", "0") == "1"
 DEV_DEFAULT_USER = os.getenv("DEV_DEFAULT_USER", "dev@example.com")
 # Other users the dev bypass may act as via X-Dev-User (comma-separated). Empty: only DEV_DEFAULT_USER,
 # so a caller can't name an arbitrary (real) user just by sending the header.
@@ -89,6 +88,23 @@ DEV_AUTH_USERS = frozenset(u.strip() for u in os.getenv("DEV_AUTH_USERS", "").sp
 # (or CF_Authorization cookie). Both must be set or Access identity is refused.
 CF_ACCESS_TEAM_DOMAIN = os.getenv("CF_ACCESS_TEAM_DOMAIN", "").strip().removeprefix("https://").rstrip("/")
 CF_ACCESS_AUD = os.getenv("CF_ACCESS_AUD", "").strip()
+
+
+def _resolve_dev_bypass(requested: bool, team_domain: str, audience: str) -> bool:
+    """DEV_AUTH_BYPASS, unless Cloudflare Access is configured: an instance wired for Access is
+    one others reach, so the bypass is ignored there (logged as an error) and auth stays on."""
+    if requested and (team_domain or audience):
+        log.error(
+            "DEV_AUTH_BYPASS=1 ignored: Cloudflare Access is configured (CF_ACCESS_TEAM_DOMAIN/CF_ACCESS_AUD). "
+            "The bypass is for local development only; unset it."
+        )
+        return False
+    return requested
+
+
+DEV_AUTH_BYPASS = _resolve_dev_bypass(
+    os.getenv("DEV_AUTH_BYPASS", "0") == "1", CF_ACCESS_TEAM_DOMAIN, CF_ACCESS_AUD
+)
 CHAT_HISTORY_MAX_MSGS = int(os.getenv("CHAT_HISTORY_MAX_MSGS", "100"))
 OLLAMA_TIMEOUT = int(os.getenv("OLLAMA_TIMEOUT", "300"))
 OOM_WAIT_MAX_SECONDS = get_int("OOM_WAIT_MAX_SECONDS", 180)

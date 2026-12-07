@@ -9,7 +9,7 @@ Every service reads its settings from environment variables, which compose passe
 | `INGEST_SHARED_SECRET` | rag-ingest | (none; compose refuses to start) | **Required**, at least 16 characters not counting surrounding whitespace (use `openssl rand -hex 32`). HMAC signing key (`sha256(secret)`); the Fernet envelope key is derived from it separately with HKDF-SHA256 (`info=rag-ingest/envelope-fernet/v1`), so the two keys never share bytes. |
 | `INGEST_REQUIRE_ENCRYPTION` | rag-ingest | `0` | `1` requires a Fernet envelope `{"token": …}` on `/ingest` (younger than `INGEST_MAX_SKEW_S`). Opt-in by design: HMAC authenticates the body but gives no confidentiality, so with `0` ingested text is readable on the path unless the transport is TLS (Cloudflare) or a trusted LAN. |
 | `INGEST_MAX_SKEW_S` | rag-ingest | `300` | Accepted clock skew for `X-Timestamp` |
-| `DEV_AUTH_BYPASS` | rag-chat | `0` | **`1` disables authentication.** Every request is accepted as `DEV_DEFAULT_USER`, or as an `X-Dev-User` listed in `DEV_AUTH_USERS` (any other `X-Dev-User` is a 403). Local development only; rag-chat logs a warning at startup when it is on. |
+| `DEV_AUTH_BYPASS` | rag-chat | `0` | **`1` disables authentication.** Every request is accepted as `DEV_DEFAULT_USER`, or as an `X-Dev-User` listed in `DEV_AUTH_USERS` (any other `X-Dev-User` is a 403). Local development only; rag-chat logs a warning at startup when it is on. Ignored (an error is logged) when `CF_ACCESS_TEAM_DOMAIN` or `CF_ACCESS_AUD` is set. |
 | `CF_ACCESS_TEAM_DOMAIN` | rag-chat | (empty) | Cloudflare Access team domain (e.g. `myteam.cloudflareaccess.com`). With `CF_ACCESS_AUD`, enables Access identity: the Access JWT is verified against this team's certs. Empty = Access tokens refused. |
 | `CF_ACCESS_AUD` | rag-chat | (empty) | Application Audience (AUD) tag of the Access app; the JWT's `aud` must contain it. |
 | `DEV_DEFAULT_USER` | rag-chat | `dev@example.com` | User id when bypassing auth without `X-Dev-User` |
@@ -18,7 +18,7 @@ Every service reads its settings from environment variables, which compose passe
 | `CF_TUNNEL_TOKEN` | cloudflared | (empty) | Only needed with `--profile cloud` |
 | `BIND_ADDR`, `*_BIND_IP` | compose | `127.0.0.1` | Host interface for published ports (`RAG_CHAT_BIND_IP`, `RAG_INGEST_BIND_IP`, …). Ollama ignores `BIND_ADDR`: only `OLLAMA_BIND_IP` exposes it |
 
-Some rag-chat APIs are unauthenticated: guard, `/metrics`, and the read-only and generative voice, pipeline and repair calls. Destructive and git actions (clone delete, label replace, repair `apply`/`git_ops`) require auth. See [api.md](api.md#authentication). Binding rag-chat beyond loopback exposes the open routes.
+Every generative, cost-bearing or state-changing rag-chat route requires auth: guard checks, voice synthesis/transcription/analysis and clone listing, the pipeline stages and `classify`, and every repair run and job lookup. Only health and status reads stay open: `/health`, `/models`, `/metrics` (for the Prometheus scrape; keep it off the public tunnel), `/api/guard/categories`, `/api/guard/policy`, `/api/voice/engines`, `/api/pipeline/status`, `GET /api/pipeline/labels` and the UI HTML pages. See [api.md](api.md#authentication).
 
 ## rag-chat: chat and RAG
 

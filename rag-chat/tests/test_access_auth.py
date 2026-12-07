@@ -122,6 +122,46 @@ class AccessAuthTest(unittest.TestCase):
             r = self._get(**{"Cf-Access-Jwt-Assertion": _token()})
             self.assertEqual(r.json(), {"user": "alice@example.com", "via": "access"})
 
+    def test_certs_fetch_failure_is_a_401_not_a_500(self) -> None:
+        # PyJWT wraps URL errors, but not e.g. a JWKS body that isn't JSON or a socket error.
+        for exc in (ValueError("Expecting value: line 1 column 1"), ConnectionResetError("reset")):
+            class _BrokenJwks:
+                def get_signing_key_from_jwt(self, token, exc=exc):
+                    raise exc
+
+            with self.subTest(exc=type(exc).__name__), \
+                    patch.object(auth, "_jwks_client", lambda team: _BrokenJwks()):
+                client = TestClient(self.client.app, raise_server_exceptions=False)
+                r = client.get("/me", headers={"Cf-Access-Jwt-Assertion": _token()})
+                self.assertEqual(r.status_code, 401)
+
+
+class DevBypassWithAccessTest(unittest.TestCase):
+    """DEV_AUTH_BYPASS is ignored (with an error log) on an instance configured for Access."""
+
+    def test_bypass_is_ignored_when_access_is_configured(self) -> None:
+        from app.config import _resolve_dev_bypass
+
+        for team, aud in ((TEAM, AUD), (TEAM, ""), ("", AUD)):
+            with self.subTest(team=team, aud=aud), self.assertLogs("rag-chat", level="ERROR"):
+                self.assertFalse(_resolve_dev_bypass(True, team, aud))
+
+    def test_bypass_stands_without_access(self) -> None:
+        from app.config import _resolve_dev_bypass
+
+        self.assertTrue(_resolve_dev_bypass(True, "", ""))
+        self.assertFalse(_resolve_dev_bypass(False, TEAM, AUD))
+
+    def test_config_wires_the_check(self) -> None:
+        import os
+        import subprocess
+        import sys
+
+        env = {**os.environ, "DEV_AUTH_BYPASS": "1", "CF_ACCESS_TEAM_DOMAIN": TEAM, "CF_ACCESS_AUD": AUD}
+        out = subprocess.run([sys.executable, "-c", "import app.config as c; print(c.DEV_AUTH_BYPASS)"],
+                             env=env, capture_output=True, text=True, check=True)
+        self.assertEqual(out.stdout.strip(), "False")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -313,7 +313,9 @@ class ResolvedHostTests(unittest.TestCase):
         from fastapi import FastAPI
         from fastapi.testclient import TestClient
 
+        from app.auth import require_user
         from app.db import get_db
+        from app.models.schemas import AuthContext
         from app.routers import repair as repair_router
 
         async def no_db():
@@ -329,6 +331,7 @@ class ResolvedHostTests(unittest.TestCase):
         app = FastAPI()
         app.include_router(repair_router.router)
         app.dependency_overrides[get_db] = no_db
+        app.dependency_overrides[require_user] = lambda: AuthContext(user_id="test", via="dev")
         self.client = TestClient(app)
         for p in (
             patch.object(multi_model, "_generate", fake_generate),

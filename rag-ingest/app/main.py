@@ -3,7 +3,8 @@
 POST /ingest verifies the HMAC-SHA256 signature (X-Timestamp/X-Nonce/X-Signature,
 INGEST_SHARED_SECRET) with replay protection via a SQLite or Redis nonce store,
 optionally decrypts a Fernet envelope, then chunks, embeds and upserts the docs into
-Qdrant. Also serves /health, a /ui/ingest test page and Prometheus metrics.
+Qdrant. Also serves /health and Prometheus metrics. There is no browser ingest form: signing needs
+the shared secret, which never belongs in a page.
 """
 
 import base64
@@ -14,14 +15,13 @@ import logging
 import os
 import time
 from contextlib import asynccontextmanager
-from textwrap import dedent
 from typing import Any, Dict, Literal, Optional
 
 from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from fastapi import FastAPI, Header, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from app.gpu_lease import OllamaLeaseUnavailable, PriorityMiddleware
@@ -258,250 +258,6 @@ def health():
             # Not ready: every signed request would be refused, so keep it out of rotation.
             return JSONResponse({**body, "ok": False, "nonce_store_reachable": False}, status_code=503)
     return body
-
-
-@app.get("/ui/ingest", response_class=HTMLResponse)
-def ingest_ui():
-    html = dedent(
-        """
-            <!doctype html>
-            <html>
-            <head>
-              <meta charset="utf-8" />
-              <title>rag-ingest UI</title>
-              <style>
-                :root {
-                  --bg: #0f172a;
-                  --card: #0b1221;
-                  --card-2: #10182b;
-                  --accent: #38bdf8;
-                  --accent-2: #6366f1;
-                  --text: #e5e7eb;
-                  --muted: #94a3b8;
-                  --border: #1f2937;
-                }
-                body {
-                  font-family: "Inter", system-ui, -apple-system, sans-serif;
-                  background: radial-gradient(circle at 20% 20%, rgba(56,189,248,0.08), transparent 25%),
-                              radial-gradient(circle at 80% 0%, rgba(99,102,241,0.08), transparent 30%),
-                              var(--bg);
-                  color: var(--text);
-                  min-height: 100vh;
-                  margin: 0;
-                  display: flex;
-                  align-items: flex-start;
-                  justify-content: center;
-                  padding: 48px 16px 64px;
-                }
-                .card {
-                  width: min(960px, 100%);
-                  background: linear-gradient(180deg, var(--card-2), var(--card));
-                  border: 1px solid var(--border);
-                  border-radius: 16px;
-                  box-shadow: 0 20px 60px rgba(0,0,0,0.35);
-                  padding: 28px;
-                }
-                h1 {
-                  margin-top: 0;
-                  margin-bottom: 8px;
-                  font-size: 24px;
-                  letter-spacing: 0.2px;
-                }
-                p.sub {
-                  margin-top: 0;
-                  margin-bottom: 20px;
-                  color: var(--muted);
-                }
-                label {
-                  display: block;
-                  font-weight: 600;
-                  margin-bottom: 6px;
-                }
-                textarea, input, button {
-                  width: 100%;
-                  font: inherit;
-                  border-radius: 10px;
-                  border: 1px solid var(--border);
-                  background: #0b1221;
-                  color: var(--text);
-                  padding: 10px 12px;
-                  box-sizing: border-box;
-                }
-                textarea {
-                  min-height: 170px;
-                  resize: vertical;
-                }
-                button {
-                  width: auto;
-                  padding: 10px 16px;
-                  border: none;
-                  background: linear-gradient(90deg, var(--accent), var(--accent-2));
-                  color: #0b1020;
-                  font-weight: 700;
-                  cursor: pointer;
-                  transition: transform 120ms ease, box-shadow 120ms ease, opacity 120ms ease;
-                  box-shadow: 0 8px 20px rgba(56,189,248,0.25);
-                }
-                button:hover {
-                  transform: translateY(-1px);
-                  opacity: 0.95;
-                }
-                .row { margin-bottom: 16px; }
-                .note { color: var(--muted); font-size: 13px; }
-                pre {
-                  white-space: pre-wrap;
-                  word-break: break-word;
-                  padding: 14px;
-                  background: #0b1221;
-                  border: 1px solid var(--border);
-                  border-radius: 12px;
-                  min-height: 80px;
-                }
-              </style>
-            </head>
-            <body>
-              <div class="card">
-                <h1>rag-ingest</h1>
-                <p class="sub">Client-side signed ingestion. Keep this UI behind trusted access. Using embed model: __EMBED_MODEL__. Encryption required: __REQ_ENC__.</p>
-                <div class="row">
-                  <label>Shared secret</label>
-                  <input id="secret" type="password" />
-                </div>
-                <div class="row">
-                  <label>Document ID</label>
-                  <input id="docId" placeholder="doc-1" />
-                </div>
-                <div class="row">
-                  <label>Source</label>
-                  <input id="source" placeholder="demo" />
-                </div>
-                <div class="row">
-                  <label>Tags (comma separated)</label>
-                  <input id="tags" placeholder="example,tag2" />
-                </div>
-                <div class="row">
-                  <label>Text</label>
-                  <textarea id="text" placeholder="Document text to ingest..."></textarea>
-                </div>
-                <button id="send">Send</button>
-                <div class="row" style="margin-top:18px;">
-                  <h3 style="margin:0 0 8px;">Response</h3>
-                  <pre id="out">—</pre>
-                </div>
-              </div>
-              <script>
-                const enc = new TextEncoder();
-                const outEl = document.getElementById("out");
-                const REQUIRE_ENCRYPTION = __REQ_ENC_BOOL__;
-                const sendBtn = document.getElementById("send");
-                const inputs = Array.from(document.querySelectorAll("input, textarea, button"));
-
-                if (REQUIRE_ENCRYPTION) {
-                  outEl.textContent = "UI disabled: this form only works when INGEST_REQUIRE_ENCRYPTION=0. Use a client that sends an encrypted envelope (token) when encryption is required.";
-                  sendBtn.disabled = true;
-                  inputs.forEach((el) => {
-                    if (el !== outEl) el.disabled = true;
-                  });
-                }
-
-                function hex(buffer) {
-                  return Array.from(new Uint8Array(buffer)).map(b => b.toString(16).padStart(2, "0")).join("");
-                }
-
-                async function sha256Hex(data) {
-                  const hash = await crypto.subtle.digest("SHA-256", data);
-                  return hex(hash);
-                }
-
-                async function hmacHex(secret, data) {
-                  // Server derives the HMAC key as SHA256(secret); mirror that here.
-                  const secretHash = await crypto.subtle.digest("SHA-256", enc.encode(secret));
-                  const key = await crypto.subtle.importKey(
-                    "raw",
-                    secretHash,
-                    { name: "HMAC", hash: "SHA-256" },
-                    false,
-                    ["sign"]
-                  );
-                  const sig = await crypto.subtle.sign("HMAC", key, data);
-                  return hex(sig);
-                }
-
-                function randomHex(bytes) {
-                  const arr = new Uint8Array(bytes);
-                  crypto.getRandomValues(arr);
-                  return hex(arr);
-                }
-
-                async function send() {
-                  if (REQUIRE_ENCRYPTION) {
-                    outEl.textContent = "UI disabled: set INGEST_REQUIRE_ENCRYPTION=0 to use this page, or send an encrypted envelope with your own client.";
-                    return;
-                  }
-                  const secret = document.getElementById("secret").value.trim();
-                  const docId = document.getElementById("docId").value.trim() || "doc-1";
-                  const source = document.getElementById("source").value.trim() || null;
-                  const tagsRaw = document.getElementById("tags").value.trim();
-                  const text = document.getElementById("text").value.trim();
-                  if (!secret) {
-                    outEl.textContent = "Shared secret required.";
-                    return;
-                  }
-                  if (!text) {
-                    outEl.textContent = "Text is required.";
-                    return;
-                  }
-                  const tags = tagsRaw ? tagsRaw.split(",").map(t => t.trim()).filter(Boolean) : [];
-                  const payload = { docs: [{ id: docId, text, meta: { source } }], source, tags };
-
-                  // Plaintext only: envelopes (INGEST_REQUIRE_ENCRYPTION=1) need your own client.
-                  const bodyStr = JSON.stringify(payload);
-
-                  const bodyBytes = enc.encode(bodyStr);
-                  const bodyHash = await sha256Hex(bodyBytes);
-                  const ts = Math.floor(Date.now() / 1000).toString();
-                  const nonce = randomHex(16);
-                  const msg = enc.encode(`${ts}.${nonce}.${bodyHash}`);
-                  const sig = await hmacHex(secret, msg);
-
-                  outEl.textContent = "Sending...";
-                  try {
-                    const r = await fetch("/ingest", {
-                      method: "POST",
-                      headers: {
-                        "Content-Type": "application/json",
-                        "Accept": "application/json",
-                        "X-Timestamp": ts,
-                        "X-Nonce": nonce,
-                        "X-Signature": sig,
-                      },
-                      body: bodyStr,
-                    });
-                    const txt = await r.text();
-                    try {
-                      const data = JSON.parse(txt);
-                      outEl.textContent = JSON.stringify(data, null, 2);
-                    } catch (e) {
-                      outEl.textContent = txt;
-                    }
-                  } catch (e) {
-                    outEl.textContent = "Error: " + e;
-                  }
-                }
-
-                document.getElementById("send").addEventListener("click", send);
-                document.getElementById("text").addEventListener("keydown", (e) => {
-                  if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) send();
-                });
-              </script>
-            </body>
-            </html>
-            """
-    )
-    html = html.replace("__EMBED_MODEL__", EMBED_MODEL)
-    html = html.replace("__REQ_ENC__", "enabled" if REQUIRE_ENCRYPTION else "disabled")
-    html = html.replace("__REQ_ENC_BOOL__", "true" if REQUIRE_ENCRYPTION else "false")
-    return HTMLResponse(html)
 
 
 async def _signed_json(request: Request, x_timestamp: str, x_nonce: str, x_signature: str) -> Dict[str, Any]:

@@ -272,10 +272,12 @@ class RepairEndpointTests(unittest.TestCase):
         async def no_db():
             yield None
 
-        async def fake_user(request, db):
-            return AuthContext(user_id="test", via="dev")
+        from app.auth import require_user
 
         app.dependency_overrides[get_db] = no_db
+        # Every repair route needs a user: stand one in through the dependency the routes
+        # declare (patching the module attribute wouldn't reach Depends()).
+        app.dependency_overrides[require_user] = lambda: AuthContext(user_id="test", via="dev")
         self.client = TestClient(app)
         self.prompts: list[str] = []
 
@@ -287,7 +289,6 @@ class RepairEndpointTests(unittest.TestCase):
             patch.object(multi_model, "_generate", fake_generate),
             patch.object(repair_router, "AUDIT_API_URL", ""),
             patch.object(repair_router, "QDRANT_URL", ""),
-            patch.object(repair_router, "require_user", fake_user),
             patch.object(repair_router, "AUDIT_API_ALLOWED_HOSTS", "audit.test:8765"),
             patch.object(url_policy, "_resolve", _fake_resolve),
         ]
@@ -516,7 +517,7 @@ class RepairEndpointTests(unittest.TestCase):
 
         async def scenario():
             resp = await self.router_mod.run_repair(
-                Req(repo="argus-cortex", diff="--- a\n+++ b\n", validate_tests=False), None, None)
+                Req(repo="argus-cortex", diff="--- a\n+++ b\n", validate_tests=False))
             it = resp.body_iterator
             first = await it.__anext__()
             job_id = json.loads(first.split("data:", 1)[1])["job_id"]
@@ -589,7 +590,7 @@ if __name__ == "__main__":
 
 
 class RepairAuthGateTest(unittest.TestCase):
-    """apply / git_ops need an authenticated caller; read-only runs stay open."""
+    """Every repair run (read-only ones too) and the job lookup need an authenticated caller."""
 
     def setUp(self) -> None:
         from fastapi import FastAPI
@@ -643,9 +644,24 @@ class RepairAuthGateTest(unittest.TestCase):
                                  headers={"Cf-Access-Authenticated-User-Email": "ops@example.com"})
             self.assertEqual(r.status_code, 401)
 
-    def test_read_only_runs_stay_open(self) -> None:
-        self.assertEqual(self._run(mode="review").status_code, 200)
-        self.assertEqual(self._run(git_ops={"enabled": False}).status_code, 200)
+    def test_read_only_runs_require_auth(self) -> None:
+        # Read-only runs still drive the LLM loop, search the private code index and fetch
+        # from audit hosts, so they need a user too.
+        with patch.object(multi_model, "_generate") as generate:
+            self.assertEqual(self._run(mode="review").status_code, 401)
+            self.assertEqual(self._run(git_ops={"enabled": False}).status_code, 401)
+            self.assertEqual(self._run(pack_id="ext-retry-core-001").status_code, 401)
+            generate.assert_not_called()
+
+    def test_job_lookup_requires_auth(self) -> None:
+        self.assertEqual(self.client.get("/api/repair/jobs/abc").status_code, 401)
+
+    def test_read_only_run_passes_with_a_user(self) -> None:
+        from app import auth
+
+        with patch.object(auth, "DEV_AUTH_BYPASS", True):
+            self.assertEqual(self._run(mode="review").status_code, 200)
+            self.assertEqual(self.client.get("/api/repair/jobs/missing").status_code, 404)
 
 
 class AuditUrlPolicyTests(unittest.TestCase):
