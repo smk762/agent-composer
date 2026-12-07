@@ -182,6 +182,15 @@ class ExtraResidentsTest(unittest.TestCase):
         )
         self.assertEqual(_parse_residents(""), {})
 
+    def test_a_comma_inside_a_url_drops_the_entry_rather_than_truncating_it(self) -> None:
+        # pack 73978f06a9: "x=http://host/p?a=1" must not survive as x's URL.
+        from app.config import _parse_residents
+
+        self.assertEqual(
+            _parse_residents("x=http://host/p?a=1,b=2,y=http://y:1"),
+            {"y": "http://y:1"},
+        )
+
     def test_extras_join_the_gateway_and_backends_win_on_a_clash(self) -> None:
         extras = {"tts": "http://tts:8031/", "modernbert": "http://elsewhere:1"}
         with patch.object(runtime, "RUNTIME_EXTRA_RESIDENTS", extras), \

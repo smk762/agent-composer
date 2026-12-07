@@ -118,18 +118,30 @@ RESIDENT_ADMIN_TIMEOUT = float(os.getenv("RESIDENT_ADMIN_TIMEOUT", "300"))
 
 
 def _parse_residents(raw: str) -> dict[str, str]:
-    """``name=url,name=url`` → {name: url}; blank or malformed entries are skipped (logged)."""
+    """``name=url,name=url`` → {name: url}; blank or malformed entries are skipped (logged).
+
+    A malformed piece right after an entry most likely means that entry's URL held a comma
+    (``x=http://h/p?a=1,b=2``): the entry is dropped too, never kept cut short at the comma.
+    """
+    log = logging.getLogger("rag-chat")
     out: dict[str, str] = {}
+    prev = None  # the entry just parsed, while the next piece could be the rest of its URL
     for item in raw.split(","):
         item = item.strip()
         if not item:
+            prev = None
             continue
         name, sep, url = item.partition("=")
         name, url = name.strip().lower(), url.strip()
         if not sep or not name or not url.startswith(("http://", "https://")):
-            logging.getLogger("rag-chat").warning("RUNTIME_EXTRA_RESIDENTS: ignoring %r (want name=http(s)://...)", item)
+            log.warning("RUNTIME_EXTRA_RESIDENTS: ignoring %r (want name=http(s)://...)", item)
+            if prev is not None:
+                log.warning("RUNTIME_EXTRA_RESIDENTS: ignoring %r too: its URL may hold a comma", prev)
+                out.pop(prev, None)
+                prev = None
             continue
         out[name] = url
+        prev = name
     return out
 
 
