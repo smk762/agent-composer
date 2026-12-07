@@ -295,10 +295,14 @@ services:
       # validate_patch, and git ops.  Routed via host.docker.internal because
       # audit-api lives in a separate Docker network (ai-code-auditor_default).
       - AUDIT_API_URL=${AUDIT_API_URL:-http://host.docker.internal:8765}
+      # Read only for in-place apply (apply: true). This is a host path: the container sees it
+      # (and the repo checkouts it lists) only if you mount them at the same paths; otherwise
+      # an apply fails with "no local checkout" and nothing is written.
       - ECOSYSTEM_CONFIG_PATH=${ECOSYSTEM_CONFIG_PATH:-/home/smk/ai-code-auditor/config/ecosystem.yaml}
       # Base URL for pack_id-driven repairs (GET /audit/packs/{id}); empty falls back to AUDIT_API_URL.
       - AI_AUDIT_PUBLIC_BASE_URL=${AI_AUDIT_PUBLIC_BASE_URL:-}
-      # Extra audit API origins a repair request may name (host or host:port, comma-separated; * = any).
+      # Extra audit API origins a repair request may name (host or host:port, comma-separated;
+      # no wildcard: * is ignored). Hosts listed here receive AI_AUDIT_API_TOKEN: name only audit APIs you trust.
       - AUDIT_API_ALLOWED_HOSTS=${AUDIT_API_ALLOWED_HOSTS:-}
       - AI_AUDIT_API_TOKEN=${AI_AUDIT_API_TOKEN:-}
       # Voice services. STT is Whisper; TTS is a registry of selectable engines.

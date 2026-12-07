@@ -105,22 +105,34 @@ def _bullets(items: list[str]) -> str:
     return text
 
 
+def _section(pack: dict[str, Any], key: str) -> dict[str, Any]:
+    """``pack[key]`` when it is an object; anything else (a drifted schema) reads as empty."""
+    value = pack.get(key)
+    return value if isinstance(value, dict) else {}
+
+
+def _one_line(value: Any) -> str:
+    """*value* as one line: newlines and other control characters collapse to spaces, so a
+    field can't open a heading or bullet of its own in the markdown block."""
+    return " ".join("".join(c if c.isprintable() else " " for c in str(value)).split())
+
+
 def build_pack_block(pack: dict[str, Any], brief: str = "") -> PackContext:
     """Render the repair-context block from a pack JSON dict (+ optional brief)."""
-    narrative = pack.get("narrative") or {}
-    repo = pack.get("repo") or {}
-    loc = pack.get("location") or {}
-    verify = pack.get("verification") or {}
-    governance = pack.get("governance") or {}
-    priority = pack.get("priority") or {}
+    narrative = _section(pack, "narrative")
+    repo = _section(pack, "repo")
+    loc = _section(pack, "location")
+    verify = _section(pack, "verification")
+    governance = _section(pack, "governance")
+    priority = _section(pack, "priority")
 
     pack_id = str(pack.get("work_item_id") or "")
-    title = str(narrative.get("title") or pack_id)
-    repo_name = str(repo.get("name") or "")
-    kind = str(pack.get("kind") or "")
-    criteria = _as_str_list(narrative.get("acceptance_criteria"))
+    title = _one_line(narrative.get("title") or pack_id)
+    repo_name = _one_line(repo.get("name") or "")
+    kind = _one_line(pack.get("kind") or "")
+    criteria = [_one_line(c) for c in _as_str_list(narrative.get("acceptance_criteria"))]
     commands = _as_str_list(verify.get("suggested_test_commands"))
-    constraints = _as_str_list(governance.get("architecture_rules_hit"))
+    constraints = [_one_line(c) for c in _as_str_list(governance.get("architecture_rules_hit"))]
 
     where = str(loc.get("file_path") or "")
     if where and loc.get("line"):
@@ -137,16 +149,16 @@ def build_pack_block(pack: dict[str, Any], brief: str = "") -> PackContext:
     if kind:
         lines.append(f"- **kind:** {kind}")
     if priority.get("severity"):
-        lines.append(f"- **severity:** {priority['severity']}")
+        lines.append(f"- **severity:** {_one_line(priority['severity'])}")
     if pack.get("status"):
-        lines.append(f"- **status:** {pack['status']}")
+        lines.append(f"- **status:** {_one_line(pack['status'])}")
     if repo_name:
         lines.append(f"- **repo:** {repo_name}")
     if where:
         lines.append(f"- **location:** {_code_span(where)}")
     recommendation = narrative.get("recommendation")
-    if recommendation:
-        lines += ["", "### Recommendation", str(recommendation)[:1_500]]
+    if recommendation:  # free text: fenced, so it can't add sections or bullets of its own
+        lines += ["", "### Recommendation", *_code_fence(str(recommendation)[:1_500])]
 
     lines += [
         "",

@@ -263,7 +263,7 @@ async def _validate_via_tests(
 
         # Skipped (read-only mount, no test runner) → don't penalise
         if data.get("skipped_reason"):
-            log.debug("validate_patch skipped: %s", data["skipped_reason"])
+            log.warning("validate_patch skipped the tests (repo=%s): %s", repo, data["skipped_reason"])
             return True, []
 
         # Patch didn't apply cleanly — this IS a real error to feed back

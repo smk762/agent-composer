@@ -402,10 +402,20 @@ class PinnedTransportTests(unittest.IsolatedAsyncioTestCase):
         async def resolve(host, port):
             return ["169.254.169.254"]
 
-        with patch.object(url_policy, "_resolve", resolve):
+        sent: list[httpx.Request] = []
+
+        def make_pool(*args, **kwargs):  # every connection PinnedTransport would open
+            def handler(request: httpx.Request) -> httpx.Response:
+                sent.append(request)
+                return httpx.Response(200, json={})
+            return httpx.MockTransport(handler)
+
+        with patch.object(url_policy, "_resolve", resolve), \
+                patch.object(url_policy.httpx, "AsyncHTTPTransport", make_pool):
             ctx = await pack_client.fetch_pack_context("pack-x", "http://rebind.example:8765", timeout_s=2)
         self.assertFalse(ctx.ok)
         self.assertIn("link-local", ctx.warning)
+        self.assertEqual(sent, [])  # refused before any request left
 
 
 class PinnedTransportPoolTests(unittest.IsolatedAsyncioTestCase):

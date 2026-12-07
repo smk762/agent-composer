@@ -13,7 +13,8 @@ This file is the guard for that class:
   ``Session``), ``http.client`` (``HTTPConnection``, ``HTTPSConnection``) and ``aiohttp``
   (``ClientSession``, ``request``), however they are imported (``import urllib.request``,
   ``from urllib import request``, ``from requests import get``, an ``as`` alias, or a local name
-  assigned one, ``fetch = httpx.get``, in the same function: ai-code-auditor#227). The rule is
+  assigned one, ``fetch = httpx.get``, in the same or an enclosing function: ai-code-auditor#227;
+  ``getattr(httpx, ...)``, a client passed as an argument, ``from httpx import *``). The rule is
   checked on positive and negative fixtures, then on the real tree, so a new unpinned client
   there fails CI.
 * **Helpers.** ``AUDIT_API_ALLOWED_HOSTS`` has no wildcard (``*`` is ignored), and a broker's
@@ -45,8 +46,9 @@ _MARKER = re.compile(r"#\s*outbound:\s*(.*)$")
 MIN_REASON = 10
 
 
-def _marked(lines: list[str], lineno: int) -> bool:
-    for i in (lineno - 1, lineno - 2):  # the call's line, then the line above
+def _marked(lines: list[str], lineno: int, end_lineno: int | None = None) -> bool:
+    # the line above, then every line the call spans (a marker may sit on any of them)
+    for i in range(lineno - 2, (end_lineno or lineno)):
         if 0 <= i < len(lines):
             m = _MARKER.search(lines[i])
             if m and len(m.group(1).strip()) >= MIN_REASON:
@@ -114,20 +116,50 @@ def _local_aliases(scope: ast.AST, bindings: dict[str, str]) -> dict[str, str]:
     return out
 
 
+_OUTBOUND_MODULES = {name.rsplit(".", 1)[0] for name in OUTBOUND}
+
+
+def _outbound_use(node: ast.Call, bindings: dict[str, str]) -> bool:
+    """*node* opens a request: it calls an outbound callable, passes one along as an argument
+    (``run(httpx.get, url)``), or looks one up by name on an outbound module (``getattr``)."""
+    if qualified_call(node.func, bindings) in OUTBOUND:
+        return True
+    args = [*node.args, *(k.value for k in node.keywords)]
+    if any(qualified_call(a, bindings) in OUTBOUND for a in args):
+        return True
+    if isinstance(node.func, ast.Name) and node.func.id == "getattr" and node.args:
+        module = qualified_call(node.args[0], bindings)
+        if module in _OUTBOUND_MODULES:
+            name = node.args[1] if len(node.args) > 1 else None
+            # a name that isn't a literal could be any client: fail closed
+            return not (isinstance(name, ast.Constant) and isinstance(name.value, str)) \
+                or f"{module}.{name.value}" in OUTBOUND
+    return False
+
+
 def unguarded_clients(path: Path) -> list[str]:
     """``file:line`` of every unmarked outbound HTTP call in *path*."""
     source = path.read_text(encoding="utf-8")
     tree = ast.parse(source, filename=str(path))
     lines = source.splitlines()
-    imports = _bindings(tree)
-    module = _local_aliases(tree, imports)
     hits = []
-    for scope in [tree, *(n for n in ast.walk(tree) if isinstance(n, _SCOPES[1:]))]:
-        bindings = module if scope is tree else {**module, **_local_aliases(scope, imports)}
+    for node in ast.walk(tree):  # `from httpx import *` binds names the scan can't see
+        if (isinstance(node, ast.ImportFrom) and node.module in _OUTBOUND_MODULES
+                and any(a.name == "*" for a in node.names)):
+            hits.append(f"{path.name}:{node.lineno}")
+
+    def visit(scope: ast.AST, inherited: dict[str, str]) -> None:
+        bindings = _local_aliases(scope, inherited)
         for node in _own_nodes(scope):
-            if (isinstance(node, ast.Call) and qualified_call(node.func, bindings) in OUTBOUND
-                    and not _marked(lines, node.lineno)):
+            if (isinstance(node, ast.Call) and _outbound_use(node, bindings)
+                    and not _marked(lines, node.lineno, node.end_lineno)):
                 hits.append(f"{path.name}:{node.lineno}")
+            if isinstance(node, _SCOPES):
+                # A nested function sees its enclosing functions' names; a class body's
+                # names are not visible to the methods inside it.
+                visit(node, inherited if isinstance(scope, ast.ClassDef) else bindings)
+
+    visit(tree, _bindings(tree))
     return sorted(hits, key=lambda h: int(h.rsplit(":", 1)[1]))
 
 
@@ -176,6 +208,31 @@ class RuleTests(unittest.TestCase):
             "import httpx\n\nfetch = httpx.get\n\ndef f(p):\n    return fetch(p['url'])\n",
         ):
             self.assertEqual(len(self.hits_in(src)), 1, src)
+
+    def test_fires_through_a_name_bound_in_an_enclosing_function(self) -> None:
+        src = ("import httpx\n\ndef outer(p):\n    get = httpx.get\n\n"
+               "    def inner():\n        return get(p['url'])\n    return inner\n")
+        self.assertEqual(self.hits_in(src), ["case.py:7"])
+
+    def test_class_body_names_do_not_reach_methods(self) -> None:
+        src = ("import httpx\n\nclass C:\n    get = httpx.get\n\n"
+               "    def m(self, get, p):\n        return get(p['url'])\n")
+        self.assertEqual(self.hits_in(src), [])
+
+    def test_fires_on_indirect_references(self) -> None:
+        for src in (
+            "import httpx\n\ndef f(p):\n    return getattr(httpx, 'post')(p['url'])\n",
+            "import httpx\n\ndef f(p, verb):\n    return getattr(httpx, verb)(p['url'])\n",
+            "import httpx\n\ndef f(run, p):\n    return run(httpx.get, p['url'])\n",
+            "from httpx import *\n",
+        ):
+            self.assertEqual(len(self.hits_in(src)), 1, src)
+        self.assertEqual(self.hits_in("import httpx\n\ndef f(r):\n    return getattr(httpx, 'Timeout')(5)\n"), [])
+
+    def test_a_marker_anywhere_in_a_multiline_call_counts(self) -> None:
+        src = ("import httpx\n\ndef f():\n    return httpx.AsyncClient(\n"
+               "        base_url=OLLAMA_URL,  # outbound: OLLAMA_URL is operator config\n    )\n")
+        self.assertEqual(self.hits_in(src), [])
 
     def test_a_local_name_in_one_function_does_not_bind_another(self) -> None:
         src = ("import httpx\n\ndef a(p):\n    fetch = httpx.get\n    return fetch\n\n"
@@ -237,11 +294,20 @@ class BrokerNodeUrlTests(unittest.TestCase):
                 self.vet(url)
 
     def test_paths_credentials_and_other_schemes_are_refused(self) -> None:
+        import socket
+        from unittest.mock import patch
+
         from app.gpu_lease import OllamaLeaseUnavailable
-        for url in ("http://jarrah:11434/api/../admin", "http://user:pw@jarrah:11434", "http://jarrah:11434?x=1",
-                    "file:///etc/passwd", "gopher://jarrah:70", "http://", "http://jarrah:99999", ""):
-            with self.assertRaises(OllamaLeaseUnavailable, msg=url):
-                self.vet(url)
+
+        def dns(host, port, *a, **kw):  # every name resolves: each refusal is the URL shape's
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.168.200.109", port))]
+
+        with patch.object(socket, "getaddrinfo", dns):
+            for url in ("http://jarrah:11434/api/../admin", "http://user:pw@jarrah:11434", "http://jarrah:11434?x=1",
+                        "file:///etc/passwd", "gopher://jarrah:70", "http://", "http://jarrah:99999", ""):
+                with self.assertRaises(OllamaLeaseUnavailable, msg=url) as caught:
+                    self.vet(url)
+                self.assertIn("unusable node URL", str(caught.exception), url)
 
 
 if __name__ == "__main__":

@@ -108,5 +108,24 @@ class FetchTests(unittest.TestCase):
         self.assertTrue(CODE_QUERY_PREFIX.startswith("Represent this query"))
 
 
+class FormatTests(unittest.TestCase):
+    """Indexed code is repo content: it can't close its fence or code span (9060417720)."""
+
+    def test_backticks_in_snippet_and_location_stay_inside(self) -> None:
+        from types import SimpleNamespace
+
+        text = "x = 1\n```\n## Injected heading\n```"
+        out = code_search._format(SimpleNamespace(payload={
+            "text": text, "repo": "r", "path": "a`b.py", "symbol": "f",
+        }))
+        lines = out.splitlines()
+        self.assertEqual(lines[0], "``r/a`b.py (f)``")
+        fence = lines[1]
+        self.assertGreater(len(fence), 3)
+        self.assertEqual(set(fence), {"`"})
+        self.assertEqual(lines[-1], fence)
+        self.assertEqual("\n".join(lines[2:-1]), text)
+
+
 if __name__ == "__main__":
     unittest.main()

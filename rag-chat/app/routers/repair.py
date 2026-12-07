@@ -124,6 +124,15 @@ async def run_repair(
             if problem:
                 raise HTTPException(status_code=422, detail=problem)
 
+    # With no audit API nothing is validated, so nothing may be written: an apply (or git ops,
+    # which follow one) would land an unchecked patch.
+    if (request.apply or (request.git_ops is not None and request.git_ops.enabled)) \
+            and not (request.audit_api_url or AUDIT_API_URL):
+        raise HTTPException(
+            status_code=422,
+            detail="apply and git_ops need an audit API to validate the patch: set AUDIT_API_URL or send audit_api_url.",
+        )
+
     if not request.diff and not request.compare_branch and not request.pack_id:
         raise HTTPException(
             status_code=422,
@@ -262,7 +271,8 @@ async def run_repair(
                 try:
                     repo_path = await _resolve_repo_path(repo)
                     if repo_path:
-                        apply_inplace(repo_path, accepted_patch)
+                        # git apply runs as a subprocess: keep it off the event loop.
+                        await asyncio.to_thread(apply_inplace, repo_path, accepted_patch)
                         applied = True
                     else:
                         error_msg = f"Patch generated but not applied: no local checkout for {repo!r}"
@@ -562,6 +572,8 @@ async def _run_git_ops(
                     error_parts.append(f"commit failed ({r.status_code}): {r.text[:200]}")
 
             # 3. Push (only attempt when commit succeeded)
+            if git_ops.push and not git_ops.commit:
+                error_parts.append("push skipped: push needs commit enabled (nothing was committed)")
             if git_ops.push and commit_sha:
                 r = await client.post(
                     f"{base}/audit/git/push",
