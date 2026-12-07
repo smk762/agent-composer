@@ -13,11 +13,19 @@ from __future__ import annotations
 import json
 import os
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any, Dict, List
 
 
-CHAT_URL = os.getenv("CHAT_URL", "http://127.0.0.1:9150") + "/chat"
+def _http_url(url: str) -> str:
+    """An operator-supplied endpoint must be http(s): urllib would also open file:// and others."""
+    if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
+        raise SystemExit(f"not an http(s) URL: {url!r}")
+    return url
+
+
+CHAT_URL = _http_url(os.getenv("CHAT_URL", "http://127.0.0.1:9150")) + "/chat"
 API_KEY = os.getenv("RAG_API_KEY") or os.getenv("CHAT_API_KEY", "")
 
 

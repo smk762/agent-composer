@@ -84,6 +84,9 @@ Must support at minimum:
 - `QDRANT_URL` (required; set to `http://<AGENT_HOST>:6333`)
 - `QDRANT_COLLECTION` (default `audit_docs`)
 - `OLLAMA_URL` (required; set to `http://<AGENT_HOST>:11434`)
+  Neither Qdrant nor Ollama authenticates here, and both speak plain http: restrict ports 6333
+  and 11434 to the rag-ingest host (for Docker-published ports, in the DOCKER-USER chain; host
+  INPUT rules don't apply to them), and keep them off untrusted networks.
 - `EMBED_MODEL` (QA profile: `mxbai-embed-large`; must be pulled on Ollama host)
 - `INGEST_CHUNK_SIZE`, `INGEST_CHUNK_OVERLAP`, `INGEST_UPSERT_BATCH_SIZE`
 - `APP_PORT` (default `9050`)

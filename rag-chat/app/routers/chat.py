@@ -7,6 +7,7 @@ and conversation list/create/get/delete routes.
 import asyncio
 import json
 import logging
+import re
 import secrets
 import time
 from datetime import datetime
@@ -48,9 +49,17 @@ def _tool_calls_json(tool_calls: List[Any]) -> Optional[str]:
     return json.dumps([tc.model_dump() if hasattr(tc, "model_dump") else tc for tc in tool_calls])
 
 
+# Embedding-only model families, matched on the model's base name (no namespace, no tag): many of
+# Ollama's embedders (bge-m3, all-minilm, granite-embedding, ...) have no "embed" in the name.
+_EMBED_FAMILY_RE = re.compile(
+    r"embed|(^|[-_.])(bge|minilm|all-minilm|e5|gte|multilingual-e5|paraphrase|snowflake-arctic|"
+    r"arctic-embed|mxbai|jina|nomic-bert|sentence-t5|labse)([-_.]|$)"
+)
+
+
 def _is_chat_model(name: str) -> bool:
-    n = (name or "").lower()
-    return not ("embed" in n or "embedding" in n)
+    base = (name or "").lower().rsplit("/", 1)[-1].split(":", 1)[0]
+    return not _EMBED_FAMILY_RE.search(base)
 
 
 def _uniq_keep_order(items: List[str]) -> List[str]:
@@ -80,6 +89,19 @@ def _model_candidates(requested: str) -> List[str]:
     return _uniq_keep_order([m, f"{m}:latest"])
 
 
+def _json_object(r: httpx.Response, what: str) -> Dict[str, Any]:
+    """A 200 body that must be a JSON object; anything else (a proxy's HTML page, a list) is a
+    502 with the body in the log."""
+    try:
+        data = r.json()
+    except ValueError:
+        data = None
+    if not isinstance(data, dict):
+        log.error("ollama %s returned a body that is not a JSON object: %s", what, (r.text or "")[:500])
+        raise HTTPException(502, "Malformed response from the model backend")
+    return data
+
+
 async def _ollama_tag_names() -> List[str]:
     try:
         async with httpx.AsyncClient(timeout=30) as client:
@@ -91,10 +113,11 @@ async def _ollama_tag_names() -> List[str]:
         # A gateway failure: Ollama's status and body go to the log, not to the client.
         log.error("ollama /api/tags returned %d: %s", r.status_code, (r.text or "")[:500])
         raise HTTPException(502, "Model list backend error")
-    data = r.json() or {}
+    data = _json_object(r, "/api/tags")
+    models = data.get("models")
     names: List[str] = []
-    for m in data.get("models") or []:
-        name = m.get("name")
+    for m in models if isinstance(models, list) else []:
+        name = m.get("name") if isinstance(m, dict) else None
         if isinstance(name, str) and name.strip():
             names.append(name.strip())
     return names
@@ -128,15 +151,22 @@ async def _resolve_model(requested: str) -> str:
 async def ollama_embed(text: str) -> list[float]:
     payload = {"model": EMBED_MODEL, "prompt": text, **ollama_keep_alive()}
     async with ollama_lease(EMBED_MODEL, kind="embed-query", priority="interactive") as base_url:
-        async with httpx.AsyncClient(timeout=OLLAMA_TIMEOUT) as client:
-            r = await client.post(f"{base_url}/api/embeddings", json=payload)
+        try:
+            async with httpx.AsyncClient(timeout=OLLAMA_TIMEOUT) as client:
+                r = await client.post(f"{base_url}/api/embeddings", json=payload)
+        except httpx.HTTPError as e:  # down, refused, timed out: the text names hosts, so log it
+            log.error("ollama embeddings unreachable: %r", e)
+            raise HTTPException(502, "Embedding backend unreachable")
     if r.status_code != 200:
         log.error("ollama embeddings returned %d: %s", r.status_code, (r.text or "")[:500])
         raise HTTPException(502, "Embedding backend error")
-    data = r.json()
-    emb = data.get("embedding")
+    emb = _json_object(r, "/api/embeddings").get("embedding")
     if not isinstance(emb, list) or not emb:
         raise HTTPException(502, "Ollama embeddings returned empty embedding")
+    # bool is an int subclass, but True/False in a vector is malformed data, not a number.
+    if not all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in emb):
+        log.error("ollama embeddings returned non-numeric elements: %s", str(emb[:8])[:200])
+        raise HTTPException(502, "Malformed response from the model backend")
     return [float(x) for x in emb]
 
 
@@ -313,19 +343,21 @@ _persist_tasks: set = set()  # in-flight stream saves (a reference keeps each ta
 
 
 async def _save_stream_turn(db: AsyncSession, conv: Conversation, user_msg: str,
-                            content: str, tool_calls: List[Any]) -> None:
-    """Store a streamed turn (user message + assistant reply). Errors are logged, not raised."""
+                            content: str, tool_calls: List[Any]) -> bool:
+    """Store a streamed turn: the user message, plus the assistant reply when there is one (a
+    stream that failed before any output stores no empty assistant row). Errors are logged, not
+    raised; returns whether the turn was stored."""
     try:
         next_seq = await _next_seq(db, conv.id)
-        db.add_all([
-            Message(conversation_id=conv.id, role="user", content=user_msg, seq=next_seq),
-            Message(
+        rows = [Message(conversation_id=conv.id, role="user", content=user_msg, seq=next_seq)]
+        if content or tool_calls:
+            rows.append(Message(
                 conversation_id=conv.id, role="assistant",
                 content=content or None,
                 tool_calls=_tool_calls_json(tool_calls),
                 seq=next_seq + 1,
-            ),
-        ])
+            ))
+        db.add_all(rows)
         await db.flush()
         if not conv.title:
             conv.title = _derive_title(user_msg)
@@ -337,7 +369,6 @@ async def _save_stream_turn(db: AsyncSession, conv: Conversation, user_msg: str,
         conv.summary = _derive_summary(list(reversed(tail_res.scalars().all())))
         conv.updated_at = datetime.now(tz=UTC)
         await db.commit()
-        await _prune_messages(db, conv.id)
     except Exception as e:
         log.error("chat: stream persist error: %s", e, exc_info=True)
         # A failed flush/commit leaves the session in a failed transaction: roll back so the
@@ -346,10 +377,20 @@ async def _save_stream_turn(db: AsyncSession, conv: Conversation, user_msg: str,
             await db.rollback()
         except Exception as rb:
             log.error("chat: rollback after stream persist error failed: %s", rb)
+        return False
+    try:
+        await _prune_messages(db, conv.id)
+    except Exception as e:  # the turn is stored; trimming old history can wait for the next one
+        log.warning("chat: pruning old messages failed: %s", e)
+        try:
+            await db.rollback()
+        except Exception as rb:
+            log.error("chat: rollback after prune error failed: %s", rb)
+    return True
 
 
 async def _save_stream_turn_detached(conv: Conversation, user_msg: str,
-                                     content: str, tool_calls: List[Any]) -> None:
+                                     content: str, tool_calls: List[Any]) -> bool:
     """``_save_stream_turn`` on a session of its own.
 
     The save runs as a task that can outlive the request (a client disconnect cancels the
@@ -359,9 +400,10 @@ async def _save_stream_turn_detached(conv: Conversation, user_msg: str,
     """
     try:
         async with SessionLocal() as db:
-            await _save_stream_turn(db, await db.merge(conv), user_msg, content, tool_calls)
+            return await _save_stream_turn(db, await db.merge(conv), user_msg, content, tool_calls)
     except Exception as e:  # opening the session or the merge: logged like any persist error
         log.error("chat: stream persist error: %s", e, exc_info=True)
+        return False
 
 
 async def _store_new_conversation(db: AsyncSession, conv: Conversation) -> None:
@@ -586,11 +628,13 @@ async def chat(
                 log.info("chat: stream complete in %.1fs, %d chunks, %d chars, tool_calls=%s",
                           stream_elapsed, chunk_count, len(acc_content), bool(acc_tools))
                 # Saved before [DONE]: clients close the stream as soon as they see it.
-                await asyncio.shield(save_turn())
+                if not await asyncio.shield(save_turn()):
+                    yield f'data: {json.dumps({"error": "The reply could not be saved to the conversation history"})}\n\n'
                 yield 'data: [DONE]\n\n'
             finally:
-                if save is None and (acc_content or acc_tools):
-                    # The client went away mid-stream: keep the part of the reply it was shown.
+                if save is None:
+                    # The client went away mid-stream: keep its message and the part of the reply
+                    # it was shown (none yet: the user message alone).
                     await asyncio.shield(save_turn())
 
         return StreamingResponse(
@@ -652,15 +696,15 @@ async def chat(
         log.error("chat: ollama failed after %.1fs, status=%d tried=%s body=%s",
                   elapsed, r.status_code, tried, (r.text or "")[:500])
         raise HTTPException(502, "Chat backend error")
+    data = _json_object(r, "/api/chat")  # parsed before storing, so a bad body leaves no conversation
     conv.model = model  # the candidate that answered, not the (possibly missing) one requested
     await _store_new_conversation(db, conv)
 
-    data = r.json()
     prompt_tok = data.get("prompt_eval_count", 0)
     compl_tok = data.get("eval_count", 0)
-    log.info("chat: ollama responded in %.1fs, model=%s, prompt_tokens=%d, completion_tokens=%d, tool_calls=%s",
-             elapsed, model, prompt_tok, compl_tok, bool(data.get("message", {}).get("tool_calls")))
-    ollama_msg = data.get("message", {})
+    ollama_msg = data.get("message") if isinstance(data.get("message"), dict) else {}
+    log.info("chat: ollama responded in %.1fs, model=%s, prompt_tokens=%s, completion_tokens=%s, tool_calls=%s",
+             elapsed, model, prompt_tok, compl_tok, bool(ollama_msg.get("tool_calls")))
     content = ollama_msg.get("content")
     tool_calls_raw = ollama_msg.get("tool_calls")
 

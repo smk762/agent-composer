@@ -15,6 +15,13 @@ from app.config import CHAT_MODEL, DEV_AUTH_BYPASS, WHISPER_URL, TTS_URL
 
 router = APIRouter()
 
+
+def js_literal(value) -> str:
+    """``value`` as a JS literal that is safe inside an inline <script>: JSON, with ``<`` escaped so a
+    ``</script>`` in config can't close the block."""
+    return json.dumps(value).replace("<", "\\u003c")
+
+
 # Substrings matched against lowercased Ollama model names (order: most specific first).
 CHAT_MODEL_GUIDE_RULES: list[dict[str, str]] = [
     {
@@ -1146,7 +1153,7 @@ def index_ui():
         {"name": "Whisper STT", "port": 8032, "path": "/docs", "desc": "faster-whisper sidecar."},
         {"name": "XTTS", "port": 8033, "path": "/docs", "desc": "XTTS-v2 TTS / cloning sidecar."},
     ]
-    services_json = json.dumps(services)
+    services_json = js_literal(services)
 
     extra_css = """
     .idx-wrap { display: grid; gap: 22px; }
@@ -1199,8 +1206,8 @@ def index_ui():
 
 @router.get("/ui/chat", response_class=HTMLResponse)
 def chat_ui():
-    guide_rules_json = json.dumps(CHAT_MODEL_GUIDE_RULES)
-    default_guide_json = json.dumps(DEFAULT_CHAT_MODEL_GUIDE)
+    guide_rules_json = js_literal(CHAT_MODEL_GUIDE_RULES)
+    default_guide_json = js_literal(DEFAULT_CHAT_MODEL_GUIDE)
     return HTMLResponse(
         dedent(
             f"""
@@ -1568,9 +1575,9 @@ def chat_ui():
                     const data = await r.json();
                     modelList = (data.models || []).filter(m => !!m);
                   }} catch (e) {{
-                    modelList = ["{CHAT_MODEL}"];
+                    modelList = [{js_literal(CHAT_MODEL)}];
                   }}
-                  if (!modelList.length) modelList = ["{CHAT_MODEL}"];
+                  if (!modelList.length) modelList = [{js_literal(CHAT_MODEL)}];
 
                   if (modelList.length === 1) {{
                     modelEl.style.display = "none";
@@ -1585,7 +1592,7 @@ def chat_ui():
                       opt.textContent = m;
                       modelEl.appendChild(opt);
                     }});
-                    const current = modelList.find(m => m === "{CHAT_MODEL}");
+                    const current = modelList.find(m => m === {js_literal(CHAT_MODEL)});
                     modelEl.value = current || modelList[0];
                   }}
                   renderModelGuide();
@@ -2191,7 +2198,7 @@ def pipeline_ui():
 
     <script>
       const DEV_BYPASS = {"true" if DEV_AUTH_BYPASS else "false"};
-      const DEFAULT_MODEL = "{CHAT_MODEL}";
+      const DEFAULT_MODEL = {js_literal(CHAT_MODEL)};
 
       // ---- auth ----
       function apiHeaders() {{
@@ -2506,6 +2513,12 @@ def pipeline_ui():
         const text = document.getElementById("msgInput").value.trim();
         if (!text) {{ document.getElementById("msgInput").focus(); return; }}
         resetDownstream(1);
+        // The download exports the inputs this run started from, not whatever the form holds later.
+        const c = getSelectedChar();
+        _runData.inputs = {{
+          character: {{name:c.name, persona:c.persona, state:c.state}},
+          turns: getContext(), message: text,
+        }};
         setStageState(1, "running");
         startTimer();
         try {{
@@ -2605,21 +2618,25 @@ def pipeline_ui():
           const reader = r.body.getReader();
           const dec = new TextDecoder();
           let buf = "", streamErr = "", sawDone = false;
+          const handleLine = line => {{
+            const t = line.trim();
+            if (!t || !t.startsWith("data: ")) return;
+            const pl = t.slice(6);
+            if (pl === "[DONE]") {{ sawDone = true; return; }}
+            let c; try {{ c = JSON.parse(pl); }} catch(_) {{ return; }}
+            if (c.error) {{ streamErr = c.error; return; }}
+            if (c.token) {{ prose += c.token; textEl.textContent = prose; }}
+          }};
           while (true) {{
             const {{done, value}} = await reader.read();
             if (done) break;
             buf += dec.decode(value, {{stream:true}});
             const lines = buf.split("\\n"); buf = lines.pop();
-            for (const line of lines) {{
-              const t = line.trim();
-              if (!t || !t.startsWith("data: ")) continue;
-              const pl = t.slice(6);
-              if (pl === "[DONE]") {{ sawDone = true; continue; }}
-              let c; try {{ c = JSON.parse(pl); }} catch(_) {{ continue; }}
-              if (c.error) {{ streamErr = c.error; continue; }}
-              if (c.token) {{ prose += c.token; textEl.textContent = prose; }}
-            }}
+            lines.forEach(handleLine);
           }}
+          // The last line may arrive without a trailing newline: flush the decoder and parse it too.
+          buf += dec.decode();
+          buf.split("\\n").forEach(handleLine);
           // A broken stream is an error, not a shorter answer: don't keep the partial prose. The
           // server always ends with [DONE], so a stream that closed without it was cut short.
           if (!streamErr && !sawDone) streamErr = "The prose stream ended before it finished.";
@@ -2652,12 +2669,12 @@ def pipeline_ui():
 
       // ---- download ----
       function downloadRun() {{
-        const c = getSelectedChar();
+        const inp = _runData.inputs || {{}};
         const blob = new Blob([JSON.stringify({{
           timestamp: new Date().toISOString(),
-          character: {{name:c.name, persona:c.persona, state:c.state}},
-          turns: getContext(),
-          message: document.getElementById("msgInput").value.trim(),
+          character: inp.character || null,
+          turns: inp.turns || [],
+          message: inp.message || "",
           stage1: _runData.stage1||null,
           stage2: _runData.stage2||null,
           stage3: _runData.stage3||null,
@@ -3388,6 +3405,12 @@ def voice_ui():
       });
 
       function transcribeAudio(blob) {
+        // The actions only ever apply to the transcript on screen: drop the previous one first, so a
+        // failed or empty transcription can't leave it sendable.
+        lastTranscript = "";
+        sendToChat.style.display = "none";
+        sendToTts.style.display = "none";
+        copyBtn.style.display = "none";
         const fd = new FormData();
         fd.append("audio", blob, "recording.webm");
         const t0 = performance.now();
@@ -3473,6 +3496,14 @@ def voice_ui():
           });
       }
 
+      // Blob URLs made here for live-synth WAVs: revoked when the list is cleared, so each run
+      // doesn't keep its whole WAV alive for the life of the page.
+      const blobUrls = [];
+      function clearAudioList() {
+        blobUrls.splice(0).forEach(u => URL.revokeObjectURL(u));
+        audioList.innerHTML = "";
+      }
+
       function addAudioItem(audioUrl, text, idx) {
         const div = document.createElement("div");
         div.className = "audio-item";
@@ -3505,7 +3536,7 @@ def voice_ui():
         if (!payload || !payload.text) return;
         synthBtn.disabled = true;
         ttsStatus.textContent = "Synthesising...";
-        audioList.innerHTML = "";
+        clearAudioList();
         fetch("/api/voice/synthesise", {
           method: "POST",
           headers: authHeaders({ "Content-Type": "application/json" }),
@@ -3552,7 +3583,7 @@ def voice_ui():
         if (!payload || !payload.text) return;
         synthLiveBtn.disabled = true;
         ttsStatus.textContent = "Connecting...";
-        audioList.innerHTML = "";
+        clearAudioList();
 
         const AC = window.AudioContext || window.webkitAudioContext;
         const ctx = new AC();
@@ -3564,6 +3595,7 @@ def voice_ui():
         let leftover = new Uint8Array(0);
         let nextTime = ctx.currentTime + 0.08;
         let sr = 24000;
+        let reader = null, finished = false;
 
         try {
           const resp = await fetch("/api/voice/synthesise/pcm", {
@@ -3577,11 +3609,11 @@ def voice_ui():
             throw new Error(msg);
           }
           sr = parseInt(resp.headers.get("X-Sample-Rate") || "24000", 10) || 24000;
-          const reader = resp.body.getReader();
+          reader = resp.body.getReader();
 
           while (true) {
             const { done, value } = await reader.read();
-            if (done) break;
+            if (done) { finished = true; break; }
             const merged = new Uint8Array(leftover.length + value.length);
             merged.set(leftover, 0);
             merged.set(value, leftover.length);
@@ -3611,11 +3643,14 @@ def voice_ui():
           ttsStatus.textContent = "Live complete — first audio " + (firstAt || "?") + "s, " + dur + "s total";
           if (collected.length) {
             const url = URL.createObjectURL(floatChunksToWav(collected, sr));
+            blobUrls.push(url);
             addAudioItem(url, "Live stream (" + dur + "s)", null);
           }
         } catch (err) {
           ttsStatus.textContent = "Error: " + err.message;
         } finally {
+          // A stream that failed midway is cancelled, so its HTTP response doesn't stay open.
+          if (reader && !finished) reader.cancel().catch(() => {});
           synthLiveBtn.disabled = false;
           const remainMs = Math.max(0, (nextTime - ctx.currentTime) * 1000 + 500);
           setTimeout(() => { try { ctx.close(); } catch (e) {} }, remainMs);
@@ -3627,7 +3662,7 @@ def voice_ui():
         if (!payload || !payload.text) return;
         synthStreamBtn.disabled = true;
         ttsStatus.textContent = "Streaming synthesis...";
-        audioList.innerHTML = "";
+        clearAudioList();
 
         const audioQueue = [];
         let currentAudio = null;
@@ -4347,12 +4382,19 @@ def voice_clone_ui():
         return p;
       }
 
+      // Blob URLs of live-test WAVs: revoked when the tester list is cleared.
+      const testBlobUrls = [];
+      function clearTestAudio() {
+        testBlobUrls.splice(0).forEach(u => URL.revokeObjectURL(u));
+        testAudio.innerHTML = "";
+      }
+
       testBtn.addEventListener("click", async () => {
         const p = testPayload();
         if (!p) return;
         testBtn.disabled = true;
         testStatus.textContent = "Synthesising…";
-        testAudio.innerHTML = "";
+        clearTestAudio();
         try {
           const r = await fetch("/api/voice/synthesise", {
             method: "POST", headers: Object.assign({ "Content-Type": "application/json" }, authHeaders()), body: JSON.stringify(p),
@@ -4387,23 +4429,24 @@ def voice_clone_ui():
         if (!p) return;
         testLiveBtn.disabled = true;
         testStatus.textContent = "Connecting…";
-        testAudio.innerHTML = "";
+        clearTestAudio();
         const AC = window.AudioContext || window.webkitAudioContext;
         const ctx = new AC();
         try { await ctx.resume(); } catch (e) {}
         const t0 = performance.now();
         let firstAt = null, leftover = new Uint8Array(0), nextTime = ctx.currentTime + 0.08, sr = 24000;
         const collected = [];
+        let reader = null, finished = false;
         try {
           const resp = await fetch("/api/voice/synthesise/pcm", {
             method: "POST", headers: Object.assign({ "Content-Type": "application/json" }, authHeaders()), body: JSON.stringify(p),
           });
           if (!resp.ok) { let m = "HTTP " + resp.status; try { m = (await resp.text()) || m; } catch (e) {} throw new Error(m); }
           sr = parseInt(resp.headers.get("X-Sample-Rate") || "24000", 10) || 24000;
-          const reader = resp.body.getReader();
+          reader = resp.body.getReader();
           while (true) {
             const { done, value } = await reader.read();
-            if (done) break;
+            if (done) { finished = true; break; }
             const merged = new Uint8Array(leftover.length + value.length);
             merged.set(leftover, 0); merged.set(value, leftover.length);
             const usable = merged.length - (merged.length % 4);
@@ -4426,12 +4469,18 @@ def voice_clone_ui():
           if (collected.length) {
             const div = document.createElement("div");
             div.className = "audio-item";
-            div.innerHTML = '<audio controls src="' + URL.createObjectURL(floatChunksToWav(collected, sr)) + '"></audio>';
+            const audio = document.createElement("audio");
+            audio.controls = true;
+            audio.src = URL.createObjectURL(floatChunksToWav(collected, sr));
+            testBlobUrls.push(audio.src);
+            div.appendChild(audio);
             testAudio.prepend(div);
           }
         } catch (err) {
           testStatus.textContent = "Error: " + err.message;
         } finally {
+          // A stream that failed midway is cancelled, so its HTTP response doesn't stay open.
+          if (reader && !finished) reader.cancel().catch(() => {});
           testLiveBtn.disabled = false;
           const remainMs = Math.max(0, (nextTime - ctx.currentTime) * 1000 + 500);
           setTimeout(() => { try { ctx.close(); } catch (e) {} }, remainMs);

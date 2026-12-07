@@ -68,16 +68,21 @@ class PrefixTests(unittest.TestCase):
         client = em.OllamaEmbeddingClient(prefix="search_document: ")
         with mock.patch.object(em, "EMBED_MAX_CHARS", 0), mock.patch.object(em, "EMBED_MIN_CHARS", 10):
             asyncio.run(client._embed_one(c, "y" * 100))
+        self.assertGreater(len(c.prompts), 1)  # the first prompt (117 chars) overflowed and was shrunk
         self.assertTrue(all(p.startswith("search_document: ") for p in c.prompts))
         self.assertLessEqual(len(c.prompts[-1]), 60)
 
 
 class Embedder:
+    """Records what it was asked to embed, so tests can check the sync sends the clean stored text."""
+
     def __init__(self):
         self.calls = 0
+        self.received = []  # (profile, texts) per call
 
     async def embed(self, texts, profile="text"):
         self.calls += len(texts)
+        self.received.append((profile, list(texts)))
         return SimpleNamespace(vectors=[[1.0, float(len(t) % 5), 0.5] for t in texts],
                                truncated=[False] * len(texts), dim=3)
 
@@ -123,6 +128,9 @@ class ReembedSyncTests(unittest.TestCase):
         self.assertEqual({p["embedder"] for p in dst.values()}, {em.text_embedder_label("nomic")})
         self.assertEqual(sorted(p["doc_id"] for p in dst.values()), ["a", "b"])
         self.assertNotIn("search_document", "".join(p["text"] for p in dst.values()))  # text stays clean
+        # The injected embedder gets the stored text as is; the prefix is the default client's job.
+        self.assertEqual(sorted(t for _, texts in self.emb.received for t in texts), sorted([p["text"] for p in dst.values()]))
+        self.assertEqual({profile for profile, _ in self.emb.received}, {"text"})
 
         r = self.sync()
         self.assertEqual((r["embed"], r["payload_only"], r["delete"], self.emb.calls), (0, 0, 0, 0))
@@ -133,6 +141,11 @@ class ReembedSyncTests(unittest.TestCase):
         r = self.sync()
         self.assertEqual((r["embed"], r["delete"]), (2, 2))  # new b and c; old b and a gone
         self.assertEqual(sorted(p["text"] for p in self.dst().values()), ["beta v2", "gamma"])
+
+    def test_default_embedder_uses_the_scheme_prefix(self):
+        with mock.patch.object(reembed, "OllamaEmbeddingClient", return_value=Embedder()) as cls:
+            asyncio.run(reembed.sync(ip.QDRANT_COLLECTION, "v2", scheme="nomic", client=self.q, log=lambda *_: None))
+        cls.assert_called_once_with(prefix="search_document: ")
 
     def test_payload_only_change_is_not_re_embedded(self):
         self.sync()

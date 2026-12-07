@@ -24,6 +24,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -101,6 +102,13 @@ def parse_exts(spec: str) -> set[str]:
     return {s if s.startswith(".") else f".{s}" for s in (e.strip() for e in spec.split(",")) if s}
 
 
+def http_url(value: str) -> str:
+    """--url must be http(s): urllib would also open file:// and other schemes."""
+    if urllib.parse.urlsplit(value).scheme not in ("http", "https"):
+        raise argparse.ArgumentTypeError(f"not an http(s) URL: {value!r}")
+    return value
+
+
 def positive_int(value: str) -> int:
     n = int(value)
     if n < 1:
@@ -116,7 +124,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--source", help="source stored on each chunk (default: --repo)")
     ap.add_argument("--exts", default=DEFAULT_EXTS, help=f"comma-separated suffixes (default {DEFAULT_EXTS})")
     ap.add_argument("--batch", type=positive_int, default=8, help="files per request")
-    ap.add_argument("--url", default=os.environ.get("INGEST_URL", "http://127.0.0.1:9050"))
+    ap.add_argument("--url", type=http_url, default=os.environ.get("INGEST_URL", "http://127.0.0.1:9050"))
     ap.add_argument("--dry-run", action="store_true", help="list the files, send nothing")
     args = ap.parse_args(argv)
 

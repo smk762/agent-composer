@@ -14,7 +14,7 @@ from app.auth import require_user
 from app.db import get_db
 from app.gpu_lease import OllamaLeaseUnavailable, ollama_lease
 from app.upstream_errors import upstream_error
-from app.config import CHAT_MODEL, MODERNBERT_URL, OLLAMA_TIMEOUT, ollama_keep_alive
+from app.config import ARGUS_ADMIN_TOKEN, CHAT_MODEL, MODERNBERT_URL, OLLAMA_TIMEOUT, ollama_keep_alive
 
 router = APIRouter(prefix="/api/pipeline", tags=["pipeline"])
 
@@ -71,17 +71,33 @@ def _single_line(value: str, field: str, max_len: int) -> str:
     return value
 
 
+# A name also goes into the system prompt and ends the prose prompt outside any block, so it
+# is held to name characters: letters, digits, spaces and . , ' ’ ( ) - (no <, >, :, {, }).
+_NAME_CHARS = re.compile(r"[\w .,'’()\-]+")
+
+
 def _check_name(value: str) -> str:
-    return _single_line(value, "character_name", 80)
+    _single_line(value, "character_name", 80)
+    if not _NAME_CHARS.fullmatch(value):
+        raise ValueError("character_name may hold only letters, digits, spaces and . , ' ( ) -")
+    return value
 
 
 def _check_labels(values: List[str]) -> List[str]:
     return [_single_line(v, "label", 64) for v in values]
 
 
+# Every tag the prompts use to fence data. Inside a block, any of them (opening or closing,
+# any case) is defused to "< tag>" / "</ tag>", so text can't end its block early or open a
+# block of another kind (a fake <directive> inside <user_message>).
+_BLOCK_TAGS = ("character", "persona", "state", "classifier", "context",
+               "directive", "plan", "history", "user_message")
+_TAG_RE = re.compile(rf"<(/?)\s*({'|'.join(_BLOCK_TAGS)})\b", re.IGNORECASE)
+
+
 def _block(tag: str, text: str) -> str:
-    """``text`` inside <tag>...</tag>; a closing tag inside it can't end the block early."""
-    body = re.sub(rf"</\s*{tag}\s*>", f"</ {tag}>", text, flags=re.IGNORECASE)
+    """``text`` inside <tag>...</tag>; no wrapper tag inside it can end or open a block."""
+    body = _TAG_RE.sub(r"<\1 \2", text)
     return f"<{tag}>\n{body}\n</{tag}>"
 
 
@@ -102,9 +118,12 @@ async def _get(path: str, timeout: float = _TIMEOUT_FAST):
 
 
 async def _post(path: str, json=None, timeout: float = _TIMEOUT_FAST):
+    # The sidecar gates its /model/* lifecycle with ARGUS_ADMIN_TOKEN, like /admin/*.
+    admin = path.startswith("/model/") and ARGUS_ADMIN_TOKEN
+    headers = {"Authorization": f"Bearer {ARGUS_ADMIN_TOKEN}"} if admin else {}
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
-            r = await client.post(f"{MODERNBERT_URL}{path}", json=json)
+            r = await client.post(f"{MODERNBERT_URL}{path}", json=json, headers=headers)
             r.raise_for_status()
             return r.json()
     except httpx.ConnectError:
@@ -194,11 +213,18 @@ async def _ollama_generate(model: str, system: str, prompt: str) -> str:
             async with httpx.AsyncClient(timeout=OLLAMA_TIMEOUT) as client:
                 r = await client.post(f"{base_url}/api/generate", json=payload)
                 r.raise_for_status()
-                return r.json().get("response", "")
-    except httpx.ConnectError:
-        raise HTTPException(503, detail="Ollama unreachable")
+                body = r.json()
+    except httpx.TimeoutException:
+        raise HTTPException(504, detail="Ollama timed out")
     except httpx.HTTPStatusError as exc:
         raise upstream_error(exc.response, "Ollama")
+    except httpx.TransportError:  # refused, or dropped mid-answer
+        raise HTTPException(503, detail="Ollama unreachable")
+    except ValueError:  # a 200 that isn't JSON: a proxy page, not Ollama's answer
+        raise HTTPException(502, detail="Ollama returned an unreadable answer")
+    if not isinstance(body, dict):
+        raise HTTPException(502, detail="Ollama returned an unreadable answer")
+    return body.get("response", "")
 
 
 class StreamFailed(Exception):
@@ -224,12 +250,14 @@ async def _ollama_stream(model: str, system: str, prompt: str) -> AsyncIterator[
                     async for line in r.aiter_lines():
                         if not line.strip():
                             continue
+                        # Ollama sends one JSON object per line: anything else is a corrupt
+                        # stream, and skipping it could drop tokens from a "complete" answer.
                         try:
                             chunk = json.loads(line)
                         except json.JSONDecodeError:
-                            continue
+                            chunk = None
                         if not isinstance(chunk, dict):
-                            continue
+                            raise StreamFailed("Ollama sent a malformed stream line")
                         if chunk.get("error"):  # Ollama reports a failure inside a 200 stream
                             raise StreamFailed(f"Ollama: {chunk['error']}")
                         token = chunk.get("response", "")

@@ -295,10 +295,11 @@ services:
       # validate_patch, and git ops.  Routed via host.docker.internal because
       # audit-api lives in a separate Docker network (ai-code-auditor_default).
       - AUDIT_API_URL=${AUDIT_API_URL:-http://host.docker.internal:8765}
-      # Read only for in-place apply (apply: true). This is a host path: the container sees it
-      # (and the repo checkouts it lists) only if you mount them at the same paths; otherwise
-      # an apply fails with "no local checkout" and nothing is written.
-      - ECOSYSTEM_CONFIG_PATH=${ECOSYSTEM_CONFIG_PATH:-/home/smk/ai-code-auditor/config/ecosystem.yaml}
+      # Host path for in-place apply and compare_branch. The container sees it (and the
+      # repo checkouts it lists) only if you mount them at the same paths. Empty by default:
+      # a /home/<user> default only resolved on one workstation. Unset, an apply reports
+      # "no local checkout" (ECOSYSTEM_CONFIG_PATH is not set) and nothing is written.
+      - ECOSYSTEM_CONFIG_PATH=${ECOSYSTEM_CONFIG_PATH:-}
       # Base URL for pack_id-driven repairs (GET /audit/packs/{id}); empty falls back to AUDIT_API_URL.
       - AI_AUDIT_PUBLIC_BASE_URL=${AI_AUDIT_PUBLIC_BASE_URL:-}
       # Extra audit API origins a repair request may name (host or host:port, comma-separated;
@@ -414,6 +415,9 @@ services:
     profiles: [cloud]
     depends_on: [rag-ingest, rag-chat]
     environment:
+      # Not `:?`: compose interpolates every service, profile or not, so a required
+      # token would stop LAN-only `up` too. An empty token makes cloudflared exit at
+      # start; see `docker compose logs cloudflared`.
       - TUNNEL_TOKEN=${CF_TUNNEL_TOKEN}
     command: tunnel --no-autoupdate run
     networks: [internal]

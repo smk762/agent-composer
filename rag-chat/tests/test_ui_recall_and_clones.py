@@ -45,9 +45,13 @@ class VoiceCloneListTests(unittest.TestCase):
         self.assertGreaterEqual(self.load.count("if (seq !== clonesSeq) return"), 2)  # success and error paths
 
     def test_rows_act_on_the_engine_their_list_was_loaded_for(self) -> None:
-        self.assertIn("const engine = currentEngine()", self.load)
-        self.assertEqual(re.findall(r"engineQuery\(\)", self.load), [])  # no click-time engine lookup
-        self.assertNotIn("currentEngine()) ", self.load.split("const engine = currentEngine()", 1)[1])
+        # The engine is read once, when the list loads; nothing in the rows looks it up at click time.
+        self.assertEqual(len(re.findall(r"currentEngine\s*\(", self.load)), 1)
+        self.assertRegex(self.load, r"const engine = currentEngine\(\);")
+        queries = re.findall(r"engineQuery\s*\(([^)]*)\)", self.load)
+        self.assertTrue(queries)
+        for args in queries:  # every query names the captured engine, never the selector's default
+            self.assertRegex(args, r",\s*engine\s*$")
 
 
 if __name__ == "__main__":

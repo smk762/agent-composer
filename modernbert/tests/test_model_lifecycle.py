@@ -334,5 +334,87 @@ class CancellationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(model.device, "cpu")
 
 
+class FailingMoveModel(FakeModel):
+    """``to()`` raises for the devices in ``fail`` (a move that dies part way)."""
+
+    def __init__(self, fail, device="cuda"):
+        super().__init__()
+        self.device = device
+        self.fail = set(fail)
+
+    def to(self, device):
+        self.moves.append(device)
+        if device in self.fail:
+            raise RuntimeError(f"move to {device} failed")
+        self.device = device
+        return self
+
+
+class MoveFailureTests(unittest.IsolatedAsyncioTestCase):
+    """A failed GPU move is recorded and never leaves a state that claims a usable model."""
+
+    async def test_failed_promotion_is_recorded_and_weights_go_back_to_cpu(self):
+        mgr = _manager(gpu=-1, cpu=-1, state=ModelState.CPU)
+        mgr._model = FailingMoveModel({"cuda"}, device="cpu")
+        with self.assertRaises(model_mod.ModelUnavailableError):
+            async with mgr.use():
+                pass
+        self.assertIn("GPU promotion failed", mgr.error or "")
+        self.assertEqual(mgr.state, ModelState.CPU)
+        self.assertEqual(mgr.model.moves, ["cuda", "cpu"])
+
+    async def test_failed_promotion_unloads_when_cpu_recovery_fails(self):
+        mgr = _manager(gpu=-1, cpu=-1, state=ModelState.CPU)
+        mgr._model = FailingMoveModel({"cuda", "cpu"}, device="cpu")
+        with self.assertRaises(model_mod.ModelUnavailableError):
+            await mgr.ensure_ready()
+        self.assertEqual(mgr.state, ModelState.UNLOADED)
+        self.assertIsNone(mgr.model)
+        self.assertIn("GPU promotion failed", mgr.error or "")
+
+    async def test_successful_promotion_clears_the_error(self):
+        mgr = _manager(gpu=-1, cpu=-1, state=ModelState.CPU)
+        model = FailingMoveModel({"cuda"}, device="cpu")
+        mgr._model = model
+        with self.assertRaises(model_mod.ModelUnavailableError):
+            await mgr.ensure_ready()
+        model.fail.clear()
+        await mgr.ensure_ready()
+        self.assertEqual(mgr.state, ModelState.GPU)
+        self.assertIsNone(mgr.error)
+
+    async def test_failed_demotion_does_not_stay_gpu(self):
+        mgr = _manager(gpu=-1, cpu=-1)
+        mgr._model = FailingMoveModel({"cpu"})
+        await mgr.evict()
+        self.assertEqual(mgr.state, ModelState.UNLOADED)
+        self.assertIsNone(mgr.model)
+        self.assertIn("GPU demotion failed", mgr.error or "")
+
+    async def test_idle_demotion_failure_does_not_strand_the_model_on_gpu(self):
+        mgr = _manager(gpu=0, cpu=-1)
+        mgr._model = FailingMoveModel({"cpu"})
+        async with mgr.use():
+            pass
+        await _spin()
+        self.assertEqual(mgr.state, ModelState.UNLOADED)
+        self.assertIsNone(mgr.model)
+
+    async def test_eviction_timer_survives_an_unexpected_error(self):
+        mgr = _manager(gpu=0, cpu=-1)
+
+        async def boom():
+            raise RuntimeError("cuda error")
+
+        mgr._demote = boom
+        async with mgr.use():
+            pass
+        await _spin()
+        task = mgr._evict_task
+        self.assertTrue(task.done())
+        self.assertIsNone(task.exception())
+        self.assertEqual(mgr.state, ModelState.UNLOADED)
+
+
 if __name__ == "__main__":
     unittest.main()

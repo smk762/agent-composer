@@ -161,14 +161,40 @@ class ModelManager:
             if not fut.cancelled() and fut.exception() is None:
                 self._state = ModelState.GPU
             raise
+        except Exception as exc:
+            # A failed move (no CUDA, OOM) can leave the weights split across devices.
+            # Record it, then put them all back on the CPU, or drop the model if that fails
+            # too, so the state never claims a model that can't run.
+            self._error = f"GPU promotion failed: {exc}"
+            logger.error("GPU promotion failed: %s", exc)
+            await self._recover_on_cpu(loop)
+            raise ModelUnavailableError(f"model {self.model_id} unavailable") from exc
         self._state = ModelState.GPU
+        self._error = None
         logger.debug("Model → GPU")
+
+    async def _recover_on_cpu(self, loop) -> None:
+        """After a failed move: all weights on the CPU (state CPU), else unloaded."""
+        try:
+            await loop.run_in_executor(None, lambda: self._model.to("cpu"))
+            torch.cuda.empty_cache()
+            self._state = ModelState.CPU
+        except Exception:
+            logger.exception("Could not move the model back to CPU; unloading it")
+            self._unload_locked()
 
     async def _demote(self) -> None:
         if self._model is None:
             return
         loop = asyncio.get_event_loop()
-        await loop.run_in_executor(None, lambda: self._model.to("cpu"))
+        try:
+            await loop.run_in_executor(None, lambda: self._model.to("cpu"))
+        except Exception as exc:
+            # A partial move leaves the weights split across devices: never stay GPU.
+            self._error = f"GPU demotion failed: {exc}"
+            logger.error("GPU demotion failed (%s); unloading the model", exc)
+            self._unload_locked()
+            return
         torch.cuda.empty_cache()
         self._state = ModelState.CPU
         logger.debug("Model → CPU")
@@ -321,3 +347,10 @@ class ModelManager:
                 self._unload_locked()
         except asyncio.CancelledError:
             pass
+        except Exception:
+            # Never let the timer die silently with the model stranded: log it, and drop
+            # the model so the state is consistent and the next request reloads it.
+            logger.exception("Eviction timer failed; unloading the model")
+            async with self._lock:
+                if not self._in_use:
+                    self._unload_locked()

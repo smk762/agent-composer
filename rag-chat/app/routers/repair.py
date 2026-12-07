@@ -267,6 +267,8 @@ async def run_repair(
                         applied = True
                     else:
                         error_msg = f"Patch generated but not applied: no local checkout for {repo!r}"
+                        if not ECOSYSTEM_CONFIG_PATH:
+                            error_msg += " (ECOSYSTEM_CONFIG_PATH is not set)"
                 except Exception as exc:
                     log.warning("apply_inplace failed: %s", exc)
                     error_msg = f"Patch generated but apply failed: {exc}"
@@ -457,6 +459,9 @@ async def _resolve_repo_path(repo: str):
     from pathlib import Path
 
     config_path = ECOSYSTEM_CONFIG_PATH
+    if not config_path:
+        log.warning("ECOSYSTEM_CONFIG_PATH is not set: cannot resolve a local checkout for %r", repo)
+        return None
     try:
         import yaml
         raw = yaml.safe_load(Path(config_path).read_text(encoding="utf-8"))

@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import require_user
@@ -137,12 +137,19 @@ async def _store_results(db: AsyncSession, gen: Generation, result, *, user_id: 
                 if cleanup_task.cancelled():
                     break
                 cancelled = True
+            except Exception as cleanup_err:
+                # The cleanup's own failure is logged; the client still gets this store failure's
+                # answer below, and a cancellation seen so far is kept.
+                log.error("generation %s: cleanup after the store failure failed: %r",
+                          gen_id, cleanup_err, exc_info=True)
+                break
         committed = outcome.get("committed", False)
         if committed and not cancelled:
             # The commit landed although it reported an error: return what it stored.
             stored = await _committed_assets(db, gen_id)
             if stored is not None:
                 return stored
+            raise _completed_but_unreadable(gen_id)
         if committed is None:
             log.error("generation %s: storing results failed (%r) and whether the commit landed is "
                       "unknown; its media is kept", gen_id, e)
@@ -153,9 +160,25 @@ async def _store_results(db: AsyncSession, gen: Generation, result, *, user_id: 
         raise HTTPException(500, f"Generation succeeded but storing its results failed (generation {gen_id}); see server logs")
     # Committed: the assets and the completed generation are stored, so a failure from here on
     # must not delete their media or mark the generation failed.
-    for a in assets:
-        await db.refresh(a)
+    try:
+        for a in assets:
+            await db.refresh(a)
+    except Exception as refresh_err:
+        log.error("generation %s: committed, but its assets could not be refreshed: %r",
+                  gen_id, refresh_err, exc_info=True)
+        raise _completed_but_unreadable(gen_id)
     return assets
+
+
+def _completed_but_unreadable(gen_id: str) -> HTTPException:
+    """A generation that is stored (completed, media kept) but couldn't be read back: say so,
+    so the client fetches it later instead of generating (and paying for) it again."""
+    return HTTPException(
+        503,
+        f"Generation {gen_id} completed and its media is stored, but it could not be read back; "
+        f"fetch it from /api/generations/{gen_id} instead of generating again",
+        headers={"Retry-After": "5"},
+    )
 
 
 async def _commit_landed(db: AsyncSession, gen_id: str) -> Optional[bool]:
@@ -200,8 +223,16 @@ async def _mark_failed_after_store_error(db: AsyncSession, gen: Generation, gen_
             await db.rollback()
         except Exception as rollback_err:
             log.warning("generation %s: rollback failed: %s", gen_id, rollback_err)
+    # Release this session's connection (and any row lock its failed transaction still holds)
+    # before the retry, or the retry's UPDATE could wait on it forever.
+    try:
+        await db.close()
+    except Exception as close_err:
+        log.warning("generation %s: closing the failed session failed: %s", gen_id, close_err)
     try:
         async with AsyncSession(db.bind) as fresh:
+            if fresh.bind.dialect.name == "postgresql":  # best-effort: fail fast rather than wait
+                await fresh.execute(text("SET LOCAL lock_timeout = '5s'"))
             await fresh.execute(
                 update(Generation).where(Generation.id == gen_id)
                 .values(status="failed", error_message=error, completed_at=now)

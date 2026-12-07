@@ -1,5 +1,7 @@
 services:
-  # Optional LAN exposure for Ollama (no auth: firewall it to trusted hosts).
+  # Optional LAN exposure for Ollama. Ollama has no auth, and a published container port
+  # bypasses host firewall rules (ufw, INPUT chain): Docker's own DNAT/FORWARD rules
+  # come first. Restrict sources in the DOCKER-USER chain, or keep it on loopback.
   # Internal Docker access via http://ollama:11434 remains unchanged.
   ollama:
     ports:

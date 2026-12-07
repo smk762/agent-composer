@@ -81,8 +81,12 @@ class StreamToolCallTests(unittest.TestCase):
             json.dumps({"message": {"content": "partial"}, "done": False}),
             json.dumps({"error": "model runner has unexpectedly stopped"}),
         ]
-        with self.assertRaisesRegex(StreamError, "unexpectedly stopped"):
+        with self.assertLogs("rag-chat.stream", "ERROR") as logs, \
+                self.assertRaisesRegex(StreamError, "mid-stream") as cm:
             _collect(lines)
+        # Ollama's text (it can carry model paths) is logged, not handed on to the client.
+        self.assertNotIn("unexpectedly stopped", str(cm.exception))
+        self.assertIn("unexpectedly stopped", "\n".join(logs.output))
 
     def test_stream_closed_before_done_raises(self) -> None:
         lines = [json.dumps({"message": {"content": "partial"}, "done": False})]

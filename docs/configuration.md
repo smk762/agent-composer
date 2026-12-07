@@ -114,7 +114,7 @@ Composer runs no voice engines (#81, `voice.md`): argus-echo runs them from its 
 | `AUDIT_API_ALLOWED_HOSTS` | (empty) | Extra origins a repair request's `audit_api_url` / `audit_api_base` may name: comma-separated `host` (any port) or `host:port`. There is no wildcard: `*` is ignored with a warning. The configured `AUDIT_API_URL` and `AI_AUDIT_PUBLIC_BASE_URL` origins are always allowed; link-local hosts never are. Others get a 422. |
 | `REPAIR_PACK_STATUS_CALLBACK` | `1` | Report `resolved` to the audit API after a clean applied `auto_fix` |
 | `AI_AUDIT_API_TOKEN` | (empty) | Sent as `X-API-Token` on audit API writes |
-| `ECOSYSTEM_CONFIG_PATH` | `/home/smk/ai-code-auditor/config/ecosystem.yaml` | Resolves repo paths for `apply` and `compare_branch` |
+| `ECOSYSTEM_CONFIG_PATH` | (empty) | Path (inside the container, so mount it) to ai-code-auditor's `config/ecosystem.yaml`; resolves repo paths for `apply` and `compare_branch`. Unset, an apply reports that no local checkout was found. |
 
 ## rag-ingest
 
@@ -125,7 +125,7 @@ Composer runs no voice engines (#81, `voice.md`): argus-echo runs them from its 
 | `QDRANT_COLLECTION_CODE` | `code_audit` | Code-path collection (named vectors). rag-chat's repair loop searches it too, so both services get it from the same variable |
 | `EMBED_BACKEND_URL` | `http://infinity:7997` | Infinity endpoint (code path) |
 | `EMBED_MODEL` | `nomic-embed-text` | Text-path embedding model, always served by Ollama. rag-chat embeds queries with the same Ollama model, so set it identically in both services. (`EMBED_BACKEND` is retired: it is ignored, with a warning, if set to anything but `ollama`.) |
-| `EMBEDDER_CHECK_TTL_S` | `60` | rag-chat: how often the RAG collection's `embedder` labels are re-checked |
+| `EMBEDDER_CHECK_TTL_S` | `60` | rag-chat: how often the RAG collection's `embedder` labels are re-checked. rag-ingest: how long a passed check of a collection it writes to is trusted (a missing collection is never cached) |
 | `EMBED_TASK_PREFIXES` | `none` | Both services: `nomic` embeds chunks as `search_document: …` and queries as `search_query: …`. Changes the vector space, so migrate with `python -m app.reembed` rather than flipping it on a populated collection (see docs/api.md). |
 | `EMBEDDER_STRICT` | `0` | Both services: `1` treats points without an `embedder` label as a mismatch |
 | `EMBED_MODEL_CODE` | `nomic-ai/CodeRankEmbed` | Code-path embedding model (also preloaded by the `infinity` service). rag-chat embeds repair code-search queries with it, so both services share it |
@@ -133,8 +133,8 @@ Composer runs no voice engines (#81, `voice.md`): argus-echo runs them from its 
 | `HYBRID_SPARSE` | `0` | `1` adds a `bm25` sparse vector to code points |
 | `INGEST_CHUNK_SIZE` / `INGEST_CHUNK_OVERLAP` | `1000` / `120` | Text-path window, in characters |
 | `CODE_CHUNK_MIN_CHARS` / `CODE_CHUNK_MAX_CHARS` | `120` / `3000` | Code-path chunk bounds |
-| `EMBED_MAX_CHARS` / `EMBED_MIN_CHARS` | `4000` / `200` | Embedder input bounds |
-| `EMBED_TIMEOUT_S` / `EMBED_RETRIES` | `120` / `6` | |
+| `EMBED_MAX_CHARS` / `EMBED_MIN_CHARS` | `4000` / `200` | Embedder input bounds. A text chunk the model still rejects as too long is embedded from its start, halved until it fits down to `EMBED_MIN_CHARS` (`truncated_chunks`); one that doesn't fit even then is skipped (`skipped_chunks`, `incomplete_docs`) |
+| `EMBED_TIMEOUT_S` | `120` | |
 | `INGEST_UPSERT_BATCH_SIZE` | `64` | |
 | `INGEST_NONCE_STORE` | `sqlite` | `sqlite` (`INGEST_NONCE_DB`, default `/data/nonces.db`) or `redis` (`INGEST_REDIS_URL`, `INGEST_NONCE_KEY_PREFIX`). With `redis` unreachable, signed requests and `/health` answer 503 until it is back |
 | `INGEST_NONCE_ALLOW_SQLITE_FALLBACK` | `0` | `1`: if Redis is unreachable at startup, fall back to this node's SQLite store (not shared between replicas; logged as an error, `/health` says `sqlite-fallback`) |
@@ -163,7 +163,7 @@ infinity-manager is a small proxy on port 7997. It starts an Infinity child proc
 | `INFINITY_ENGINE` / `INFINITY_DEVICE` | `torch` / `cuda` | |
 | `INFINITY_EXTRA_ARGS` | (empty; compose: `--batch-size 8`) | Extra CLI args for the child. Batch size drives peak VRAM: CodeRankEmbed peaks at 1.3 GB with batch 8 and 3.5 GB with batch 32 on 4000-char chunks, and the peak stays reserved until the idle stop |
 | `INFINITY_CHILD_CMD` | (empty) | Full override of the child command |
-| `INFINITY_MANAGER_HOST`/`_PORT`, `INFINITY_CHILD_HOST`/`_PORT` | `0.0.0.0:7997`, `127.0.0.1:7998` | Internal wiring; rarely changed |
+| `INFINITY_MANAGER_HOST`/`_PORT`, `INFINITY_CHILD_HOST`/`_PORT` | `0.0.0.0:7997`, `127.0.0.1:7998` | Internal wiring; rarely changed. `0.0.0.0` is inside the container, so rag-chat and rag-ingest reach `http://infinity:7997` on `rag-internal`; compose publishes the host port on `127.0.0.1` only, and the admin POSTs need `ARGUS_ADMIN_TOKEN` (503 when unset) |
 
 ## Client scripts (`scripts/`)
 
