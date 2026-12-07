@@ -32,17 +32,35 @@ DEFAULT_EXTS = ".py,.js,.ts,.tsx,.go,.rs"
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build"}
 
 
+# rag-ingest refuses to start with a shorter secret (MIN_SECRET_LEN in rag-ingest/app/main.py).
+MIN_SECRET_LEN = 16
+
+
+def _dotenv_value(raw: str) -> str:
+    """A .env value as compose reads it: trimmed, then one matching pair of quotes removed
+    (a quote that is part of the secret is kept)."""
+    raw = raw.strip()
+    if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "'\"":
+        return raw[1:-1]
+    return raw
+
+
 def shared_secret() -> str:
-    """The signing key from the environment, else the repo's .env. Exits when it is empty:
-    an HMAC keyed with "" is one anyone can forge."""
-    secret = os.environ.get("INGEST_SHARED_SECRET", "")
+    """The signing key from the environment, else the repo's .env. Exits when it is empty,
+    blank or shorter than rag-ingest accepts: an HMAC keyed with a guessable value can be forged."""
+    secret = os.environ.get("INGEST_SHARED_SECRET", "").strip()
     env = HERE / ".env"
     if not secret and env.exists():
         for line in env.read_text().splitlines():
+            line = line.strip()
+            if line.startswith("export "):
+                line = line[len("export "):].lstrip()
             if line.startswith("INGEST_SHARED_SECRET="):
-                secret = line.split("=", 1)[1].strip().strip("'\"").strip()
-    if not secret:
+                secret = _dotenv_value(line.split("=", 1)[1])
+    if not secret.strip():
         sys.exit("INGEST_SHARED_SECRET is not set (env or .env)")
+    if len(secret.strip()) < MIN_SECRET_LEN:
+        sys.exit(f"INGEST_SHARED_SECRET must be at least {MIN_SECRET_LEN} characters")
     return secret
 
 
