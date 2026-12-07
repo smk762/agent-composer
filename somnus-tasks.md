@@ -50,12 +50,17 @@ The `FamiliarEvalRun` row is created but nothing executes it. The execution must
 1. `app/tasks/familiars.py` — add task:
 
    ```python
-   @broker.task(retry_on_error=True, max_retries=1)
+   @broker.task(retry_on_error=False)
    def run_familiar_eval_task(run_id: str) -> dict:
        """Execute a FamiliarEvalRun: generate N images via imogen, compute score, store results."""
    ```
 
    **Task steps:**
+   No automatic retry: each attempt submits paid imogen jobs, so a blind retry would pay twice.
+   Make the task idempotent instead: store each submitted imogen job id in `results_json` as soon
+   as it is accepted, and on a re-run (manual re-enqueue) poll those ids rather than submitting new
+   jobs. Exit early if the run is already `completed` or `failed`.
+
    a. Load `FamiliarEvalRun` row; set `status = "processing"`
    b. Load parent `Familiar` to resolve `adapter_id` (fall back to `active_image_adapter_id`)
    c. Load `FamiliarAdapterVersion` to get `adapter_ref` (weights URL or LoRA ref)
@@ -69,8 +74,11 @@ The `FamiliarEvalRun` row is created but nothing executes it. The execution must
       - `model`: "flux_dev" default
    e. Poll each job to completion (reuse existing poll pattern from `app/domain/imagegen.py`)
    f. Collect resulting image URLs and any per-image quality signals (nsfw_score, etc.)
-   g. Compute `eval_score` (0.0–1.0): suggested formula = `mean(1 - nsfw_score)` or a future scoring
-      model call. Store raw per-sample data in `results_json`.
+   g. Compute `eval_score` (0.0–1.0) as an identity-consistency score (how closely each sample
+      matches the familiar's reference images, e.g. face-embedding cosine similarity against the
+      dataset version, or the gothmog LLM rating below). `nsfw_score` is a safety signal, not an
+      identity measure: store it per sample in `results_json` and use it only to flag or fail a run,
+      never as `eval_score`.
    h. Write back:
       - `FamiliarEvalRun.status = "completed"`, `results_json = {...}`, `error = None`
       - If any image job failed: `status = "failed"`, `error = <message>`
@@ -196,21 +204,21 @@ LLM-based quality scoring via ollama, and structured result objects.
   "input": {
     "run_id": "<FamiliarEvalRun.id>",
     "familiar_id": "<Familiar.id>",
-    "adapter_ref": "<FamiliarAdapterVersion.adapter_ref>",
-    "lora_weights_url": "<FamiliarAdapterVersion weights URL>",
     "prompt": "<optional override prompt>",
-    "num_samples": 4,
-    "kimini_base_url": "http://<STATEFUL_HOST>:8000"
+    "num_samples": 4
   }
 }
 ```
 
 **Graph steps**:
+0. `load_run` — `GET /v1/familiars/{familiar_id}/evals/runs/{run_id}` from kimini, then the run's
+   `FamiliarAdapterVersion`; take `adapter_ref` and the weights URL from that record. The weights
+   never come from workflow input, so a caller can't make the eval score some other LoRA.
 1. `build_eval_prompts` — if `prompt` given, use it N times with varied seeds; otherwise call LLM
    (ollama qwen3:8b) to generate N diverse eval prompts using the adapter description
 2. `generate_eval_images` — fan out N image generation calls to imogen via `generate_image` tool,
    each with:
-   - `lora_url` = `lora_weights_url`
+   - `lora_url` = the adapter record's weights URL (step 0)
    - `lora_strength` = 0.8
    - `seed` = fixed per-sample seed
    - `model` = "flux_dev"
@@ -244,13 +252,18 @@ LLM-based quality scoring via ollama, and structured result objects.
 ```
 
 **Input validation** (add to `main.py` validation block):
-- `run_id`, `familiar_id`, `adapter_ref`, `lora_weights_url` are required
+- `run_id`, `familiar_id` are required
 - `num_samples` ∈ [1, 20]
-- `kimini_base_url` is required for step 4
+- Unknown fields are rejected (400): the input schema is closed (`additionalProperties: false`, at
+  every nesting level).
+- kimini's base URL is never workflow input. gothmog reads it from its own config
+  (`KIMINI_BASE_URL`) and attaches its service-scope key only to that fixed origin; an input
+  carrying `kimini_base_url` (or any other URL for kimini) is a 400.
 - No credential goes in `input`: gothmog stores it in `gothmog.runs` and returns it from
   `GET /v1/orchestrate/runs/{run_id}`, and LangGraph state and logs carry it. gothmog calls kimini
   with its own service-scope key from its environment. Reject an `input` carrying a
-  `token`, `*_token`, `api_key`, `secret`, `password` or `authorization` field (400)
+  `token`, `*_token`, `api_key`, `secret`, `password` or `authorization` key at any depth (walk
+  nested objects and arrays, compare keys case-insensitively) (400)
 
 **Note**: kimini must set `ORCHESTRATOR_BACKEND=live` and point `ORCHESTRATOR_API_BASE_URL=http://<ORCHESTRATOR_HOST>:8030`
 to route `run_familiar_eval_task` through gothmog instead of executing it inline.
@@ -273,8 +286,7 @@ kimini, trigger eval run.
     "trigger_word": "dhounddog",
     "base_model": "flux_dev",
     "training_steps": 2000,
-    "eval_prompt": "a portrait of dhounddog in natural light",
-    "kimini_base_url": "http://<STATEFUL_HOST>:8000"
+    "eval_prompt": "a portrait of dhounddog in natural light"
   }
 }
 ```
@@ -300,28 +312,38 @@ kimini, trigger eval run.
    ```
 4. `report_output` — return `{ adapter_id, eval_run_id, weights_url }` as workflow output
 
+Input validation is the same as `familiar_eval_run`'s (closed schema, no kimini URL, no
+credential at any depth).
+
 **Timeout**: 7200s (training can take up to 2 hours)
 
 ---
 
 ### ⬜ New workflow: `familiar_periodic_revalidate`
 
-**Purpose**: Re-evaluate all active adapters across all familiars for a given user.
-Intended to be triggered on a schedule (e.g. monthly) via kimini or an external cron.
+**Purpose**: Re-evaluate all active adapters across a user's familiars.
+Intended to be triggered on a schedule (e.g. monthly) by kimini's own scheduler.
 
 **Input schema**:
 ```json
 {
   "workflow": "familiar_periodic_revalidate",
   "input": {
-    "user_id": "<user UUID>",
-    "kimini_base_url": "http://<STATEFUL_HOST>:8000"
+    "user_id": "<user UUID>"
   }
 }
 ```
 
+**Authorisation**: `user_id` is not trusted as given. Only kimini's scheduler (the service-scope
+caller, never an end-user token) may start this workflow; gothmog rejects the submission otherwise
+(403). An end user can only trigger it for themselves, through a kimini endpoint that sets
+`user_id` from the authenticated session. Every kimini call below scopes by that user:
+`GET /v1/familiars?owner_id={user_id}`, and kimini refuses an eval-run POST for a familiar whose
+`owner_id` differs from the run's `user_id` (403), even with the service key.
+
 **Graph steps**:
-1. `fetch_familiars` — `GET /v1/familiars` from kimini; filter to those with an `active_image_adapter_id`
+1. `fetch_familiars` — `GET /v1/familiars?owner_id={user_id}` from kimini; drop any returned
+   familiar whose `owner_id` isn't `user_id`; filter to those with an `active_image_adapter_id`
 2. `fan_out_evals` — for each familiar, `POST /v1/familiars/{id}/evals/runs` with default prompt
 3. `collect_results` — poll all created eval run IDs until `status=completed|failed`; timeout 3600s
 4. `report_summary` — return per-familiar eval scores and any failures
@@ -515,6 +537,8 @@ Add panels to an existing or new "Familiar Pipeline" dashboard in Grafana:
 **Eval runs**:
 - `familiar_eval_runs_total{status}` — count by status
 - `familiar_eval_run_duration_seconds` — histogram (once kimini exposes the metric)
+- `familiar_eval_run_oldest_queued_age_seconds` — gauge: age of the oldest run still `queued`
+  (0 when none). kimini must expose it; the `FamiliarEvalRunStuck` alert below depends on it.
 - `familiar_eval_score` gauge — latest eval score per familiar_id (if kimini exposes via pushgateway)
 
 **Comparisons**:
@@ -530,7 +554,7 @@ Add to Prometheus alert rules (`prometheus/rules/`):
 ```yaml
 - alert: FamiliarEvalRunStuck
   expr: |
-    (time() - familiar_eval_run_created_seconds{status="queued"}) > 1800
+    familiar_eval_run_oldest_queued_age_seconds > 1800
   for: 5m
   labels:
     severity: warning
