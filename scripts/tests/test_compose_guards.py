@@ -35,6 +35,14 @@ class ComposeGuardTests(unittest.TestCase):
         self._assert_required("S3_SECRET_ACCESS_KEY")
         self.assertNotIn("minioadmin", COMPOSE)
 
+    def test_log_level_defaults_to_info(self) -> None:
+        # DEBUG can log prompts and upstream payloads: an explicit opt-in, never the default.
+        values = _env_values("LOG_LEVEL")
+        self.assertTrue(values, "LOG_LEVEL is not set anywhere in docker-compose.yml")
+        for value in values:
+            with self.subTest(value=value):
+                self.assertEqual(value.strip(), "${LOG_LEVEL:-INFO}")
+
     def test_ollama_port_ignores_bind_addr(self) -> None:
         ports = re.findall(r'^\s*-\s*"([^"]*):11434"$', COMPOSE, re.M)
         self.assertEqual(ports, ["${OLLAMA_BIND_IP:-127.0.0.1}:${OLLAMA_PORT:-11434}"])

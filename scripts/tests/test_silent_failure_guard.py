@@ -38,8 +38,10 @@ _BROAD = {"Exception", "BaseException"}
 
 
 def _reasoned_noqa(line: str, code: str) -> bool:
-    """A ``# noqa:`` naming *code* whose text after the whole code list is a real reason."""
-    m = re.search(r"#\s*noqa:\s*((?:[A-Z]+[0-9]+[,\s]*)+)(.*)$", line)
+    """A ``# noqa:`` naming *code* whose text after the whole code list is a real reason. The
+    list is comma-separated codes; the first word after it starts the reason, so a reason may
+    cite an identifier like ``PR2`` without being swallowed into the list."""
+    m = re.search(r"#\s*noqa:\s*([A-Z]+[0-9]+(?:\s*,\s*[A-Z]+[0-9]+)*)(.*)$", line)
     if not m or code not in re.findall(r"[A-Z]+[0-9]+", m.group(1)):
         return False
     return len(m.group(2).strip()) >= MIN_REASON
@@ -51,7 +53,9 @@ def _broad(handler: ast.ExceptHandler) -> bool:
     if t is None:
         return True
     elts = t.elts if isinstance(t, ast.Tuple) else [t]
-    return any(isinstance(e, ast.Name) and e.id in _BROAD for e in elts)
+    return any((isinstance(e, ast.Name) and e.id in _BROAD)
+               or (isinstance(e, ast.Attribute) and e.attr in _BROAD)  # builtins.Exception
+               for e in elts)
 
 
 def _empty_return(stmt: ast.stmt) -> bool:
@@ -159,6 +163,17 @@ class SilentFailureGuardTests(unittest.TestCase):
         self.assertFalse(_reasoned_noqa("except Exception:  # noqa: S110, BLE001, E722", "S110"))
         self.assertTrue(_reasoned_noqa("except Exception:  # noqa: S110 best-effort cleanup only", "S110"))
         self.assertFalse(_reasoned_noqa("x  # noqa: S112 best-effort cleanup only", "S110"))
+
+    def test_a_reason_may_cite_an_identifier(self) -> None:
+        self.assertTrue(_reasoned_noqa("except Exception:  # noqa: S110 see PR2 for the retry", "S110"))
+        self.assertTrue(_reasoned_noqa("except Exception:  # noqa: S110 ABC123 best-effort only", "S110"))
+
+    def test_qualified_broad_names_are_broad(self) -> None:
+        for src in ("try:\n    x()\nexcept builtins.Exception:\n    pass\n",
+                    "try:\n    x()\nexcept (ValueError, builtins.BaseException):\n    pass\n"):
+            with self.subTest(src=src):
+                handler = ast.parse(src).body[0].handlers[0]
+                self.assertTrue(_broad(handler))
 
     def test_tuple_with_a_broad_type_is_broad(self) -> None:
         for src in ("try:\n    f()\nexcept (Exception, OSError):\n    pass\n",
