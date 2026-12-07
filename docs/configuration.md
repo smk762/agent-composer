@@ -114,7 +114,7 @@ Composer runs no voice engines (#81, `voice.md`): argus-echo runs them from its 
 | `AUDIT_API_ALLOWED_HOSTS` | (empty) | Extra origins a repair request's `audit_api_url` / `audit_api_base` may name: comma-separated `host` (any port) or `host:port`. There is no wildcard: `*` is ignored with a warning. The configured `AUDIT_API_URL` and `AI_AUDIT_PUBLIC_BASE_URL` origins are always allowed; link-local hosts never are. Others get a 422. |
 | `REPAIR_PACK_STATUS_CALLBACK` | `1` | Report `resolved` to the audit API after a clean applied `auto_fix` |
 | `AI_AUDIT_API_TOKEN` | (empty) | Sent as `X-API-Token` on audit API writes |
-| `ECOSYSTEM_CONFIG_PATH` | `/home/smk/ai-code-auditor/config/ecosystem.yaml` | Resolves repo paths for `apply` and `compare_branch` |
+| `ECOSYSTEM_CONFIG_PATH` | (empty) | Path (inside the container, so mount it) to ai-code-auditor's `config/ecosystem.yaml`; resolves repo paths for `apply` and `compare_branch`. Unset, an apply reports that no local checkout was found. |
 
 ## rag-ingest
 

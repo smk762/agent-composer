@@ -312,11 +312,9 @@ def tts_engine_chain(engine: Optional[str] = None) -> list:
 # repair iterations.  Leave empty to disable validation.
 AUDIT_API_URL = os.getenv("AUDIT_API_URL", "http://127.0.0.1:8765")
 # Path to the ai-code-auditor ecosystem.yaml — used to resolve repo paths for
-# apply-in-place and compare-branch operations.
-ECOSYSTEM_CONFIG_PATH = os.getenv(
-    "ECOSYSTEM_CONFIG_PATH",
-    "/home/smk/ai-code-auditor/config/ecosystem.yaml",
-)
+# apply-in-place and compare-branch operations.  No default: the file lives in an
+# ai-code-auditor checkout on the host and must be mounted into the container.
+ECOSYSTEM_CONFIG_PATH = os.getenv("ECOSYSTEM_CONFIG_PATH", "").strip()
 
 # Agent coding packs (ai-code-auditor ``GET /audit/packs/{id}``).  Default base for
 # ``pack_id``-driven repairs: AI_AUDIT_PUBLIC_BASE_URL, then AUDIT_API_URL, then localhost.
