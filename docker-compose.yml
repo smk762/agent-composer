@@ -12,8 +12,8 @@ services:
 
   # One-shot MinIO provisioner (stateful node). Idempotently creates rag-chat's
   # voice bucket (re-hosted and stitched audio) and the media bucket if missing,
-  # and grants anonymous read on the generated-audio prefix so browsers can play
-  # it. argus-echo provisions its engines' own buckets. Safe to re-run on every `up`.
+  # and grants anonymous GetObject (not ListBucket: known URLs play, nothing can be
+  # enumerated) on the generated-audio prefix so browsers can play it. argus-echo provisions its engines' own buckets. Safe to re-run on every `up`.
   minio-setup:
     image: quay.io/minio/mc:RELEASE.2025-08-13T08-35-41Z
     container_name: minio-setup
@@ -31,7 +31,10 @@ services:
         set -e
         mc alias set stateful "$$S3_ENDPOINT_URL" "$$S3_ACCESS_KEY_ID" "$$S3_SECRET_ACCESS_KEY"
         mc mb --ignore-existing "stateful/$$TTS_BUCKET"
-        mc anonymous set download "stateful/$$TTS_BUCKET/generated"
+        # Not `mc anonymous set download`: that also grants anonymous ListBucket on the prefix.
+        # set-json replaces the bucket's whole anonymous policy, so a re-run drops an older one.
+        printf '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":["*"]},"Action":["s3:GetObject"],"Resource":["arn:aws:s3:::%s/generated/*"]}]}' "$$TTS_BUCKET" > /tmp/tts-public.json
+        mc anonymous set-json /tmp/tts-public.json "stateful/$$TTS_BUCKET"
         mc mb --ignore-existing "stateful/$$MEDIA_BUCKET"
         echo "minio ready @ $$S3_ENDPOINT_URL: $$TTS_BUCKET (public: generated/), $$MEDIA_BUCKET (private)"
     networks: [internal]
