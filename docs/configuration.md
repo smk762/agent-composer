@@ -108,13 +108,13 @@ Composer runs no voice engines (#81, `voice.md`): argus-echo runs them from its 
 |---|---|---|
 | `MODERNBERT_URL` | `http://modernbert:7998` | Target of the `/api/pipeline/*` proxy |
 | `INFINITY_URL` | `http://infinity:7997` | Target of the `/api/runtime/infinity/*` controls, and the embedder for the repair loop's related-code search |
-| `AUDIT_API_URL` | `http://127.0.0.1:8765` | ai-code-auditor API for diff validation between repair iterations; empty disables validation |
+| `AUDIT_API_URL` | `http://127.0.0.1:8765` | ai-code-auditor API for diff validation between repair iterations. This is the code default when the variable is unset. `.env.example` and docker-compose use `http://host.docker.internal:8765` when the service runs in a container. An empty value disables validation, and repair `apply` and `git_ops` then return 422. |
 | `AI_AUDIT_PUBLIC_BASE_URL` | falls back to `AUDIT_API_URL` | Base URL for fetching `pack_id` packs |
 | `AUDIT_PACK_TIMEOUT_S` | `10` | Per-request timeout for pack fetches |
 | `AUDIT_API_ALLOWED_HOSTS` | (empty) | Extra origins a repair request's `audit_api_url` / `audit_api_base` may name: comma-separated `host` (any port) or `host:port`. There is no wildcard: `*` is ignored with a warning. The configured `AUDIT_API_URL` and `AI_AUDIT_PUBLIC_BASE_URL` origins are always allowed; link-local hosts never are. Others get a 422. |
 | `REPAIR_PACK_STATUS_CALLBACK` | `1` | Report `resolved` to the audit API after a clean applied `auto_fix` |
 | `AI_AUDIT_API_TOKEN` | (empty) | Sent as `X-API-Token` on audit API writes |
-| `ECOSYSTEM_CONFIG_PATH` | (empty) | Path (inside the container, so mount it) to ai-code-auditor's `config/ecosystem.yaml`; resolves repo paths for `apply` and `compare_branch`. Unset, an apply reports that no local checkout was found. |
+| `ECOSYSTEM_CONFIG_PATH` | (empty) | No developer-home default. `.env.example` shows the placeholder `/path/to/ai-code-auditor/config/ecosystem.yaml`. Path (inside the container, so mount it) to ai-code-auditor's `config/ecosystem.yaml`; resolves repo paths for `apply` and `compare_branch`. Unset, an apply reports that no local checkout was found. |
 
 ## rag-ingest
 
