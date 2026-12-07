@@ -23,6 +23,7 @@ from qdrant_client import AsyncQdrantClient
 from qdrant_client.http import models as qm
 
 from app import retrieval
+from app.repair.pack_client import _code_fence, _code_span
 from app.config import (
     CODE_EMBEDDER,
     CODE_QUERY_PREFIX,
@@ -102,12 +103,14 @@ def _format(hit: Any) -> Optional[str]:
     text = p.get("text") or ""
     if not isinstance(text, str) or not text.strip():
         return None
-    where = "/".join(x for x in (p.get("repo"), p.get("path")) if x) or "unknown file"
+    where = "/".join(str(x) for x in (p.get("repo"), p.get("path")) if x) or "unknown file"
     if p.get("start_line"):
         where += f":{p['start_line']}" + (f"-{p['end_line']}" if p.get("end_line") else "")
     if p.get("symbol"):
         where += f" ({p['symbol']})"
-    return f"`{where}`\n```\n{text.strip()[:_SNIPPET_CHARS]}\n```"
+    # Indexed code is repo content: a span/fence longer than any backtick run in it, so a
+    # snippet holding ``` can't close the block and carry on as prompt text.
+    return "\n".join([_code_span(where), *_code_fence(text.strip()[:_SNIPPET_CHARS])])
 
 
 async def fetch_code_snippets(query: str, *, repo: Optional[str] = None, top_k: int = 5,
