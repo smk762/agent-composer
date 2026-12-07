@@ -252,6 +252,14 @@ class ProseStreamTests(unittest.TestCase):
         self.assertEqual(ev, [{"error": "Ollama unreachable"}])
         self.assertFalse(any("token" in e for e in ev))
 
+    def test_a_malformed_stream_line_is_an_error_not_a_gap(self) -> None:
+        # pack ec97ae8184: a corrupt line may have carried tokens; the answer can't pass as complete.
+        for bad in ('{"response": " the', '["not", "an", "object"]'):
+            body = json.dumps({"response": "Hi"}) + "\n" + bad + "\n" + json.dumps({"response": "!", "done": True}) + "\n"
+            ev = self._events(lambda request, body=body: httpx.Response(200, text=body))
+            self.assertEqual(ev[-1], {"error": "Ollama sent a malformed stream line"}, bad)
+            self.assertNotIn({"token": "!"}, ev)
+
     def test_connection_dropped_mid_stream_is_an_error_event(self) -> None:
         class _Dropping(httpx.AsyncByteStream):
             async def __aiter__(self):
@@ -260,6 +268,47 @@ class ProseStreamTests(unittest.TestCase):
 
         ev = self._events(lambda request: httpx.Response(200, stream=_Dropping()))
         self.assertEqual(ev, [{"token": "Hi"}, {"error": "Ollama connection dropped"}])
+
+
+class OllamaGenerateErrorTests(unittest.TestCase):
+    """Overlay/brain (non-streaming): every Ollama failure is a clean status, never a 500."""
+
+    def _post(self, handler):
+        def factory(*a, **kw):
+            kw["transport"] = httpx.MockTransport(handler)
+            return _real_client(*a, **kw)
+
+        app = FastAPI()
+        app.include_router(pipeline.router)
+        with patch.object(pipeline.httpx, "AsyncClient", factory):
+            return TestClient(app, raise_server_exceptions=False).post("/api/pipeline/brain", json=BRAIN)
+
+    def test_read_timeout_is_a_504(self) -> None:
+        # pack a90f3a42ec
+        def slow(request):
+            raise httpx.ReadTimeout("slow", request=request)
+
+        r = self._post(slow)
+        self.assertEqual(r.status_code, 504)
+        self.assertEqual(r.json()["detail"], "Ollama timed out")
+
+    def test_non_json_answer_is_a_502(self) -> None:
+        # pack 95fd80292a: a proxy's HTML page with a 200.
+        for body in ("<html>gateway</html>", "[1, 2]"):
+            r = self._post(lambda request, body=body: httpx.Response(200, text=body))
+            self.assertEqual(r.status_code, 502, body)
+            self.assertEqual(r.json()["detail"], "Ollama returned an unreadable answer")
+
+    def test_dropped_connection_is_a_503(self) -> None:
+        def dropped(request):
+            raise httpx.RemoteProtocolError("peer closed", request=request)
+
+        self.assertEqual(self._post(dropped).status_code, 503)
+
+    def test_good_answer_passes_through(self) -> None:
+        r = self._post(lambda request: httpx.Response(200, json={"response": "INTENT: greet"}))
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["skeleton"], "INTENT: greet")
 
 
 if __name__ == "__main__":

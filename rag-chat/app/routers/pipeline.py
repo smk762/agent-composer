@@ -210,11 +210,18 @@ async def _ollama_generate(model: str, system: str, prompt: str) -> str:
             async with httpx.AsyncClient(timeout=OLLAMA_TIMEOUT) as client:
                 r = await client.post(f"{base_url}/api/generate", json=payload)
                 r.raise_for_status()
-                return r.json().get("response", "")
-    except httpx.ConnectError:
-        raise HTTPException(503, detail="Ollama unreachable")
+                body = r.json()
+    except httpx.TimeoutException:
+        raise HTTPException(504, detail="Ollama timed out")
     except httpx.HTTPStatusError as exc:
         raise upstream_error(exc.response, "Ollama")
+    except httpx.TransportError:  # refused, or dropped mid-answer
+        raise HTTPException(503, detail="Ollama unreachable")
+    except ValueError:  # a 200 that isn't JSON: a proxy page, not Ollama's answer
+        raise HTTPException(502, detail="Ollama returned an unreadable answer")
+    if not isinstance(body, dict):
+        raise HTTPException(502, detail="Ollama returned an unreadable answer")
+    return body.get("response", "")
 
 
 class StreamFailed(Exception):
@@ -240,12 +247,14 @@ async def _ollama_stream(model: str, system: str, prompt: str) -> AsyncIterator[
                     async for line in r.aiter_lines():
                         if not line.strip():
                             continue
+                        # Ollama sends one JSON object per line: anything else is a corrupt
+                        # stream, and skipping it could drop tokens from a "complete" answer.
                         try:
                             chunk = json.loads(line)
                         except json.JSONDecodeError:
-                            continue
+                            chunk = None
                         if not isinstance(chunk, dict):
-                            continue
+                            raise StreamFailed("Ollama sent a malformed stream line")
                         if chunk.get("error"):  # Ollama reports a failure inside a 200 stream
                             raise StreamFailed(f"Ollama: {chunk['error']}")
                         token = chunk.get("response", "")
