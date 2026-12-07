@@ -21,8 +21,9 @@ const recBtn = el(), recLabel = el(), recTimer = el();
 const streams = [], recorders = [], pendingMic = [];
 let mediaRecorder = null, audioChunks = [], recStartTime = null, timerInterval = null;
 let intervals = 0;
-function setInterval() { return ++intervals; }
-function clearInterval() {}
+const liveIntervals = new Set();
+function setInterval() { liveIntervals.add(++intervals); return intervals; }
+function clearInterval(id) { liveIntervals.delete(id); }
 class MediaRecorder {
   constructor(stream) { this.stream = stream; this.state = "inactive"; this.mimeType = "audio/webm"; recorders.push(this); }
   start() { this.state = "recording"; }
@@ -56,6 +57,7 @@ _SCENARIO = r"""
   process.stdout.write(JSON.stringify({
     recorders: recorders.length,
     intervals,
+    activeIntervals: liveIntervals.size,   // every timer started was cleared on stop
     liveTracks: streams.filter(s => s.track.live).length,
   }));
 })();
@@ -75,7 +77,7 @@ class RecordDoubleClickTests(unittest.TestCase):
         end = page.index("function transcribeAudio(", start)
         script = _HARNESS + page[start:end] + _SCENARIO
         out = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True, timeout=30).stdout
-        self.assertEqual(json.loads(out), {"recorders": 1, "intervals": 1, "liveTracks": 0})
+        self.assertEqual(json.loads(out), {"recorders": 1, "intervals": 1, "activeIntervals": 0, "liveTracks": 0})
 
     def test_start_is_guarded_while_mic_is_pending(self) -> None:
         page = _page()
