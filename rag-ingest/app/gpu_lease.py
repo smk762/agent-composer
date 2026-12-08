@@ -106,7 +106,7 @@ def _pinned_models() -> set[str]:
     if raw.lower() == "none":
         return set()
     if not raw:
-        raw = os.getenv("EMBED_MODEL", "nomic-embed-text")
+        raw = os.getenv("EMBED_MODEL", "").strip() or "nomic-embed-text"
     return {m.strip() for m in raw.split(",") if m.strip()}
 
 

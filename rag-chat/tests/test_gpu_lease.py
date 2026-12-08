@@ -451,6 +451,20 @@ class VramAndPinsTest(unittest.TestCase):
             with patch.dict("os.environ", {"OLLAMA_LEASE_PINNED_MODELS": "a, b"}):
                 self.assertEqual(gpu_lease._pinned_models(), {"a", "b"})
 
+    # pack-agent-composer-7d7b47cbc9
+    def test_pinned_defaults_fallback_when_embed_model_is_empty(self) -> None:
+        import os
+
+        with patch.dict("os.environ", {}, clear=False):
+            os.environ.pop("OLLAMA_LEASE_PINNED_MODELS", None)
+            os.environ.pop("EMBED_MODEL", None)
+            self.assertEqual(gpu_lease._pinned_models(), {"nomic-embed-text"})
+            for empty in ("", "   "):
+                with patch.dict("os.environ", {"EMBED_MODEL": empty}):
+                    self.assertEqual(gpu_lease._pinned_models(), {"nomic-embed-text"})
+                with patch.dict("os.environ", {"OLLAMA_LEASE_PINNED_MODELS": "", "EMBED_MODEL": empty}):
+                    self.assertEqual(gpu_lease._pinned_models(), {"nomic-embed-text"})
+
 
 class CoordinatorConfigTest(unittest.TestCase):
     def setUp(self) -> None:
