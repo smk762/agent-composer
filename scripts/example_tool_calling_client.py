@@ -131,6 +131,8 @@ def call_chat(messages: List[Dict[str, Any]], tools: List[Dict[str, Any]] | None
     }
 
     body = json.dumps(payload).encode("utf-8")
+    if urllib.parse.urlsplit(CHAT_URL).scheme not in ("http", "https"):
+        raise ValueError(f"not an http(s) URL: {CHAT_URL!r}")
     req = urllib.request.Request(CHAT_URL, data=body, headers=headers, method="POST")
     with urllib.request.urlopen(req, timeout=60) as resp:
         return json.loads(resp.read().decode("utf-8"))

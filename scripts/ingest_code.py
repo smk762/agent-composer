@@ -71,6 +71,8 @@ def post(url: str, secret: str, payload: dict) -> tuple[int, object]:
     ts, nonce = str(int(time.time())), secrets.token_hex(16)
     msg = f"{ts}.{nonce}.{hashlib.sha256(body).hexdigest()}".encode()
     sig = hmac.new(hashlib.sha256(secret.encode()).digest(), msg, hashlib.sha256).hexdigest()
+    if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
+        raise ValueError(f"not an http(s) URL: {url!r}")
     req = urllib.request.Request(f"{url}/ingest", data=body, headers={
         "Content-Type": "application/json", "X-Timestamp": ts, "X-Nonce": nonce, "X-Signature": sig})
     try:
