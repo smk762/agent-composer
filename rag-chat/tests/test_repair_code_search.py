@@ -33,6 +33,22 @@ class CodeQueryTests(unittest.TestCase):
         self.assertNotIn("+++", q)
         self.assertNotIn("@@", q)
 
+    def test_hunk_header_without_trailing_context_does_not_capture_the_next_line(self):
+        # Whitespace after @@ used to cross newlines, so a header with no function
+        # context captured the next non-blank hunk line (blank lines pulled content further away).
+        bare = "@@ -1 +1 @@\n+def foo():\n"
+        blank = "@@ -1 +1 @@\n\n+    return 1\n"
+        self.assertEqual(code_search._HUNK_CTX_RE.findall(bare), [])
+        self.assertEqual(code_search._HUNK_CTX_RE.findall(blank), [])
+        q = code_search.code_query(bare)
+        self.assertNotIn("+def foo():", q)
+        self.assertIn("symbols: foo", q)
+        headed = "@@ -40,7 +40,9 @@ def with_retry(fn, attempts=3):\n+    pass\n"
+        self.assertEqual(
+            code_search._HUNK_CTX_RE.findall(headed),
+            ["def with_retry(fn, attempts=3):"],
+        )
+
     def test_query_from_pack_when_there_is_no_diff(self):
         block = "## Agent work pack\n- **location:** `cortex/retry.py:42`\n"
         q = code_search.code_query("", block, "Extract shared retry helper")

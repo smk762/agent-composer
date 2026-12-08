@@ -41,7 +41,7 @@ _QUERY_CAP = 1000
 _SNIPPET_CHARS = 600
 _DEF_RE = re.compile(r"^[+-]\s*(?:export\s+)?(?:async\s+)?(?:def|class|function|func|fn|interface|struct|type)\s+([A-Za-z_]\w*)", re.M)
 _PATH_RE = re.compile(r"^(?:\+\+\+ b/|--- a/)(\S+)", re.M)
-_HUNK_CTX_RE = re.compile(r"^@@[^@]*@@\s*(\S.*)$", re.M)
+_HUNK_CTX_RE = re.compile(r"^@@[^@\n]*@@[ \t]*(\S[^\n]*)$", re.M)
 _PACK_LOCATION_RE = re.compile(r"\*\*location:\*\*\s*`([^`]+)`")
 _PACK_TITLE_RE = re.compile(r"^#+\s*Agent work pack[^\n]*?:\s*(.+)$|\*\*title:\*\*\s*(.+)$", re.M)
 
