@@ -162,8 +162,9 @@ def _clone_auth(base: str) -> dict:
     refused = _plaintext_host(base)
     if refused is not None:
         log.error(
-            "voice: ECHO_CLONE_TOKEN not sent to %s over plain http; use an https engine URL or list the host in "
-            "ARGUS_PLAIN_HTTP_KEY_HOSTS",
+            # The variable is named after the host placeholder, never its value: only the host is logged.
+            "voice: clone routes on %s are plain http, so rag-chat's ECHO_CLONE_TOKEN was not sent; use an https "
+            "engine URL or list the host in ARGUS_PLAIN_HTTP_KEY_HOSTS",
             refused,
         )
         raise HTTPException(503, detail="TTS server is not reachable securely for clone management")
