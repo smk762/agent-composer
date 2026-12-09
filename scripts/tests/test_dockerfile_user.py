@@ -12,6 +12,7 @@ and each service must wait for it.
 import re
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 COMPOSE = (ROOT / "docker-compose.yml").read_text()
@@ -48,12 +49,45 @@ def _service_block(name: str) -> str:
     return match.group(1)
 
 
+def _volume_entries(block: str) -> list[str | dict[str, str]]:
+    """The items of the service's ``volumes:`` list: a short-syntax string, or a long-syntax
+    entry as ``{key: value}`` (nested keys flattened in). Other lists (``secrets:``,
+    ``configs:``, ``ports:``) are not read: their ``source:`` keys aren't volumes."""
+    lines = block.splitlines()
+    for i, line in enumerate(lines):
+        head = re.match(r"^(\s*)volumes:\s*$", line)
+        if head:
+            break
+    else:
+        return []
+    indent, items = len(head.group(1)), []
+    for line in lines[i + 1:]:
+        text = line.strip()
+        if not text or text.startswith("#"):
+            continue
+        depth = len(line) - len(line.lstrip())
+        if depth < indent or (depth == indent and not text.startswith("-")):
+            break  # the next key of the service
+        if text.startswith("-"):
+            text = text[1:].strip()
+            items.append({} if re.match(r"^[A-Za-z_][\w-]*:(\s|$)", text) else text.strip("\"'"))
+        if isinstance(items[-1], dict) and (kv := re.match(r"^([A-Za-z_][\w-]*):\s*(.*)$", text)):
+            items[-1][kv.group(1)] = kv.group(2).strip().strip("\"'")
+    return items
+
+
 def _named_volumes(block: str) -> set[str]:
     """Named volumes (not bind mounts: those start with ., / or ~) a service block mounts,
     in short syntax (quoted or not) or long syntax (``source:`` under ``type: volume``)."""
-    short = re.findall(r"""^\s*-\s*["']?([A-Za-z0-9_][A-Za-z0-9_.-]*):/""", block, re.M)
-    long_ = re.findall(r"^\s*source:\s*[\"']?([A-Za-z0-9_][A-Za-z0-9_.-]*)[\"']?\s*$", block, re.M)
-    return set(short) | set(long_)
+    out = set()
+    for item in _volume_entries(block):
+        if isinstance(item, str):
+            m = re.match(r"^([A-Za-z0-9_][A-Za-z0-9_.-]*):/", item)
+            if m:
+                out.add(m.group(1))
+        elif item.get("type") == "volume" and item.get("source"):
+            out.add(item["source"])
+    return out
 
 
 class DockerfileUserTests(unittest.TestCase):
@@ -79,10 +113,27 @@ class DockerfileUserTests(unittest.TestCase):
             with self.subTest(dockerfile=f"{context}/Dockerfile"):
                 text = (ROOT / context / "Dockerfile").read_text()
                 for image in re.findall(r"^FROM\s+(\S+)", text, re.M | re.I):
-                    last = image.split("@")[0].rsplit("/", 1)[-1]
-                    tag = last.partition(":")[2]
+                    name, _, digest = image.partition("@")
+                    tag = name.rsplit("/", 1)[-1].partition(":")[2]
                     with self.subTest(image=image):
-                        self.assertTrue(tag and tag != "latest", "pin a version tag (or digest)")
+                        # A digest is the strongest pin; without one, a tag other than latest.
+                        self.assertTrue(digest.startswith("sha256:") or (tag and tag != "latest"),
+                                        "pin a version tag (or digest)")
+
+    def test_pin_check_accepts_a_digest_and_refuses_latest(self) -> None:
+        import tempfile
+        digest = "sha256:" + "a" * 64
+        cases = {f"python@{digest}": 0, f"ghcr.io/x/py:3.11@{digest}": 0, "python:3.11-slim": 0,
+                 "python:latest": 1, "python": 1}
+        for image, failures in cases.items():
+            with self.subTest(image=image), tempfile.TemporaryDirectory() as tmp:
+                (Path(tmp) / "ctx").mkdir()
+                (Path(tmp) / "ctx" / "Dockerfile").write_text(f"FROM {image}\nUSER app\nCMD x\n")
+                result = unittest.TestResult()
+                with mock.patch.dict(self.test_base_images_are_pinned.__func__.__globals__,
+                                     ROOT=Path(tmp), SERVICES={"svc": "ctx"}):
+                    DockerfileUserTests("test_base_images_are_pinned").run(result)
+                self.assertEqual(len(result.failures), failures, result.failures)
 
     def test_parser_drops_comments_before_joining_and_reads_the_final_stage(self) -> None:
         import tempfile
@@ -95,6 +146,14 @@ class DockerfileUserTests(unittest.TestCase):
         block = ('    volumes:\n      - rag-data:/data\n      - "q.store:/q"\n      - ./x:/x\n'
                  '      - type: volume\n        source: long_vol\n        target: /l\n')
         self.assertEqual(_named_volumes(block), {"rag-data", "q.store", "long_vol"})
+
+    def test_only_volume_type_entries_of_the_volumes_list_count(self) -> None:
+        # A secret's or config's source, or a bind written without ./ or /, isn't a named volume.
+        block = ('    volumes:\n      - type: bind\n        source: relative_dir\n        target: /b\n'
+                 '      - type: volume\n        source: real_vol\n        target: /r\n'
+                 '    secrets:\n      - source: hmac_key\n        target: hmac\n'
+                 '    configs:\n      - source: app_conf\n')
+        self.assertEqual(_named_volumes(block), {"real_vol"})
 
     def test_image_user_has_the_uid_volume_perms_chowns_to(self) -> None:
         for context in SERVICES.values():

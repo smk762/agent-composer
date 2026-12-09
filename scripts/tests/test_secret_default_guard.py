@@ -36,13 +36,22 @@ def _is_secret(name: str) -> bool:
     return bool(_SECRET.search(name)) and not _NOT_SECRET.search(name)
 
 
+def _arg(call: ast.Call, pos: int, keyword: str) -> ast.AST | None:
+    """The call's argument at *pos*, else the one passed as *keyword* (``default="x"``)."""
+    if len(call.args) > pos:
+        return call.args[pos]
+    return next((k.value for k in call.keywords if k.arg == keyword), None)
+
+
 def py_violations(source: str, name: str = "<src>") -> list[str]:
     lines = source.splitlines()
     out = []
     for node in ast.walk(ast.parse(source)):
-        if not (isinstance(node, ast.Call) and ast.unparse(node.func) in _ENV_GET and len(node.args) >= 2):
+        if not (isinstance(node, ast.Call) and ast.unparse(node.func) in _ENV_GET):
             continue
-        key, default = node.args[0], node.args[1]
+        key, default = _arg(node, 0, "key"), _arg(node, 1, "default")
+        if key is None or default is None:
+            continue
         if (isinstance(key, ast.Constant) and isinstance(key.value, str) and _is_secret(key.value)
                 and isinstance(default, ast.Constant) and isinstance(default.value, str) and default.value.strip()
                 and not _MARK.search(lines[node.lineno - 1])):
@@ -69,6 +78,13 @@ class SecretDefaultGuardTests(unittest.TestCase):
         d = FIXTURES / "secret_default_guard"
         self.assertEqual(py_violations((d / "guarded.py").read_text()), [])
         self.assertEqual(compose_violations((d / "guarded.yml").read_text()), [])
+
+    def test_a_default_passed_by_keyword_counts(self) -> None:
+        for read in ('os.getenv("API_SECRET", default="changeme")', 'os.environ.get("HMAC_TOKEN", default="dev")',
+                     'os.getenv(key="DB_PASSWORD", default="ragchat")'):
+            with self.subTest(read=read):
+                self.assertEqual(len(py_violations(f"import os\nX = {read}\n")), 1)
+        self.assertEqual(py_violations('import os\nX = os.getenv("API_SECRET", default="")\n'), [])
 
     def test_repo_has_no_defaulted_secret(self) -> None:
         found = []

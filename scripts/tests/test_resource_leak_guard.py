@@ -73,8 +73,23 @@ def _closes_on_every_path(fn: ast.AST, close: ast.Call, opened: ast.AST) -> bool
                    for n in ast.walk(fn))
 
 
+_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
+
+
+def _own_nodes(fn: ast.AST):
+    """Every node in *fn*'s own scope: nested functions, lambdas and classes are theirs, not its.
+    Walking into them would check a closure's client once per enclosing function, and let a
+    ``return c`` inside a closure count as the outer function handing its client on."""
+    todo = list(ast.iter_child_nodes(fn))
+    while todo:
+        node = todo.pop()
+        yield node
+        if not isinstance(node, _SCOPES):
+            todo.extend(ast.iter_child_nodes(node))
+
+
 def _released(fn: ast.AST, var: str, opened: ast.AST | None = None) -> bool:
-    for node in ast.walk(fn):
+    for node in _own_nodes(fn):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
                 and node.func.attr in {"close", "aclose"} and ast.unparse(node.func.value) == var:
             if opened is None or _closes_on_every_path(fn, node, opened):
@@ -101,7 +116,7 @@ def violations(source: str, name: str = "<src>") -> list[str]:
     for fn in ast.walk(ast.parse(source)):
         if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
-        for node in ast.walk(fn):
+        for node in _own_nodes(fn):
             if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
                 cls = _client_class(node.value)
                 var = node.targets[0].id
@@ -137,6 +152,19 @@ class ResourceLeakGuardTests(unittest.TestCase):
         ):
             with self.subTest(body=body):
                 self.assertEqual(violations(head + body), [])
+
+    def test_a_closure_is_checked_once_in_its_own_scope(self) -> None:
+        nested = ("import httpx\n\ndef outer():\n    def inner():\n        c = httpx.Client()\n"
+                  "        return c.get('u')\n    return inner\n")
+        found = violations(nested)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("in inner()", found[0])
+        # A closure returning the client doesn't hand on the outer function's own client.
+        handed = ("import httpx\n\ndef outer():\n    c = httpx.Client()\n"
+                  "    def peek():\n        return c\n    return peek().get('u')\n")
+        found = violations(handed)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("in outer()", found[0])
 
     def test_services_close_their_clients(self) -> None:
         files = list(python_files(*SERVICE_DIRS))
