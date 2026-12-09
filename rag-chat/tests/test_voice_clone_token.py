@@ -37,9 +37,11 @@ def _recorder(status: int = 200):
 
         async def _call(self, method, url, headers=None, **kw):
             calls.append((method, url, dict(headers or {})))
-            listing = url.endswith("/clones")
+            # Only a GET of /clones lists: a POST there creates, and gets the create body and the
+            # status the test asked for (6fcc54732f).
+            listing = method == "GET" and url.endswith("/clones")
             body = {"clones": []} if listing else {"voice_clone_id": "x"}
-            return httpx.Response(200 if listing else status, json=body, request=httpx.Request(method, url))
+            return httpx.Response(status, json=body, request=httpx.Request(method, url))
 
         async def get(self, url, **kw):
             return await self._call("GET", url, **kw)
@@ -63,6 +65,16 @@ def _recorder(status: int = 200):
             return _Ctx()
 
     return _Client, calls
+
+
+class RecorderTests(unittest.IsolatedAsyncioTestCase):
+    async def test_a_post_to_the_collection_is_not_a_listing(self) -> None:
+        client_cls, _ = _recorder(201)
+        async with client_cls() as c:
+            created = await c.post("https://tts.example/clones")
+            listed = await c.get("https://tts.example/clones")
+        self.assertEqual((created.status_code, created.json()), (201, {"voice_clone_id": "x"}))
+        self.assertEqual((listed.status_code, listed.json()), (201, {"clones": []}))
 
 
 class _Base(unittest.TestCase):
