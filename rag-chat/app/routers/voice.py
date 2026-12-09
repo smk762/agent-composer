@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import ipaddress
 import json
 import re
 import secrets
@@ -47,6 +48,8 @@ from app.gpu_lease import GpuLeaseUnavailable, service_lease
 from app.uploads import read_upload
 from app.upstream_errors import upstream_error
 from app.config import (
+    ARGUS_PLAIN_HTTP_KEY_HOSTS,
+    ECHO_CLONE_TOKEN,
     MAX_SENTENCE_PAUSE_MS,
     TTS_DEFAULT_ENGINE,
     TTS_ENGINE_LABELS,
@@ -118,6 +121,65 @@ def _upstream_error(exc: httpx.HTTPError, service: str) -> HTTPException:
     if isinstance(exc, httpx.TimeoutException):
         return HTTPException(504, detail=f"{service} timed out")
     return HTTPException(503, detail=f"{service} unreachable")
+
+
+def _plaintext_host(url: str) -> Optional[str]:
+    """``host:port`` when *url* is plain http to a host neither loopback nor in ARGUS_PLAIN_HTTP_KEY_HOSTS, else None.
+
+    argus-cortex's rule (``net.plaintext_credential_host``, not in the 0.19 rag-chat pins): a credential sent there
+    crosses the network in cleartext. Nothing is resolved; the host is judged as written.
+    """
+    parts = urlsplit(url)
+    if parts.scheme.lower() != "http":
+        return None
+    host = (parts.hostname or "").lower().rstrip(".")
+    try:
+        port = parts.port or 80
+    except ValueError:
+        return host or "?"
+    try:
+        if host == "localhost" or ipaddress.ip_address(host).is_loopback:
+            return None
+    except ValueError:
+        pass
+    for entry in ARGUS_PLAIN_HTTP_KEY_HOSTS.split(","):
+        entry = entry.strip().lower().rstrip(".")
+        allowed_host, _, allowed_port = entry.rpartition(":") if entry.count(":") == 1 else (entry, "", "")
+        if allowed_host == host and (not allowed_port or allowed_port == str(port)):
+            return None
+    return f"{host}:{port}"
+
+
+def _clone_auth(base: str) -> dict:
+    """The bearer header for an engine's clone routes: ECHO_CLONE_TOKEN, or nothing when it is unset.
+
+    argus-echo closes /clone-voice, /clones/import, /clones/{id}/download and DELETE /clones/{id} to anything but a
+    named consumer's token. The token never goes over plain http to a host nobody allowed: that is a 503 here, before
+    any request, with the engine's host in the log and not in the answer.
+    """
+    if not ECHO_CLONE_TOKEN:
+        return {}
+    refused = _plaintext_host(base)
+    if refused is not None:
+        log.error(
+            "voice: ECHO_CLONE_TOKEN not sent to %s over plain http; use an https engine URL or list the host in "
+            "ARGUS_PLAIN_HTTP_KEY_HOSTS",
+            refused,
+        )
+        raise HTTPException(503, detail="TTS server is not reachable securely for clone management")
+    return {"Authorization": f"Bearer {ECHO_CLONE_TOKEN}"}
+
+
+def _clone_upstream_error(exc: httpx.HTTPError) -> HTTPException:
+    """``_upstream_error`` for a clone route, except the engine's 401.
+
+    That 401 is about rag-chat's token, not the caller's key: relayed as it is, the UI would ask a signed-in user to
+    sign in again. It becomes a 502 that says which side is misconfigured.
+    """
+    if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 401:
+        log.error("voice: the TTS engine refused rag-chat's clone token (ECHO_CLONE_TOKEN unset, or not in its list)")
+        return HTTPException(502, detail="TTS server refused rag-chat's clone token")
+    return _upstream_error(exc, "TTS server")
 
 
 def _json_body(r: httpx.Response, service: str):
@@ -871,6 +933,7 @@ async def clone_voice(
     """
     _require_tts()
     base = _tts_base(engine)
+    auth = _clone_auth(base)
 
     if not audio:
         raise HTTPException(422, detail="At least one reference clip is required")
@@ -896,10 +959,10 @@ async def clone_voice(
         t0 = time.monotonic()
         try:
             async with httpx.AsyncClient(timeout=VOICE_TIMEOUT) as client:
-                r = await client.post(f"{base}/clone-voice", files=files, data=form)
+                r = await client.post(f"{base}/clone-voice", files=files, data=form, headers=auth)
                 r.raise_for_status()
         except httpx.HTTPError as exc:
-            raise _upstream_error(exc, "TTS server")
+            raise _clone_upstream_error(exc)
 
     elapsed_ms = int((time.monotonic() - t0) * 1000)
     data = _json_body(r, "TTS server")
@@ -970,6 +1033,7 @@ async def import_clone(
     """
     _require_tts()
     base = _tts_base(engine)
+    auth = _clone_auth(base)
 
     data = await read_upload(archive, "archive", VOICE_ARCHIVE_MAX_BYTES)
     files = {"archive": (archive.filename or "voice.zip", data, archive.content_type or "application/zip")}
@@ -977,10 +1041,10 @@ async def import_clone(
 
     try:
         async with httpx.AsyncClient(timeout=VOICE_TIMEOUT) as client:
-            r = await client.post(f"{base}/clones/import", files=files, data=form)
+            r = await client.post(f"{base}/clones/import", files=files, data=form, headers=auth)
             r.raise_for_status()
     except httpx.HTTPError as exc:  # timeout -> 504, other transport -> 503, HTTP status relayed
-        raise _upstream_error(exc, "TTS server")
+        raise _clone_upstream_error(exc)
 
     return _json_body(r, "TTS server")
 
@@ -991,13 +1055,14 @@ async def download_clone(companion_id: str, engine: Optional[str] = Query(defaul
     segment = _companion_segment(companion_id)
     _require_tts()
     base = _tts_base(engine)
+    auth = _clone_auth(base)
 
     try:
         async with httpx.AsyncClient(timeout=VOICE_TIMEOUT) as client:
-            r = await client.get(f"{base}/clones/{segment}/download")
+            r = await client.get(f"{base}/clones/{segment}/download", headers=auth)
             r.raise_for_status()
     except httpx.HTTPError as exc:  # timeout -> 504, other transport -> 503, HTTP status relayed
-        raise _upstream_error(exc, "TTS server")
+        raise _clone_upstream_error(exc)
 
     return Response(
         content=r.content,
@@ -1018,13 +1083,14 @@ async def delete_clone(companion_id: str, engine: Optional[str] = Query(default=
     segment = _companion_segment(companion_id)
     _require_tts()
     base = _tts_base(engine)
+    auth = _clone_auth(base)
 
     try:
         async with httpx.AsyncClient(timeout=VOICE_TIMEOUT) as client:
-            r = await client.delete(f"{base}/clones/{segment}")
+            r = await client.delete(f"{base}/clones/{segment}", headers=auth)
             r.raise_for_status()
     except httpx.HTTPError as exc:
-        raise _upstream_error(exc, "TTS server")
+        raise _clone_upstream_error(exc)
 
     log.info("voice: delete engine=%s id=%s", engine or TTS_DEFAULT_ENGINE, companion_id)
     # The clone is gone upstream by now: an empty (204) or non-JSON success body

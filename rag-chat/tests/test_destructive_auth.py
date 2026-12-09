@@ -113,7 +113,7 @@ class DestructiveRoutesNeedAuthTest(unittest.TestCase):
             async def __aexit__(self, *exc):
                 return False
 
-            async def post(self, url, files=None, data=None):
+            async def post(self, url, files=None, data=None, **kw):
                 sent.append(data)
                 return _Resp()
 

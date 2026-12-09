@@ -182,6 +182,14 @@ VOICE_MAX_CLIPS = get_int("VOICE_MAX_CLIPS", 16)
 VOICE_CLIP_MAX_BYTES = get_int("VOICE_CLIP_MAX_BYTES", 16 * 1024 * 1024)
 # Bytes of a voice archive /api/voice/clones/import accepts (buffered in memory); more is a 413.
 VOICE_ARCHIVE_MAX_BYTES = get_int("VOICE_ARCHIVE_MAX_BYTES", 64 * 1024 * 1024)
+# rag-chat's token for argus-echo's clone routes (/clone-voice, /clones/import, /clones/{id}/download,
+# DELETE /clones/{id}): the token echo lists for this consumer in its ECHO_CLONE_TOKENS
+# ("agent-composer:<token>"). Sent as a bearer on those four calls only. Unset, none is sent, and an echo
+# engine that requires one refuses them.
+ECHO_CLONE_TOKEN = os.getenv("ECHO_CLONE_TOKEN", "").strip()
+# Plain-http hosts a credential may be sent to (comma-separated host or host:port), as argus-cortex
+# reads it. Loopback needs no entry.
+ARGUS_PLAIN_HTTP_KEY_HOSTS = os.getenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", "")
 
 
 def _clean_url(value: str) -> str:
