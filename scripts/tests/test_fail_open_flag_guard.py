@@ -35,9 +35,12 @@ def py_violations(source: str, name: str = "<src>") -> list[str]:
     lines = source.splitlines()
     out = []
     for node in ast.walk(ast.parse(source)):
-        if not (isinstance(node, ast.Call) and ast.unparse(node.func) in _ENV_GET and len(node.args) >= 2):
+        if not (isinstance(node, ast.Call) and ast.unparse(node.func) in _ENV_GET and node.args):
             continue
-        key, default = node.args[0], node.args[1]
+        defaults = node.args[1:2] + [kw.value for kw in node.keywords if kw.arg == "default"]
+        if not defaults:
+            continue
+        key, default = node.args[0], defaults[0]
         if not (isinstance(key, ast.Constant) and isinstance(key.value, str) and _BYPASS.search(key.value)):
             continue
         on = not (isinstance(default, ast.Constant) and (default.value is None or str(default.value).strip().lower() in _OFF))
@@ -58,7 +61,7 @@ def compose_violations(text: str, name: str = "<compose>") -> list[str]:
 class FailOpenFlagGuardTests(unittest.TestCase):
     def test_fires_on_the_unguarded_fixtures(self) -> None:
         d = FIXTURES / "fail_open_flag_guard"
-        self.assertEqual(len(py_violations((d / "unguarded.py").read_text())), 2)
+        self.assertEqual(len(py_violations((d / "unguarded.py").read_text())), 4)
         self.assertEqual(len(compose_violations((d / "unguarded.yml").read_text())), 2)
 
     def test_silent_on_the_guarded_fixtures(self) -> None:
