@@ -1,6 +1,7 @@
 """Pipeline proxy (/api/pipeline): forwards classify, model load/evict/unload and label ops to the ModernBERT sidecar, and runs Ollama-backed overlay/brain/prose stages for character responses."""
 
 import json
+import logging
 import re
 from typing import AsyncIterator, List, Optional
 
@@ -17,6 +18,7 @@ from app.upstream_errors import upstream_error
 from app.config import ARGUS_ADMIN_TOKEN, CHAT_MODEL, MODERNBERT_URL, OLLAMA_TIMEOUT, ollama_keep_alive
 
 router = APIRouter(prefix="/api/pipeline", tags=["pipeline"])
+log = logging.getLogger("rag-chat.pipeline")
 
 _TIMEOUT_FAST = 10.0   # status / label ops
 _TIMEOUT_INFER = 120.0 # classify (may trigger model load from disk)
@@ -105,16 +107,24 @@ def _one_line(text: str) -> str:
     return _CONTROL.sub(" ", text)
 
 
+def _modernbert_error(exc: httpx.HTTPError) -> HTTPException:
+    """A failed sidecar call as a client error, never a bare 500: its HTTP status relayed,
+    a timeout (connect, read, write, pool) a 504, any other transport failure a 503."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return upstream_error(exc.response, "ModernBERT")
+    if isinstance(exc, httpx.TimeoutException):
+        return HTTPException(504, detail="ModernBERT service timed out")
+    return HTTPException(503, detail="ModernBERT service unreachable")
+
+
 async def _get(path: str, timeout: float = _TIMEOUT_FAST):
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
             r = await client.get(f"{MODERNBERT_URL}{path}")
             r.raise_for_status()
             return r.json()
-    except httpx.ConnectError:
-        raise HTTPException(503, detail="ModernBERT service unreachable")
-    except httpx.HTTPStatusError as exc:
-        raise upstream_error(exc.response, "ModernBERT")
+    except httpx.HTTPError as exc:
+        raise _modernbert_error(exc)
 
 
 async def _post(path: str, json=None, timeout: float = _TIMEOUT_FAST):
@@ -126,10 +136,8 @@ async def _post(path: str, json=None, timeout: float = _TIMEOUT_FAST):
             r = await client.post(f"{MODERNBERT_URL}{path}", json=json, headers=headers)
             r.raise_for_status()
             return r.json()
-    except httpx.ConnectError:
-        raise HTTPException(503, detail="ModernBERT service unreachable")
-    except httpx.HTTPStatusError as exc:
-        raise upstream_error(exc.response, "ModernBERT")
+    except httpx.HTTPError as exc:
+        raise _modernbert_error(exc)
 
 
 # ------------------------------------------------------------------ model ops
@@ -174,10 +182,8 @@ async def update_labels(body: LabelUpdate):
             r = await client.put(f"{MODERNBERT_URL}/labels", json=body.model_dump())
             r.raise_for_status()
             return r.json()
-    except httpx.ConnectError:
-        raise HTTPException(503, detail="ModernBERT service unreachable")
-    except httpx.HTTPStatusError as exc:
-        raise upstream_error(exc.response, "ModernBERT")
+    except httpx.HTTPError as exc:
+        raise _modernbert_error(exc)
 
 
 # ------------------------------------------------------------------ classify
@@ -276,6 +282,8 @@ async def _ollama_stream(model: str, system: str, prompt: str) -> AsyncIterator[
         raise StreamFailed(exc.detail) from exc
     except httpx.TransportError as exc:  # ReadError, RemoteProtocolError: Ollama dropped mid-stream
         raise StreamFailed("Ollama connection dropped") from exc
+    except httpx.HTTPError as exc:  # DecodingError: a body its Content-Encoding doesn't match
+        raise StreamFailed("Ollama sent an unreadable stream") from exc
     if not done:
         raise StreamFailed("Ollama's stream ended before the response was done (truncated)")
 
@@ -400,6 +408,9 @@ async def prose(req: ProseRequest, request: Request, db: AsyncSession = Depends(
                 yield f"data: {json.dumps({'token': token})}\n\n"
         except StreamFailed as exc:  # an error event, never prose: the client must not keep a partial answer
             yield f"data: {json.dumps({'error': str(exc)})}\n\n"
+        except Exception:  # anything else too: a stream cut off with no error event reads as complete
+            log.exception("pipeline: prose stream failed")
+            yield f"data: {json.dumps({'error': 'prose stream failed'})}\n\n"
         yield "data: [DONE]\n\n"
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")

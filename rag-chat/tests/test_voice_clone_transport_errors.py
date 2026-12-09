@@ -55,6 +55,20 @@ class CloneTransportErrorTests(unittest.TestCase):
                 "/api/voice/clones/import", files={"archive": ("v.zip", b"PK", "application/zip")}
             )
 
+    def test_speakers_timeouts_are_a_504_not_a_500(self) -> None:
+        # pack 746ea7eac6: a connect or read timeout is not a ConnectError.
+        for exc in (httpx.ConnectTimeout("down"), httpx.ReadTimeout("slow")):
+            with patch.object(voice.httpx, "AsyncClient", _client_raising(exc)):
+                r = self.client.get("/api/voice/speakers")
+            self.assertEqual(r.status_code, 504, exc)
+            self.assertEqual(r.json()["detail"], "TTS server timed out")
+
+    def test_speakers_dropped_connection_is_a_503(self) -> None:
+        with patch.object(voice.httpx, "AsyncClient", _client_raising(httpx.RemoteProtocolError("closed"))):
+            r = self.client.get("/api/voice/speakers")
+        self.assertEqual(r.status_code, 503)
+        self.assertEqual(r.json()["detail"], "TTS server unreachable")
+
     def test_import_timeout_is_a_504(self) -> None:
         self.assertEqual(self._import(_client_raising(httpx.ReadTimeout("slow"))).status_code, 504)
 
