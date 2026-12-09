@@ -183,7 +183,9 @@ def verify_signature(ts: str, nonce: str, signature: str, body_bytes: bytes, max
         raise HTTPException(401, "Request timestamp outside allowed window")
 
     expected = sign_body(ts, nonce, body_bytes)
-    if not hmac.compare_digest(expected, signature):
+    # Compare bytes: compare_digest raises TypeError on a str with non-ASCII characters, and
+    # headers arrive latin-1 decoded, so a crafted X-Signature would be a 500 instead of a 401.
+    if not hmac.compare_digest(expected.encode("ascii"), signature.encode("utf-8", "surrogateescape")):
         raise HTTPException(401, "Invalid signature")
 
     # Replay protection: persist nonces and reject repeats.

@@ -100,3 +100,18 @@ class NoBrowserIngestFormTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NonAsciiSignatureTests(unittest.TestCase):
+    def test_a_non_ascii_signature_is_a_401_not_a_500(self) -> None:
+        import time
+
+        headers = {
+            "X-Timestamp": str(int(time.time())), "X-Nonce": "non-ascii-sig",
+            "X-Signature": ("é" * 64).encode("latin-1"), "Content-Type": "application/json",
+        }
+        with mock.patch.object(main, "ingest_docs") as ingest:
+            r = TestClient(main.app, raise_server_exceptions=False).post("/ingest", content=b"{}", headers=headers)
+        ingest.assert_not_called()
+        self.assertEqual(r.status_code, 401, r.text)
+        self.assertIn("Invalid signature", r.text)
