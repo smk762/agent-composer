@@ -162,6 +162,19 @@ class DevBypassWithAccessTest(unittest.TestCase):
                              env=env, capture_output=True, text=True, check=True)
         self.assertEqual(out.stdout.strip(), "False")
 
+    def test_team_domain_is_a_bare_host_whatever_the_scheme(self) -> None:
+        # pack-agent-composer-6d4edc9854: only "https://" was stripped, so http:// or a path stayed.
+        import os
+        import subprocess
+        import sys
+
+        for raw in ("http://team.cloudflareaccess.com", "https://team.cloudflareaccess.com/",
+                    "team.cloudflareaccess.com/cdn-cgi/access", " https://Team.cloudflareaccess.com/x "):
+            env = {**os.environ, "CF_ACCESS_TEAM_DOMAIN": raw}
+            out = subprocess.run([sys.executable, "-c", "import app.config as c; print(c.CF_ACCESS_TEAM_DOMAIN)"],
+                                 env=env, capture_output=True, text=True, check=True)
+            self.assertEqual(out.stdout.strip(), "team.cloudflareaccess.com", raw)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -7,6 +7,7 @@ import logging
 import os
 from datetime import timezone
 from typing import Optional
+from urllib.parse import urlsplit
 
 from argus_cortex.settings import get_int
 
@@ -48,6 +49,9 @@ GUARD_THINKING = (
     if _GUARD_THINKING in ("fast", "fast-slow", "slow", "cascade")
     else "fast-slow"
 )
+if GUARD_THINKING != _GUARD_THINKING:
+    # A typo ("fast_slow") must not silently run another mode (70c04fe7c4).
+    log.warning("GUARD_THINKING=%r is not one of fast, fast-slow, slow, cascade; using fast-slow", _GUARD_THINKING)
 SYSTEM_PROMPT = os.getenv("CHAT_SYSTEM_PROMPT", "You are a helpful assistant.")
 
 QDRANT_URL = os.getenv("QDRANT_URL", "http://localhost:6333")
@@ -86,7 +90,21 @@ DEV_DEFAULT_USER = os.getenv("DEV_DEFAULT_USER", "dev@example.com")
 DEV_AUTH_USERS = frozenset(u.strip() for u in os.getenv("DEV_AUTH_USERS", "").split(",") if u.strip())
 # Cloudflare Access: identity comes only from a verified Cf-Access-Jwt-Assertion
 # (or CF_Authorization cookie). Both must be set or Access identity is refused.
-CF_ACCESS_TEAM_DOMAIN = os.getenv("CF_ACCESS_TEAM_DOMAIN", "").strip().removeprefix("https://").rstrip("/")
+
+
+def _team_domain(raw: str) -> str:
+    """The bare hostname in CF_ACCESS_TEAM_DOMAIN: any scheme (http:// too), path or trailing slash is
+    dropped, since the issuer and JWKS URLs are built from it (6d4edc9854)."""
+    value = raw.strip()
+    if not value:
+        return ""
+    host = urlsplit(value if "://" in value else f"//{value}").hostname or ""
+    if not host:
+        log.error("CF_ACCESS_TEAM_DOMAIN=%r has no hostname; Cloudflare Access identity is refused", value)
+    return host
+
+
+CF_ACCESS_TEAM_DOMAIN = _team_domain(os.getenv("CF_ACCESS_TEAM_DOMAIN", ""))
 CF_ACCESS_AUD = os.getenv("CF_ACCESS_AUD", "").strip()
 
 
