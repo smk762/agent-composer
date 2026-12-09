@@ -48,5 +48,18 @@ class PatchAppliedTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self._run({"patch_applied": True, "skipped_reason": "no test runner"}), (True, []))
 
 
+    async def test_skipped_reason_beside_a_failing_or_malformed_answer_is_no_pass(self) -> None:
+        # pack-agent-composer-506f07aa8f: the key alone used to short-circuit to (True, []).
+        for body in (
+            {"patch_applied": True, "skipped_reason": "x", "passed": False, "failure_summary": ["t failed"]},
+            {"patch_applied": True, "skipped_reason": "x", "passed": False},
+            {"patch_applied": True, "skipped_reason": {"error": "proxy"}},
+            {"patch_applied": True, "skipped_reason": "x", "failure_summary": ["t failed"]},
+        ):
+            ok, errors = await self._run(body)
+            self.assertIs(ok, False, body)
+            self.assertTrue(errors, body)
+
+
 if __name__ == "__main__":
     unittest.main()

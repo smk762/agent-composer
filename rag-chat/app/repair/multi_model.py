@@ -275,9 +275,14 @@ async def _validate_via_tests(
             patch_err = data.get("patch_error", "patch did not apply cleanly")
             return False, [f"Patch apply error: {patch_err}"]
 
-        # Skipped (read-only mount, no test runner) → don't penalise
-        if data.get("skipped_reason"):
-            log.warning("validate_patch skipped the tests (repo=%s): %s", repo, data["skipped_reason"])
+        # Skipped (read-only mount, no test runner) → don't penalise. Only a real skip: a
+        # non-empty string reason, with no failing verdict or failure lines beside it. Anything
+        # else carrying the key (an error body, passed: false) goes through the verdict checks
+        # below, so a malformed answer is never a pass (506f07aa8f).
+        skipped = data.get("skipped_reason")
+        if (isinstance(skipped, str) and skipped.strip() and data.get("passed") is not False
+                and not data.get("failure_summary")):
+            log.warning("validate_patch skipped the tests (repo=%s): %s", repo, skipped)
             return True, []
 
         # No default: a payload without a verdict ({} or {"error": ...}) is malformed, not a pass.
