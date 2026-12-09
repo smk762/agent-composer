@@ -27,6 +27,7 @@ function charName() { return getSelectedChar().name || "Character"; }
 function charPersona() { return getSelectedChar().persona || ""; }
 function charState() { return getSelectedChar().state || ""; }
 function resetDownstream() {}
+const _stageGen = [0, 0, 0, 0, 0];  // the page's per-stage reset counters (resetDownstream is stubbed)
 function setStageState() {}
 function startTimer() {} function stopTimer() {}
 function renderStage1() {} function loadStatus() {}

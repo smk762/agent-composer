@@ -19,6 +19,7 @@ const DEFAULT_MODEL = "m";
 const els = {};
 const document = { getElementById: id => (els[id] = els[id] || { style: {}, textContent: "", value: "" }) };
 function resetDownstream() {}
+const _stageGen = [0, 0, 0, 0, 0];  // the page's per-stage reset counters (resetDownstream is stubbed)
 function setStageState(n, s) { states.push(s); }
 function showErr(id, msg) { errors.push(msg); }
 function apiHeaders() { return {}; }

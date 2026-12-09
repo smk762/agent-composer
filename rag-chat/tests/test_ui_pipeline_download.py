@@ -22,6 +22,7 @@ let char = { name: "Ada", persona: "curious", state: "calm" }, turns = ["hi"];
 function getSelectedChar() { return char; }
 function getContext() { return turns.slice(); }
 function resetDownstream() { _runData.stage1 = null; }
+const _stageGen = [0, 0, 0, 0, 0];  // the page's per-stage reset counters (resetDownstream is stubbed)
 function setStageState() {}
 function startTimer() {} function stopTimer() {}
 function showErr() {} function renderStage1() {} function loadStatus() {}

@@ -1,0 +1,112 @@
+"""Pipeline Lab: a stage reply that arrives after an upstream stage re-ran is stale and is dropped.
+
+Re-running stage 1 (or 2, 3) resets the later stages. A request one of them still had in flight was
+built from the old inputs; when it lands it must not set the chain's state, mark its card complete, or
+show the download for a run that mixes two input sets.
+
+Runs the page's own resetDownstream() and run functions in node, with stubbed DOM and a fetch whose
+replies the scenario releases by hand.
+"""
+
+import json
+import shutil
+import subprocess
+import unittest
+
+from app.routers import ui
+
+_HARNESS = r"""
+let _runTarget = null;
+const DEFAULT_MODEL = "m";
+const els = {};
+const document = {
+  getElementById: id => (els[id] = els[id] || { style: {}, textContent: "", value: "", focus() {} }),
+};
+const char = { name: "Ada", persona: "curious", state: "calm" };
+function getSelectedChar() { return char; }
+function getContext() { return ["hi"]; }
+const states = {};
+function setStageState(n, s) { states[n] = s; }
+function startTimer() {} function stopTimer() {}
+function renderStage1() {} function loadStatus() {}
+function apiHeaders() { return {}; }
+function stageTopK() { return 5; }
+function stageModel() { return ""; }
+function alert() {}
+const held = [];
+let classifyN = 0;
+function reply(stage) {
+  if (stage === "classify") { classifyN++; return { labels: ["c" + classifyN], scores: [1] }; }
+  if (stage === "overlay") return { directive: "old directive", model: "m" };
+  if (stage === "brain") return { skeleton: "old skeleton", model: "m" };
+}
+// Every reply waits until the scenario releases it.
+function fetch(url, opts) {
+  const stage = url.split("/").pop();
+  return new Promise(resolve => held.push({ stage, release: () => {
+    if (stage !== "prose") return resolve({ ok: true, json: () => Promise.resolve(reply(stage)) });
+    const queue = [new TextEncoder().encode('data: {"token":"old prose"}\n\ndata: [DONE]\n\n')];
+    resolve({ ok: true, body: { getReader: () => ({
+      read: () => Promise.resolve(queue.length ? { done: false, value: queue.shift() } : { done: true }),
+      cancel() {},
+    }) } });
+  } }));
+}
+const tick = () => new Promise(r => setImmediate(r));
+async function release(stage) {
+  const i = held.findIndex(h => h.stage === stage);
+  held.splice(i, 1)[0].release();
+  for (let k = 0; k < 10; k++) await tick();
+}
+"""
+
+_SCENARIO = r"""
+(async () => {
+  document.getElementById("msgInput").value = "a message";
+  let p = runClassify(); await release("classify"); await p;
+
+  // Stage 2 is in flight when the user re-runs stage 1.
+  const overlay = runOverlay(); await tick();
+  p = runClassify(); await release("classify"); await p;
+  await release("overlay"); await overlay;
+  const afterOverlay = { directive: _directive, stage2: _runData.stage2, state2: states[2] || "idle" };
+
+  // A full chain is built, then stage 4 is in flight when stage 3 re-runs.
+  p = runOverlay(); await release("overlay"); await p;
+  p = runBrain(); await release("brain"); await p;
+  const prose = runProse(); await tick();
+  p = runBrain(); await tick();
+  await release("prose"); await prose;
+  const afterProse = { stage4: _runData.stage4, state4: states[4] || "idle", dl: els.dlBtn.style.display || "" };
+  await release("brain"); await p;
+
+  process.stdout.write(JSON.stringify({ afterOverlay, afterProse, classify: _classifyResult.labels }));
+})();
+"""
+
+
+class StaleStageReplyTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "node not installed")
+    def test_a_reply_for_a_reset_stage_is_dropped(self) -> None:
+        page = ui.pipeline_ui().body.decode("utf-8")
+        reset = page[page.index("function resetDownstream"):page.index("// ---- ModernBERT inline state")]
+        run = page[page.index("// ---- pipeline state ----"):page.index("// ---- render stage 1")]
+        # The page may declare its stage bookkeeping just above resetDownstream(): take it along.
+        head = page[:page.index("function resetDownstream")]
+        decl = head[head.rindex("// ---- stage state ----"):]
+        decl = decl[decl.index("function setStageState"):]
+        decl = decl[decl.index("\n      }\n") + len("\n      }\n"):]
+        script = _HARNESS + decl + reset + run + _SCENARIO
+        out = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(json.loads(out.stdout), {
+            # The overlay built on the first classification never lands after stage 1 re-ran.
+            "afterOverlay": {"directive": "", "stage2": None, "state2": "idle"},
+            # Nor does prose built on a skeleton stage 3 is replacing, and no download is offered.
+            "afterProse": {"stage4": None, "state4": "idle", "dl": "none"},
+            "classify": ["c2"],
+        })
+
+
+if __name__ == "__main__":
+    unittest.main()
