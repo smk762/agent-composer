@@ -226,7 +226,9 @@ async def _ollama_generate(model: str, system: str, prompt: str) -> str:
         raise upstream_error(exc.response, "Ollama")
     except httpx.TransportError:  # refused, or dropped mid-answer
         raise HTTPException(503, detail="Ollama unreachable")
-    except ValueError:  # a 200 that isn't JSON: a proxy page, not Ollama's answer
+    # A 200 that isn't JSON (a proxy page, not Ollama's answer), or a body its Content-Encoding
+    # doesn't match: httpx.DecodingError is a RequestError but not a TransportError.
+    except (ValueError, httpx.DecodingError):
         raise HTTPException(502, detail="Ollama returned an unreadable answer")
     if not isinstance(body, dict):
         raise HTTPException(502, detail="Ollama returned an unreadable answer")
