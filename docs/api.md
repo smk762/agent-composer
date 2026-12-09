@@ -164,7 +164,7 @@ Errors: 400 for a bad request (retina's 400/422 detail relayed), 503 when `GUARD
 
 ### Voice (`routers/voice.py`)
 
-Proxies to argus-echo's Whisper and a registry of TTS engines (echo's XTTS, Miso) (`xtts`, `miso`, and `tts` for a custom `TTS_URL`). Qwen TTS is not one of them: it lives in argus-echo (`argus-echo-qwen`), which apps call directly. Synth requests take an `engine` field; the other routes take an `?engine=` query parameter. If you leave it out, the request uses `TTS_DEFAULT_ENGINE` and, on synth, falls back to `TTS_FALLBACK_ENGINE`. For clone input guidance, see argus-echo's `docs/voice-cloning.md`.
+Proxies to argus-echo's Whisper and a registry of TTS engines (echo's XTTS, Miso) (`xtts`, `miso`, and `tts` for a custom `TTS_URL`). Qwen TTS is not one of them: it lives in argus-echo (`argus-echo-qwen`), which apps call directly. Synth requests take an `engine` field; the other routes take an `?engine=` query parameter. If you leave it out, the request uses `TTS_DEFAULT_ENGINE` and, on synth, falls back to `TTS_FALLBACK_ENGINE`. For clone input guidance, see argus-echo's `docs/voice-cloning.md`. Clone create, import, download and delete carry rag-chat's `ECHO_CLONE_TOKEN` to the engine (see `docs/configuration.md`): if the engine refuses it the route answers 502, and if the engine's URL is plain http to a host not in `ARGUS_PLAIN_HTTP_KEY_HOSTS` it answers 503 without calling the engine.
 
 | Method | Path | Auth | Notes |
 |---|---|---|---|

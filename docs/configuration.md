@@ -95,6 +95,8 @@ Priority comes from the call site (`chat`, `embed-query` and `pipeline` are `int
 | `VOICE_TIMEOUT` | `30` | Proxy timeout (seconds) |
 | `VOICE_MAX_CLIPS` / `VOICE_CLIP_MAX_BYTES` | `16` / `16777216` | Clips per `/api/voice/clone` or `/api/voice/analyze` request, and bytes per clip; more is a 413 |
 | `VOICE_ARCHIVE_MAX_BYTES` | `67108864` | Bytes of an archive `/api/voice/clones/import` accepts; more is a 413 |
+| `ECHO_CLONE_TOKEN` | unset | rag-chat's token for argus-echo's clone routes: the one echo lists as `agent-composer:<token>` in its `ECHO_CLONE_TOKENS`. Sent as a bearer on clone create, import, download and delete only. Unset, none is sent; an echo engine that requires one answers 401 or 503, which `/api/voice/clone*` reports as a 502 (`TTS server refused rag-chat's clone token`) or the engine's 503 |
+| `ARGUS_PLAIN_HTTP_KEY_HOSTS` | unset | Plain-http hosts `ECHO_CLONE_TOKEN` may be sent to: comma-separated `host` or `host:port` (the suite-wide variable argus-cortex reads). Https and loopback engine URLs need no entry. For any other plain-http engine URL the token is not sent and clone management answers 503 |
 | `MISO_SENTENCE_PAUSE_MS` / `MAX_SENTENCE_PAUSE_MS` | `300` / `2000` | Silence inserted between Miso sentences |
 | `S3_ENDPOINT_URL`, `S3_PUBLIC_URL`, `S3_BUCKET_NAME`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | | Compose requires the endpoint, public URL and both keys (no `minioadmin` fallback). The "voice" MinIO bucket for rag-chat's re-hosted and stitched audio. A clip already served from `S3_PUBLIC_URL`'s origin (any bucket there) isn't re-hosted |
 
