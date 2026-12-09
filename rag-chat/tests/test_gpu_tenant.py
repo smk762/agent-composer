@@ -21,7 +21,9 @@ GATEWAY = "/api/runtime/residents/"
 
 def lease_kinds(source: str, filename: str = "<src>") -> set[str]:
     """Every literal ``kind=`` an ``ollama_lease(...)`` call in *source* passes. A call
-    whose kind isn't a string literal fails: the manifest check can't see it."""
+    whose kind isn't a string literal fails: the manifest check can't see it. So does a call
+    with no ``kind=`` keyword (``kind`` is keyword-only, so it is either missing or hidden in
+    a ``**`` expansion)."""
     kinds = set()
     for node in ast.walk(ast.parse(source, filename)):
         if not isinstance(node, ast.Call):
@@ -30,11 +32,10 @@ def lease_kinds(source: str, filename: str = "<src>") -> set[str]:
         name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
         if name != "ollama_lease":
             continue
-        for kw in node.keywords:
-            if kw.arg == "kind":
-                if not (isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str)):
-                    raise AssertionError(f"{filename}:{node.lineno}: ollama_lease kind= must be a string literal")
-                kinds.add(kw.value.value)
+        kind = next((kw.value for kw in node.keywords if kw.arg == "kind"), None)
+        if not (isinstance(kind, ast.Constant) and isinstance(kind.value, str)):
+            raise AssertionError(f"{filename}:{node.lineno}: ollama_lease needs a string literal kind=")
+        kinds.add(kind.value)
     return kinds
 
 
@@ -81,6 +82,13 @@ class GpuTenantManifestTest(unittest.TestCase):
         self.assertEqual(lease_kinds(src), {"embed-x"})
         with self.assertRaisesRegex(AssertionError, "string literal"):
             lease_kinds('ollama_lease(m, kind=KIND, priority="batch")\n')
+
+    # pack-agent-composer-212a09a47d
+    def test_lease_kinds_rejects_a_kind_it_cannot_see(self) -> None:
+        for src in ('ollama_lease(**opts)\n', 'ollama_lease(m, **{"kind": "chat", "priority": "batch"})\n',
+                    'gpu_lease.ollama_lease(m, "chat", "batch")\n'):
+            with self.subTest(src=src), self.assertRaisesRegex(AssertionError, "string literal kind="):
+                lease_kinds(src)
 
     def test_kind_footprints_match_the_lease_tables(self) -> None:
         """A kind's vram_mb/model_mb are what ollama_lease sends for its target model (#50)."""

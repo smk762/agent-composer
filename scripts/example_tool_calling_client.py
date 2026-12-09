@@ -6,10 +6,16 @@ This script shows how an external agent would integrate with rag-chat
 to perform tool calling in a loop until the model returns a final answer.
 
 Dependency-free (stdlib only).
+
+Env: CHAT_URL (base URL, default http://127.0.0.1:9150) and RAG_API_KEY / CHAT_API_KEY. The key
+is a bearer credential, so it is only sent over https or to a loopback host; set
+CHAT_ALLOW_INSECURE_HTTP=1 to send it over plain http anyway (a LAN you trust). A redirect is
+followed only within CHAT_URL's origin: urllib would copy the key to any host a 3xx names.
 """
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import urllib.error
@@ -25,14 +31,43 @@ def _http_url(url: str) -> str:
     return url
 
 
+def _origin(url: str) -> tuple[str, str, int | None]:
+    parts = urllib.parse.urlsplit(url)
+    scheme = parts.scheme.lower()
+    return scheme, (parts.hostname or "").lower(), parts.port or {"http": 80, "https": 443}.get(scheme)
+
+
+def _plaintext_remote(url: str) -> bool:
+    """*url* is plain http to a host that isn't loopback: a header on it is readable in transit."""
+    scheme, host, _ = _origin(url)
+    if scheme != "http" or host == "localhost" or host.endswith(".localhost"):
+        return False
+    try:
+        return not ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return True
+
+
+class _SameOriginRedirects(urllib.request.HTTPRedirectHandler):
+    """urllib copies every request header, Authorization included, onto the redirected request:
+    follow a redirect only when it stays on the original origin."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if _origin(newurl) != _origin(req.full_url):
+            raise urllib.error.HTTPError(
+                req.full_url, code, f"refused a cross-origin redirect to {newurl}", headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def _http_opener() -> urllib.request.OpenerDirector:
-    """urlopen's opener without the file:, ftp: and data: handlers, so a redirect can't leave http(s)."""
+    """urlopen's opener without the file:, ftp: and data: handlers, so a redirect can't leave http(s),
+    and with redirects kept on the request's origin."""
     opener = urllib.request.OpenerDirector()
     proxies = {k: v for k, v in urllib.request.getproxies().items() if k in ("http", "https")}
     for handler in (
         urllib.request.ProxyHandler(proxies), urllib.request.UnknownHandler(),
         urllib.request.HTTPHandler(), urllib.request.HTTPSHandler(),
-        urllib.request.HTTPDefaultErrorHandler(), urllib.request.HTTPRedirectHandler(),
+        urllib.request.HTTPDefaultErrorHandler(), _SameOriginRedirects(),
         urllib.request.HTTPErrorProcessor(),
     ):
         opener.add_handler(handler)
@@ -135,6 +170,9 @@ def call_chat(messages: List[Dict[str, Any]], tools: List[Dict[str, Any]] | None
     """Send a chat request to rag-chat (stdlib only)."""
     headers: dict[str, str] = {"Content-Type": "application/json", "Accept": "application/json"}
     if API_KEY:
+        if _plaintext_remote(CHAT_URL) and os.getenv("CHAT_ALLOW_INSECURE_HTTP", "") != "1":
+            raise ValueError(f"refusing to send the API key over plain http to {CHAT_URL!r}: use https, "
+                             "or set CHAT_ALLOW_INSECURE_HTTP=1 for a LAN you trust")
         headers["Authorization"] = f"Bearer {API_KEY}"
 
     payload: Dict[str, Any] = {

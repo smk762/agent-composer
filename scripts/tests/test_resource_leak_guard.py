@@ -5,7 +5,8 @@
 In the services' code, a network client created inside a function and bound to a local name
 (``httpx.Client``/``AsyncClient``, ``QdrantClient``/``AsyncQdrantClient``, ``aiohttp.ClientSession``)
 holds sockets until it is closed. It must be opened with ``with``/``async with``, closed in that
-function (``close()``/``aclose()``, normally in a ``finally``), or handed on (returned, yielded, or
+function on every path (``close()``/``aclose()`` in a ``finally``, or in straight-line code: a
+close inside a branch, loop or ``except``, or after an early ``return``, doesn't count), or handed on (returned, yielded, or
 stored on an object or in a module global that owns its lifetime). A client that is none of
 these leaks on every call, and on any exception before a later ``close()``.
 
@@ -34,11 +35,50 @@ def _client_class(call: ast.AST) -> str | None:
     return name if name in _CLIENTS else None
 
 
-def _released(fn: ast.AST, var: str) -> bool:
+# A close() under one of these runs only on some paths (a branch, a loop, an except handler, a
+# conditional expression, a nested function), so it doesn't release the client on every path.
+_CONDITIONAL = (ast.If, ast.For, ast.AsyncFor, ast.While, ast.ExceptHandler, ast.IfExp, ast.BoolOp,
+                ast.Match, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+
+
+def _path(fn: ast.AST, target: ast.AST) -> list[ast.AST] | None:
+    """The nodes from *fn* (exclusive) down to *target* (exclusive)."""
+    for child in ast.iter_child_nodes(fn):
+        if child is target:
+            return []
+        sub = _path(child, target)
+        if sub is not None:
+            return [child, *sub]
+    return None
+
+
+def _in_finally(chain: list[ast.AST], close: ast.AST) -> bool:
+    for parent, child in zip(chain, [*chain[1:], close], strict=True):
+        if isinstance(parent, ast.Try) and child in parent.finalbody:
+            return True
+    return False
+
+
+def _closes_on_every_path(fn: ast.AST, close: ast.Call, opened: ast.AST) -> bool:
+    """*close* runs whenever the function gets past *opened*: it is in a ``finally``, or it is
+    straight-line code (no branch, loop or handler around it) with no ``return`` between the
+    two. An exception in between still leaks; the docstring's ``finally`` advice covers that."""
+    chain = _path(fn, close) or []
+    if _in_finally(chain, close):
+        return True
+    if any(isinstance(n, _CONDITIONAL) for n in chain):
+        return False
+    return not any(isinstance(n, ast.Return) and opened.lineno < n.lineno < close.lineno
+                   for n in ast.walk(fn))
+
+
+def _released(fn: ast.AST, var: str, opened: ast.AST | None = None) -> bool:
     for node in ast.walk(fn):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
                 and node.func.attr in {"close", "aclose"} and ast.unparse(node.func.value) == var:
-            return True
+            if opened is None or _closes_on_every_path(fn, node, opened):
+                return True
+            continue
         if isinstance(node, (ast.With, ast.AsyncWith)) and any(ast.unparse(i.context_expr) == var for i in node.items):
             return True
         if isinstance(node, (ast.Return, ast.Yield, ast.YieldFrom)) and node.value is not None:
@@ -64,7 +104,7 @@ def violations(source: str, name: str = "<src>") -> list[str]:
             if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
                 cls = _client_class(node.value)
                 var = node.targets[0].id
-                if cls and not _released(fn, var) and not _MARK.search(lines[node.lineno - 1]):
+                if cls and not _released(fn, var, node) and not _MARK.search(lines[node.lineno - 1]):
                     out.append(f"{name}:{node.lineno}: {cls} bound to {var!r} in {fn.name}() is never closed")
     return out
 
@@ -75,6 +115,27 @@ class ResourceLeakGuardTests(unittest.TestCase):
 
     def test_silent_on_the_guarded_fixture(self) -> None:
         self.assertEqual(violations((FIXTURES / "resource_leak_guard" / "guarded.py").read_text()), [])
+
+    # pack-agent-composer-57f194042d
+    def test_a_close_on_only_some_paths_does_not_count(self) -> None:
+        head = "import httpx\n\ndef f(u, x):\n    c = httpx.Client()\n"
+        for body in (
+            "    r = c.get(u)\n    if x:\n        c.close()\n    return r\n",
+            "    try:\n        return c.get(u)\n    except Exception:\n        c.close()\n        raise\n",
+            "    if x:\n        return None\n    r = c.get(u)\n    c.close()\n    return r\n",
+            "    r = c.get(u)\n    x and c.close()\n    return r\n",
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(len(violations(head + body)), 1, violations(head + body))
+
+    def test_a_close_on_every_path_counts(self) -> None:
+        head = "import httpx\n\ndef f(u, x):\n    c = httpx.Client()\n"
+        for body in (
+            "    try:\n        if x:\n            return None\n        return c.get(u)\n    finally:\n        if c:\n            c.close()\n",
+            "    r = c.get(u)\n    c.close()\n    return r\n",
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(violations(head + body), [])
 
     def test_services_close_their_clients(self) -> None:
         found = []

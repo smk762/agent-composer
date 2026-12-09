@@ -174,4 +174,5 @@ infinity-manager is a small proxy on port 7997. It starts an Infinity child proc
 | `CHAT_URL` | `http://127.0.0.1:9150` | Base URL; scripts append `/chat` and `/health` |
 | `INGEST_URL` | `http://127.0.0.1:9050` | Base URL; `test_endpoints.py` appends `/health`. Signed requests go to `${INGEST_URL}/ingest`. |
 | `RAG_API_KEY` (or `CHAT_API_KEY`) | (empty) | Bearer key for `/chat`. Required unless the server runs with `DEV_AUTH_BYPASS=1`. |
+| `CHAT_ALLOW_INSECURE_HTTP` | (empty) | `example_tool_calling_client.py` sends the key only over https or to a loopback host; `1` allows plain http to another host (a LAN you trust). It follows a redirect only within `CHAT_URL`'s origin. `ingest_code.py` warns (doesn't refuse) on plain http to a non-loopback `INGEST_URL`. |
 | `INGEST_SHARED_SECRET` | | For signing ingest requests |
