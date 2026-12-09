@@ -33,8 +33,10 @@ class Counts:
 async def reencrypt(db: AsyncSession, *, apply: bool) -> Counts:
     """Re-encrypt every stored key not in the current format; commit only when *apply*."""
     counts = Counts()
+    # FOR UPDATE: a key saved while this runs waits for the commit, so the stale plaintext read here
+    # can never overwrite it (a lost update). Postgres honours it; sqlite ignores it.
     rows = (await db.execute(
-        select(ProviderConfig).where(ProviderConfig.encrypted_api_key.is_not(None))
+        select(ProviderConfig).where(ProviderConfig.encrypted_api_key.is_not(None)).with_for_update()
     )).scalars().all()
     for row in rows:
         if not row.encrypted_api_key:

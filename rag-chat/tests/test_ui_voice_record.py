@@ -79,6 +79,30 @@ class RecordDoubleClickTests(unittest.TestCase):
         out = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True, timeout=30).stdout
         self.assertEqual(json.loads(out), {"recorders": 1, "intervals": 1, "activeIntervals": 0, "liveTracks": 0})
 
+    @unittest.skipUnless(shutil.which("node"), "node not installed")
+    def test_setup_failure_after_the_mic_is_granted_releases_it(self) -> None:
+        # pack-agent-composer-3de8590658: start() throwing left the tracks live under "Mic access denied".
+        page = _page()
+        start = page.index("// ── Recording ──")
+        end = page.index("function transcribeAudio(", start)
+        scenario = r"""
+(async () => {
+  MediaRecorder.prototype.start = function () { throw new Error("recorder busy"); };
+  listeners.click();
+  pendingMic.forEach(f => f());
+  await flush();
+  process.stdout.write(JSON.stringify({
+    liveTracks: streams.filter(s => s.track.live).length,
+    activeIntervals: liveIntervals.size,
+    label: recLabel.textContent,
+  }));
+})();
+"""
+        out = subprocess.run(["node", "-e", _HARNESS + page[start:end] + scenario],
+                             capture_output=True, text=True, check=True, timeout=30).stdout
+        self.assertEqual(json.loads(out), {"liveTracks": 0, "activeIntervals": 0,
+                                           "label": "Recording failed: recorder busy"})
+
     def test_start_is_guarded_while_mic_is_pending(self) -> None:
         page = _page()
         fn = page[page.index("function startRecording()"):page.index("function stopRecording()")]

@@ -39,7 +39,8 @@ EmbedFn = Callable[[str], Awaitable[List[float]]]
 
 _QUERY_CAP = 1000
 _SNIPPET_CHARS = 600
-_DEF_RE = re.compile(r"^[+-]\s*(?:export\s+)?(?:async\s+)?(?:def|class|function|func|fn|interface|struct|type)\s+([A-Za-z_]\w*)", re.M)
+# Horizontal whitespace only: \s would cross a newline and take a context line's definition (1a382b3226).
+_DEF_RE = re.compile(r"^[+-][ \t]*(?:export[ \t]+)?(?:async[ \t]+)?(?:def|class|function|func|fn|interface|struct|type)[ \t]+([A-Za-z_]\w*)", re.M)
 _PATH_RE = re.compile(r"^(?:\+\+\+ b/|--- a/)(\S+)", re.M)
 _HUNK_CTX_RE = re.compile(r"^@@[^@\n]*@@[ \t]*(\S[^\n]*)$", re.M)
 _PACK_LOCATION_RE = re.compile(r"\*\*location:\*\*\s*`([^`]+)`")
@@ -131,7 +132,8 @@ async def fetch_code_snippets(query: str, *, repo: Optional[str] = None, top_k: 
             vector = await (embed or embed_code_query)(query)
         except Exception as exc:
             return CodeSnippets([], warning=f"Related-code search skipped: embedding the query failed ({exc})")
-        flt = qm.Filter(must=[qm.FieldCondition(key="repo", match=qm.MatchValue(value=repo))]) if repo else None
+        # An empty repo is still a repo filter (it matches nothing), never "every repo" (387458f767).
+        flt = qm.Filter(must=[qm.FieldCondition(key="repo", match=qm.MatchValue(value=repo))]) if repo is not None else None
         hits = await qc.search(collection_name=collection, query_vector=qm.NamedVector(name="dense", vector=vector),
                                query_filter=flt, limit=top_k, with_payload=True)
         return CodeSnippets([s for s in (_format(h) for h in hits or []) if s])

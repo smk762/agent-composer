@@ -194,6 +194,18 @@ class PlainHttpTests(_Base):
             with patch.dict(os.environ, {"ARGUS_PLAIN_HTTP_KEY_HOSTS": allowed}):
                 self.assertEqual(voice._plaintext_host(self.base), refused, allowed)
 
+    def test_bracketed_ipv6_entries_match(self) -> None:
+        # pack-agent-composer-17f5f6b585: "[2001:db8::1]" kept its brackets and never matched.
+        url = "http://[2001:db8::1]:8141"
+        for allowed, refused in (
+            ("[2001:db8::1]", None),
+            ("[2001:db8::1]:8141", None),
+            ("[2001:db8::1]:9000", "[2001:db8::1]:8141"),
+            ("[2001:db8::2]", "[2001:db8::1]:8141"),
+        ):
+            with patch.dict(os.environ, {"ARGUS_PLAIN_HTTP_KEY_HOSTS": allowed}):
+                self.assertEqual(voice._plaintext_host(url), refused, allowed)
+
 
 class AllowedPlainHttpTests(_Base):
     base = "http://morpheus:8141"

@@ -61,9 +61,14 @@ def _request(
         with _http_opener().open(req, timeout=10) as resp:
             raw = resp.read()
             ctype = resp.headers.get("Content-Type", "")
+            text = raw.decode("utf-8", errors="replace")
             if "application/json" in ctype:
-                return resp.status, json.loads(raw.decode("utf-8") or "{}")
-            return resp.status, raw.decode("utf-8", errors="replace")
+                try:
+                    return resp.status, json.loads(text or "{}")
+                except ValueError:
+                    # The endpoint answered: keep its status and show the body, never status 0.
+                    return resp.status, text
+            return resp.status, text
     except urllib.error.HTTPError as e:
         msg = e.read().decode("utf-8", errors="replace")
         return e.code, msg

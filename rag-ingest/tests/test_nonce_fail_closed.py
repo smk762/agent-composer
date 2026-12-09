@@ -53,5 +53,15 @@ class UnreachableRedisTests(unittest.TestCase):
         self.assertEqual(backend, "sqlite-fallback")
 
 
+    def test_the_dropped_redis_client_is_closed_on_fallback(self) -> None:
+        # pack-agent-composer-3ad3707951: the Redis store was dropped with its pool still open.
+        import redis
+
+        with mock.patch.object(self.main, "NONCE_ALLOW_SQLITE_FALLBACK", True, create=True), \
+                mock.patch.object(redis.Redis, "close", autospec=True) as close:
+            self.main._build_nonce_store()
+        close.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()

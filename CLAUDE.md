@@ -57,7 +57,7 @@ docker exec -it ollama ollama pull qwen2.5-coder:32b
 Copy `.env.example` → `.env`. Hosts in this file are placeholders (`<STATEFUL_HOST>`, `<AGENT_HOST>`, …); the real host/IP is in the local `.env`, so check it there. Key variables:
 
 - `INGEST_SHARED_SECRET` — required for rag-ingest HMAC signing (at least 16 characters, whitespace not counted); also the HKDF source of the optional envelope key
-- `PROVIDER_ENCRYPTION_KEY` — encrypts users' image/video provider API keys at rest (rag-chat); unset ⇒ saving one is a 503, never base64. Each key gets its own PBKDF2 salt (`v2:<salt>:<fernet>`); static-salt Fernet rows and older base64 rows stay readable, and `python -m app.providers.reencrypt_keys --apply` rewrites them as v2
+- `PROVIDER_ENCRYPTION_KEY` — encrypts users' image/video provider API keys at rest (rag-chat); unset ⇒ saving one is a 503, never base64. Each key gets its own PBKDF2 salt (`v2:<salt>:<fernet>`); static-salt Fernet rows and older base64 rows stay readable, and `python -m app.providers.reencrypt_keys --apply` rewrites them as v2 (base64 rows are effectively plaintext: encrypt them, then rotate those keys at the provider)
 - `QDRANT_URL` — defaults to `http://<STATEFUL_HOST>:6333` (Qdrant, Postgres and MinIO run on the stateful node, not in this compose file; `S3_ENDPOINT_URL` / `S3_PUBLIC_URL` default there too)
 - `DATABASE_URL` — Postgres on the stateful node (required: compose has no default; `.env.example` has `postgresql://ragchat:REPLACE_ME@<STATEFUL_HOST>:5432/ragchat`)
 - `RETRIEVAL_PROFILE` — `text` (default, Ollama) or `code` (tree-sitter + Infinity)

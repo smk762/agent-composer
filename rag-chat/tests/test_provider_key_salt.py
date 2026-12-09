@@ -136,5 +136,26 @@ class ReencryptTests(_Fresh, unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(stored["nokey"])
 
 
+    async def test_rows_are_locked_while_rewritten(self) -> None:
+        # pack-agent-composer-d44ce69c65: an unlocked read lets a key saved during the run be overwritten
+        # with the stale plaintext. sqlite drops FOR UPDATE, so check the statement as Postgres runs it.
+        from sqlalchemy.dialects import postgresql
+
+        from app.providers.reencrypt_keys import reencrypt
+
+        seen = []
+        async with self.Session() as db:
+            real = db.execute
+
+            async def spy(stmt, *a, **kw):
+                seen.append(str(stmt.compile(dialect=postgresql.dialect())))
+                return await real(stmt, *a, **kw)
+
+            with mock.patch.object(db, "execute", spy):
+                await reencrypt(db, apply=False)
+        self.assertTrue(seen)
+        self.assertIn("FOR UPDATE", seen[0])
+
+
 if __name__ == "__main__":
     unittest.main()

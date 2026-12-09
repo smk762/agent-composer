@@ -105,9 +105,9 @@ def _pinned_models() -> set[str]:
     raw = os.getenv("OLLAMA_LEASE_PINNED_MODELS", "").strip()
     if raw.lower() == "none":
         return set()
-    if not raw:
-        raw = os.getenv("EMBED_MODEL", "").strip() or "nomic-embed-text"
-    return {m.strip() for m in raw.split(",") if m.strip()}
+    models = {m.strip() for m in raw.split(",") if m.strip()}
+    # Empty, or only separators (","): the default, never "pin nothing" (that is "none").
+    return models or {os.getenv("EMBED_MODEL", "").strip() or "nomic-embed-text"}
 
 
 PINNED_MODELS = _pinned_models()

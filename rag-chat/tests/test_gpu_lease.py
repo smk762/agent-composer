@@ -37,13 +37,26 @@ FAKE_DNS = {
 
 def fake_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
     if host in FAKE_DNS:
-        return [(socket.AF_INET6 if ":" in a else socket.AF_INET, socket.SOCK_STREAM, 6, "",
-                 (a, port, 0, 0) if ":" in a else (a, port)) for a in FAKE_DNS[host]]
+        # Filtered by family like the real call, so a caller asking for one family gets only that one.
+        entries = [(socket.AF_INET6 if ":" in a else socket.AF_INET, type or socket.SOCK_STREAM, proto or 6, "",
+                    (a, port, 0, 0) if ":" in a else (a, port)) for a in FAKE_DNS[host]]
+        return [e for e in entries if family in (socket.AF_UNSPEC, e[0])]
     try:
         # Literals only: never real DNS. Keep the caller's flags (asyncio passes all six positionally).
         return _REAL_GETADDRINFO(host, port, family, type, proto, flags | socket.AI_NUMERICHOST)
     except socket.gaierror:
         raise socket.gaierror(socket.EAI_NONAME, f"no such host {host!r}") from None
+
+
+
+class FakeDnsTest(unittest.TestCase):
+    def test_family_is_honoured(self):
+        # pack-agent-composer-4a018a9caa: the fake returned both families whatever was asked.
+        v4 = fake_getaddrinfo("mixed.example", 80, socket.AF_INET)
+        self.assertEqual([e[4][0] for e in v4], ["10.0.0.7"])
+        v6 = fake_getaddrinfo("mixed.example", 80, socket.AF_INET6)
+        self.assertEqual([e[4][0] for e in v6], ["fd00:ec2::254"])
+        self.assertEqual(len(fake_getaddrinfo("mixed.example", 80)), 2)
 
 
 class _FakeCoordinator:
@@ -503,6 +516,11 @@ class VramAndPinsTest(unittest.TestCase):
                 self.assertEqual(gpu_lease._pinned_models(), set())
             with patch.dict("os.environ", {"OLLAMA_LEASE_PINNED_MODELS": "a, b"}):
                 self.assertEqual(gpu_lease._pinned_models(), {"a", "b"})
+
+    def test_separators_alone_mean_the_default_not_no_pins(self) -> None:
+        for raw in (",", " , ", ",,"):
+            with self.subTest(raw=raw), patch.dict("os.environ", {"OLLAMA_LEASE_PINNED_MODELS": raw, "EMBED_MODEL": "emb"}):
+                self.assertEqual(gpu_lease._pinned_models(), {"emb"})
 
     # pack-agent-composer-7d7b47cbc9
     def test_pinned_defaults_fallback_when_embed_model_is_empty(self) -> None:
