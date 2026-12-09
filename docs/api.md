@@ -204,7 +204,7 @@ Runs a multi-model agentic repair loop (fixer → critic → adversary), validat
 | Method | Path | Auth | Notes |
 |---|---|---|---|
 | POST | `/api/repair/run` | auth | SSE stream; events: `started`, `pack_loaded`, `iteration`, `warning`, `error`, `complete`. Every run needs a user, read-only ones (review, suggest, temp-copy `auto_fix`) too; without one it is a 401 before any work starts. 503 when 200 jobs are already running. |
-| GET | `/api/repair/jobs/{job_id}` | auth | Job state; the job keeps running if the SSE client disconnects, so poll this for the outcome |
+| GET | `/api/repair/jobs/{job_id}` | auth | Job state; the job keeps running if the SSE client disconnects, so poll this for the outcome. Only the user who started the job can read it; anyone else gets a 404, as for a missing job |
 
 Key fields (`app/repair/models.py`): `repo`, `diff` or `compare_branch`, `pack_id` (an ai-code-auditor pack; `repo` may then be omitted), `audit_api_base`, `errors`, `mode` (`auto_fix`, `review` or `suggest`), `apply`, `git_ops`, `fix_model`, `critique_model`, `adversarial_model`, `max_iterations` (1–10, default 3), `validate_tests`.
 

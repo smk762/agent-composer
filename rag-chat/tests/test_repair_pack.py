@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import httpx
 
+from app.models.schemas import AuthContext
 from app.repair import multi_model, url_policy
 from app.repair.context_builder import build_repair_context
 from app.repair.models import RepairRequest
@@ -530,7 +531,8 @@ class RepairEndpointTests(unittest.TestCase):
 
         async def scenario():
             resp = await self.router_mod.run_repair(
-                Req(repo="argus-cortex", diff="--- a\n+++ b\n", validate_tests=False))
+                Req(repo="argus-cortex", diff="--- a\n+++ b\n", validate_tests=False),
+                auth=AuthContext(user_id="test", via="dev"))
             it = resp.body_iterator
             first = await it.__anext__()
             job_id = json.loads(first.split("data:", 1)[1])["job_id"]
