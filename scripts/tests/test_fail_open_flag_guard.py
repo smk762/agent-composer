@@ -185,7 +185,7 @@ class FailOpenFlagGuardTests(unittest.TestCase):
         for path in python_files():
             found += py_violations(path.read_text(encoding="utf-8"), str(path.relative_to(REPO)))
         for path in compose_files():
-            found += compose_violations(path.read_text(encoding="utf-8"), path.name)
+            found += compose_violations(path.read_text(encoding="utf-8"), str(path.relative_to(REPO)))
         self.assertEqual(found, [], "\n".join(found))
 
 
