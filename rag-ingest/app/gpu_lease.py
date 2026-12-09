@@ -153,9 +153,9 @@ class PriorityMiddleware:
 def _effective_priority(call_site: str) -> str:
     """The call site's class, or the request's ``X-Argus-Priority`` when that is lower."""
     asked = _priority.get()
-    if asked is None or asked == call_site:
+    if asked not in PRIORITIES or call_site not in PRIORITIES:
         return call_site
-    if call_site not in PRIORITIES or PRIORITIES.index(asked) > PRIORITIES.index(call_site):
+    if PRIORITIES.index(asked) > PRIORITIES.index(call_site):
         return asked
     return call_site
 

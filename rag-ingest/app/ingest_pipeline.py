@@ -474,11 +474,14 @@ async def _other_labels(q: AsyncQdrantClient, collection: str, flt: qm.Filter) -
     _MAX_LABELS_LISTED): one point per label, each query excluding the labels already found."""
     must_not = list(flt.must_not or [])
     found: List[str] = []
-    for _ in range(_MAX_LABELS_LISTED):
-        pts, _ = await q.scroll(collection_name=collection, scroll_filter=qm.Filter(must_not=must_not),
+    while True:
+        pts, _ = await q.scroll(collection_name=collection,
+                                scroll_filter=flt.model_copy(update={"must_not": must_not}),
                                 limit=1, with_payload=["embedder"], with_vectors=False)
         if not pts:
             return sorted(found)
+        if len(found) >= _MAX_LABELS_LISTED:
+            return sorted(found) + ["..."]
         label = (pts[0].payload or {}).get("embedder")
         if label is None:
             found.append("(unlabelled)")
@@ -488,8 +491,7 @@ async def _other_labels(q: AsyncQdrantClient, collection: str, flt: qm.Filter) -
             must_not.append(qm.FieldCondition(key="embedder", match=qm.MatchValue(value=label)))
         else:  # a label no match condition can exclude: name it once and stop
             found.append(repr(label))
-            break
-    return sorted(found) + ["..."]
+            return sorted(found) + ["..."]
 
 
 # ---- Per-doc ingest helpers --------------------------------------------------

@@ -65,18 +65,33 @@ def shared_secret() -> str:
     return secret
 
 
+def _http_opener() -> urllib.request.OpenerDirector:
+    """urlopen's opener without the file:, ftp: and data: handlers, so a redirect can't leave http(s)."""
+    opener = urllib.request.OpenerDirector()
+    proxies = {k: v for k, v in urllib.request.getproxies().items() if k in ("http", "https")}
+    for handler in (
+        urllib.request.ProxyHandler(proxies), urllib.request.UnknownHandler(),
+        urllib.request.HTTPHandler(), urllib.request.HTTPSHandler(),
+        urllib.request.HTTPDefaultErrorHandler(), urllib.request.HTTPRedirectHandler(),
+        urllib.request.HTTPErrorProcessor(),
+    ):
+        opener.add_handler(handler)
+    return opener
+
+
 def post(url: str, secret: str, payload: dict) -> tuple[int, object]:
     """Sign as rag-ingest expects: HMAC-SHA256(sha256(secret), "{ts}.{nonce}.{sha256(body)}")."""
     body = json.dumps(payload).encode()
     ts, nonce = str(int(time.time())), secrets.token_hex(16)
     msg = f"{ts}.{nonce}.{hashlib.sha256(body).hexdigest()}".encode()
     sig = hmac.new(hashlib.sha256(secret.encode()).digest(), msg, hashlib.sha256).hexdigest()
-    if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
+    endpoint = f"{url}/ingest"
+    if urllib.parse.urlsplit(endpoint).scheme not in ("http", "https"):
         raise ValueError(f"not an http(s) URL: {url!r}")
-    req = urllib.request.Request(f"{url}/ingest", data=body, headers={
+    req = urllib.request.Request(endpoint, data=body, headers={
         "Content-Type": "application/json", "X-Timestamp": ts, "X-Nonce": nonce, "X-Signature": sig})
     try:
-        with urllib.request.urlopen(req, timeout=600) as r:
+        with _http_opener().open(req, timeout=600) as r:
             return r.status, json.loads(r.read())
     except urllib.error.HTTPError as e:
         return e.code, e.read().decode(errors="replace")[:400]

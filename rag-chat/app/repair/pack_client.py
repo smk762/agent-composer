@@ -117,6 +117,15 @@ def _one_line(value: Any) -> str:
     return " ".join("".join(c if c.isprintable() else " " for c in str(value)).split())
 
 
+def _brief_section(brief: str) -> list[str]:
+    """The brief is free text from the audit API like the recommendation: fenced, so it
+    can't add sections or bullets of its own."""
+    text = brief.strip()
+    if len(text) > _BRIEF_CAP:
+        text = text[:_BRIEF_CAP] + "\n... (truncated)"
+    return ["", "### Pack brief", *_code_fence(text)]
+
+
 def build_pack_block(pack: dict[str, Any], brief: str = "") -> PackContext:
     """Render the repair-context block from a pack JSON dict (+ optional brief)."""
     narrative = _section(pack, "narrative")
@@ -175,10 +184,7 @@ def build_pack_block(pack: dict[str, Any], brief: str = "") -> PackContext:
         lines += ["", "### Code snippet", *_code_fence(str(snippet)[:2_000])]
 
     if brief.strip():
-        text = brief.strip()
-        if len(text) > _BRIEF_CAP:
-            text = text[:_BRIEF_CAP] + "\n... (truncated)"
-        lines += ["", "### Pack brief", "", text]
+        lines += _brief_section(brief)
 
     return PackContext(
         pack_id=pack_id,
@@ -280,7 +286,7 @@ async def fetch_pack_context(
             pack_id=pack_id,
             ok=True,
             title=pack_id,
-            block="## Agent work pack\n\n- **id:** `" + pack_id + "`\n\n### Pack brief\n\n" + brief.strip()[:_BRIEF_CAP],
+            block="\n".join(["## Agent work pack", "", f"- **id:** {_code_span(pack_id)}", *_brief_section(brief)]),
             warning=warning,
         )
     return PackContext(pack_id=pack_id, warning=warning or f"pack {pack_id!r} unavailable")

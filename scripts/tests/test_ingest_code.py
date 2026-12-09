@@ -78,11 +78,11 @@ class UrlSchemeTests(unittest.TestCase):
 
     def test_post_refuses_a_non_http_url(self) -> None:
         # post() checks the scheme itself, not only --url: urllib would open file:// too.
-        with unittest.mock.patch.object(ingest_code.urllib.request, "urlopen") as urlopen:
+        with unittest.mock.patch.object(ingest_code.urllib.request.OpenerDirector, "open") as opened:
             for bad in ("file:///etc/passwd", "ftp://host/x"):
                 with self.subTest(url=bad), self.assertRaises(ValueError):
                     ingest_code.post(bad, "s" * 16, {"documents": []})
-            urlopen.assert_not_called()
+            opened.assert_not_called()
 
 
 class SharedSecretTests(unittest.TestCase):

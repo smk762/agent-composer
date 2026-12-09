@@ -223,6 +223,18 @@ class OllamaLeaseTest(unittest.IsolatedAsyncioTestCase):
                 gpu_lease._priority.reset(token)
             self.assertEqual(coord.requests[0]["priority"], want, (asked, call_site))
 
+    # pack-agent-composer-f02051dcf7
+    async def test_header_priority_counts_only_between_known_classes(self) -> None:
+        for asked, call_site in (("realtime", "nightly"), ("background", "nightly"), ("urgent", "batch")):
+            coord = self._use(_FakeCoordinator())
+            token = gpu_lease._priority.set(asked)
+            try:
+                async with ollama_lease("qwen3:8b", kind="repair", priority=call_site):
+                    pass
+            finally:
+                gpu_lease._priority.reset(token)
+            self.assertEqual(coord.requests[0]["priority"], call_site, (asked, call_site))
+
     async def test_refusal_and_timeout_are_lease_errors_not_ooms(self) -> None:
         for error, retry_after in ((GpuLeaseRefused("can never fit"), None), (GpuLeaseTimeout("queued"), 30)):
             with self.subTest(error=type(error).__name__):
@@ -491,15 +503,24 @@ class CoordinatorConfigTest(unittest.TestCase):
             built.append(NullCoordinator())
             return built[-1]
 
-        got = []
+        got, errors = [], []
+
+        def call():
+            try:
+                got.append(gpu_lease.coordinator())
+            except Exception as exc:  # a thread's exception would otherwise only be printed
+                errors.append(exc)
+
         with patch.object(argus_cortex.gpu, "build_coordinator", slow_build), \
                 patch.dict("os.environ", {"ARGUS_GPU_LEASE_TIMEOUT_S": ""}):
-            threads = [threading.Thread(target=lambda: got.append(gpu_lease.coordinator())) for _ in range(4)]
+            threads = [threading.Thread(target=call) for _ in range(4)]
             for t in threads:
                 t.start()
             for t in threads:
                 t.join()
+        self.assertEqual(errors, [])
         self.assertEqual(len(built), 1)
+        self.assertEqual(len(got), 4)
         self.assertTrue(all(c is built[0] for c in got))
 
 

@@ -22,6 +22,20 @@ def _http_url(url: str) -> str:
     return url
 
 
+def _http_opener() -> urllib.request.OpenerDirector:
+    """urlopen's opener without the file:, ftp: and data: handlers, so a redirect can't leave http(s)."""
+    opener = urllib.request.OpenerDirector()
+    proxies = {k: v for k, v in urllib.request.getproxies().items() if k in ("http", "https")}
+    for handler in (
+        urllib.request.ProxyHandler(proxies), urllib.request.UnknownHandler(),
+        urllib.request.HTTPHandler(), urllib.request.HTTPSHandler(),
+        urllib.request.HTTPDefaultErrorHandler(), urllib.request.HTTPRedirectHandler(),
+        urllib.request.HTTPErrorProcessor(),
+    ):
+        opener.add_handler(handler)
+    return opener
+
+
 CHAT_URL = _http_url(os.environ.get("CHAT_URL", "http://127.0.0.1:9150")) + "/chat"
 API_KEY = os.environ.get("RAG_API_KEY") or os.environ.get("CHAT_API_KEY", "")
 
@@ -74,7 +88,7 @@ def check_basic_streaming() -> bool:
     )
     
     try:
-        with urllib.request.urlopen(req, timeout=30) as response:
+        with _http_opener().open(req, timeout=30) as response:
             # Check headers
             content_type = response.headers.get('Content-Type', '')
             if 'text/event-stream' not in content_type:
@@ -156,7 +170,7 @@ def check_streaming_with_tools() -> bool:
     )
     
     try:
-        with urllib.request.urlopen(req, timeout=30) as response:
+        with _http_opener().open(req, timeout=30) as response:
             print("Streaming with tools:")
             accumulated_content = ""
             tool_calls: dict[int, dict[str, Any]] = {}
@@ -223,7 +237,7 @@ def check_non_streaming_still_works() -> bool:
     )
     
     try:
-        with urllib.request.urlopen(req, timeout=30) as response:
+        with _http_opener().open(req, timeout=30) as response:
             data = json.loads(response.read().decode('utf-8'))
             
             if data.get('choices'):

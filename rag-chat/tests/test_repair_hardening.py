@@ -368,8 +368,8 @@ class PinnedTransportTests(unittest.IsolatedAsyncioTestCase):
     """The fetch connects to the address it vetted, so a name re-pointed after
     ``check_resolved`` (DNS rebinding) cannot reach link-local (d881588efb)."""
 
-    async def _get(self, url, answers):
-        seen: list[httpx.Request] = []
+    async def _get(self, url, answers, seen=None):
+        seen = [] if seen is None else seen
 
         def handler(request: httpx.Request) -> httpx.Response:
             seen.append(request)
@@ -396,8 +396,12 @@ class PinnedTransportTests(unittest.IsolatedAsyncioTestCase):
                 await self._get("http://rebind.example:8765/", answers)
 
     async def test_link_local_literal_is_refused(self) -> None:
-        with self.assertRaises(httpx.ConnectError):
-            await self._get("http://169.254.169.254/latest/meta-data", [])
+        # The resolver would answer with an allowed address: only the literal check refuses.
+        seen: list[httpx.Request] = []
+        for host in ("169.254.169.254", "[fe80::1]", "[::ffff:169.254.169.254]"):
+            with self.assertRaises(httpx.ConnectError, msg=host):
+                await self._get(f"http://{host}/latest/meta-data", ["192.0.2.10"], seen)
+        self.assertEqual(seen, [])
 
     async def test_pack_fetch_through_a_rebound_name_fails_soft_without_reaching_it(self) -> None:
         from app.repair import pack_client

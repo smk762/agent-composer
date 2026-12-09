@@ -1661,6 +1661,14 @@ def chat_ui():
                   if (currentConversationId) payload.conversation_id = currentConversationId;
                   if (model) payload.model = model;
 
+                  // A turn joins the transcript only once it is answered: a failed send puts the
+                  // transcript back and returns the text to the box, so the next request never
+                  // carries an unanswered user turn or a cut-off reply. The bubbles stay on screen.
+                  const answered = history;
+                  const rollBack = () => {{
+                    history = answered;
+                    msgEl.value = content;
+                  }};
                   history = [...history, {{ role: "user", content }}];
                   renderHistory();
                   msgEl.value = "";
@@ -1676,6 +1684,7 @@ def chat_ui():
                   let accContent = "";
                   let convId = currentConversationId;
                   let chunkCount = 0;
+                  let streamError = false;
 
                   try {{
                     const r = await fetch("/chat", {{
@@ -1690,6 +1699,7 @@ def chat_ui():
                       bubble.textContent = `Error: ${{r.status}} \u2014 ${{errText.substring(0, 200)}}`;
                       bubble.style.color = "#f87171";
                       statusEl.textContent = `Request failed (${{r.status}}).`;
+                      rollBack();
                       setSending(false);
                       return;
                     }}
@@ -1740,6 +1750,7 @@ def chat_ui():
                             console.error("[chat] stream error:", chunk.error);
                             bubble.textContent += "\\n[Error: " + chunk.error + "]";
                             bubble.style.color = "#f87171";
+                            streamError = true;
                           }}
                         }} catch (e) {{
                           console.warn("[chat] chunk parse error:", e, "raw:", payload_str);
@@ -1747,7 +1758,10 @@ def chat_ui():
                       }}
                     }}
 
-                    if (accContent) {{
+                    if (streamError) {{
+                      rollBack();
+                      statusEl.textContent = "The reply failed. Your message is back in the box to resend.";
+                    }} else if (accContent) {{
                       history = [...history, {{ role: "assistant", content: accContent }}];
                       renderHistory();
                       msgEl.focus();
@@ -1755,12 +1769,14 @@ def chat_ui():
                     }} else {{
                       console.warn("[chat] No content accumulated from stream");
                       statusEl.textContent = "No response content received.";
+                      rollBack();
                     }}
                   }} catch (e) {{
                     console.error("[chat] Stream error:", e);
                     bubble.textContent = "Connection error: " + e.message;
                     bubble.style.color = "#f87171";
                     statusEl.textContent = "Send failed: " + e.message;
+                    rollBack();
                   }}
                   setSending(false);
                 }}
@@ -2392,9 +2408,6 @@ def pipeline_ui():
         if (!id) return {{name:"",persona:"",state:""}};
         return loadChars().find(c=>c.id===id) || {{name:"",persona:"",state:""}};
       }}
-      function charName()    {{ return getSelectedChar().name    || "Character"; }}
-      function charPersona() {{ return getSelectedChar().persona || ""; }}
-      function charState()   {{ return getSelectedChar().state   || ""; }}
 
       function openCharModal(isNew) {{
         const c = isNew ? null : getSelectedChar();
@@ -2508,6 +2521,16 @@ def pipeline_ui():
       let _skeleton  = "";
       let _runData   = {{}};
 
+      // Stages 2-4 run on the inputs stage 1 classified, so an edit to the form after stage 1
+      // can't mix inputs across stages or leave the download describing other ones.
+      function runInputs() {{
+        const inp = _runData.inputs || {{}}, c = inp.character || {{}};
+        return {{
+          name: c.name || "Character", persona: c.persona || "", state: c.state || "",
+          turns: inp.turns || [], message: inp.message || "",
+        }};
+      }}
+
       // ---- run functions ----
       async function runClassify() {{
         const text = document.getElementById("msgInput").value.trim();
@@ -2542,14 +2565,15 @@ def pipeline_ui():
       async function runOverlay() {{
         if (!_classifyResult) {{ alert("Run stage 1 first."); return; }}
         resetDownstream(2);
+        const inp = runInputs();
         setStageState(2, "running");
         try {{
           const r = await fetch("/api/pipeline/overlay", {{
             method:"POST", headers:apiHeaders(),
             body: JSON.stringify({{
-              character_name: charName(), character_persona: charPersona(),
-              character_state: charState(), labels: _classifyResult.labels,
-              scores: _classifyResult.scores, turns: getContext(), model: stageModel(2),
+              character_name: inp.name, character_persona: inp.persona,
+              character_state: inp.state, labels: _classifyResult.labels,
+              scores: _classifyResult.scores, turns: inp.turns, model: stageModel(2),
             }}),
           }});
           if (!r.ok) {{ setStageState(2,"error"); showErr("stage2Error", await r.text()); return; }}
@@ -2570,15 +2594,16 @@ def pipeline_ui():
         if (!_classifyResult) {{ alert("Run stage 1 first."); return; }}
         if (!_directive) {{ alert("Run stage 2 first."); return; }}
         resetDownstream(3);
+        const inp = runInputs();
         setStageState(3, "running");
         try {{
           const r = await fetch("/api/pipeline/brain", {{
             method:"POST", headers:apiHeaders(),
             body: JSON.stringify({{
-              character_name: charName(), character_persona: charPersona(),
-              character_state: charState(), style_directive: _directive,
-              labels: _classifyResult.labels, turns: getContext(),
-              message: document.getElementById("msgInput").value.trim(), model: stageModel(3),
+              character_name: inp.name, character_persona: inp.persona,
+              character_state: inp.state, style_directive: _directive,
+              labels: _classifyResult.labels, turns: inp.turns,
+              message: inp.message, model: stageModel(3),
             }}),
           }});
           if (!r.ok) {{ setStageState(3,"error"); showErr("stage3Error", await r.text()); return; }}
@@ -2599,6 +2624,7 @@ def pipeline_ui():
         if (!_directive) {{ alert("Run stage 2 first."); return; }}
         if (!_skeleton)  {{ alert("Run stage 3 first."); return; }}
         resetDownstream(4);
+        const inp = runInputs();
         setStageState(4, "running");
         document.getElementById("stage4Output").style.display = "block";
         const textEl = document.getElementById("stage4Text");
@@ -2608,9 +2634,9 @@ def pipeline_ui():
           const r = await fetch("/api/pipeline/prose", {{
             method:"POST", headers:apiHeaders(),
             body: JSON.stringify({{
-              character_name: charName(), style_directive: _directive,
-              skeleton: _skeleton, turns: getContext(),
-              message: document.getElementById("msgInput").value.trim(), model: stageModel(4),
+              character_name: inp.name, style_directive: _directive,
+              skeleton: _skeleton, turns: inp.turns,
+              message: inp.message, model: stageModel(4),
             }}),
           }});
           if (!r.ok) {{ setStageState(4,"error"); showErr("stage4Error", await r.text()); return; }}

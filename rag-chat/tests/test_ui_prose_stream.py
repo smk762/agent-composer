@@ -23,6 +23,7 @@ function setStageState(n, s) { states.push(s); }
 function showErr(id, msg) { errors.push(msg); }
 function apiHeaders() { return {}; }
 function charName() { return "c"; }
+function runInputs() { return { name: "c", turns: [], message: "" }; }
 function getContext() { return []; }
 function stageModel() { return ""; }
 function stopTimer() {}

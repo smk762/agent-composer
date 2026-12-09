@@ -26,6 +26,20 @@ def _http_url(url: str) -> str:
     return url
 
 
+def _http_opener() -> urllib.request.OpenerDirector:
+    """urlopen's opener without the file:, ftp: and data: handlers, so a redirect can't leave http(s)."""
+    opener = urllib.request.OpenerDirector()
+    proxies = {k: v for k, v in urllib.request.getproxies().items() if k in ("http", "https")}
+    for handler in (
+        urllib.request.ProxyHandler(proxies), urllib.request.UnknownHandler(),
+        urllib.request.HTTPHandler(), urllib.request.HTTPSHandler(),
+        urllib.request.HTTPDefaultErrorHandler(), urllib.request.HTTPRedirectHandler(),
+        urllib.request.HTTPErrorProcessor(),
+    ):
+        opener.add_handler(handler)
+    return opener
+
+
 CHAT_BASE = _http_url(os.environ.get("CHAT_URL", "http://127.0.0.1:9150"))
 INGEST_BASE = _http_url(os.environ.get("INGEST_URL", "http://127.0.0.1:9050"))
 API_KEY = os.environ.get("RAG_API_KEY") or os.environ.get("CHAT_API_KEY", "")
@@ -44,7 +58,7 @@ def _request(
 ) -> Tuple[int, Any]:
     req = urllib.request.Request(url, data=body, headers=headers or {}, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
+        with _http_opener().open(req, timeout=10) as resp:
             raw = resp.read()
             ctype = resp.headers.get("Content-Type", "")
             if "application/json" in ctype:
