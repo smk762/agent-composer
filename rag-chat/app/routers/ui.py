@@ -3398,7 +3398,9 @@ def voice_ui():
       function startRecording() {
         if (recStarting) return;
         recStarting = true;
+        let micStream = null;  // set once the mic is granted, so a later failure can release it
         navigator.mediaDevices.getUserMedia({ audio: true }).then(stream => {
+          micStream = stream;
           recStarting = false;
           audioChunks = [];
           // Safari can't record WebM/Opus: use the browser's default there. If the recorder still
@@ -3431,7 +3433,16 @@ def voice_ui():
           }, 100);
         }).catch(err => {
           recStarting = false;
-          recLabel.textContent = "Mic access denied: " + err.message;
+          if (!micStream) {
+            recLabel.textContent = "Mic access denied: " + err.message;
+            return;
+          }
+          // The mic was granted but setting up the recording threw: don't leave it live.
+          micStream.getTracks().forEach(t => t.stop());
+          clearInterval(timerInterval);
+          recBtn.classList.remove("recording");
+          mediaRecorder = null;
+          recLabel.textContent = "Recording failed: " + err.message;
         });
       }
 
@@ -3738,9 +3749,30 @@ def voice_ui():
           const decoder = new TextDecoder();
           let buffer = "";
 
+          function handleLine(line) {
+            if (!line.startsWith("data: ")) return;
+            const payload = line.slice(6).trim();
+            if (payload === "[DONE]") return;
+            try {
+              const d = JSON.parse(payload);
+              if (d.error) {
+                ttsStatus.textContent = "Error on chunk " + d.chunk_index + ": " + d.error;
+                synthStreamBtn.disabled = false;
+                return;
+              }
+              const el = addAudioItem(d.audio_url, d.text, d.chunk_index);
+              audioQueue.push(el);
+              if (!playing) playNext();
+            } catch(e) {}
+          }
+
           function read() {
             reader.read().then(({ done, value }) => {
               if (done) {
+                // A last event without a trailing newline is still an event: flush and parse it.
+                buffer += decoder.decode();
+                if (buffer) handleLine(buffer);
+                buffer = "";
                 synthStreamBtn.disabled = false;
                 ttsStatus.textContent = "Streaming complete";
                 return;
@@ -3748,23 +3780,7 @@ def voice_ui():
               buffer += decoder.decode(value, { stream: true });
               const lines = buffer.split("\\n");
               buffer = lines.pop();
-
-              lines.forEach(line => {
-                if (!line.startsWith("data: ")) return;
-                const payload = line.slice(6).trim();
-                if (payload === "[DONE]") return;
-                try {
-                  const d = JSON.parse(payload);
-                  if (d.error) {
-                    ttsStatus.textContent = "Error on chunk " + d.chunk_index + ": " + d.error;
-                    synthStreamBtn.disabled = false;
-                    return;
-                  }
-                  const el = addAudioItem(d.audio_url, d.text, d.chunk_index);
-                  audioQueue.push(el);
-                  if (!playing) playNext();
-                } catch(e) {}
-              });
+              lines.forEach(handleLine);
               read();
             }).catch(err => {
               // A dropped connection or aborted upstream rejects the read: report it, re-enable.
