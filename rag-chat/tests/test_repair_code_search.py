@@ -49,6 +49,14 @@ class CodeQueryTests(unittest.TestCase):
             ["def with_retry(fn, attempts=3):"],
         )
 
+    def test_a_bare_sign_line_does_not_take_the_next_context_lines_definition(self):
+        # pack-agent-composer-1a382b3226: "+" alone, then an unchanged " def helper():".
+        diff = "@@ -1,3 +1,4 @@\n+\n def helper():\n-\n class Kept:\n+def added():\n"
+        q = code_search.code_query(diff)
+        self.assertIn("symbols: added", q)
+        self.assertNotIn("helper", q.split("\n")[0])
+        self.assertNotIn("Kept", q.split("\n")[0])
+
     def test_query_from_pack_when_there_is_no_diff(self):
         block = "## Agent work pack\n- **location:** `cortex/retry.py:42`\n"
         q = code_search.code_query("", block, "Extract shared retry helper")
@@ -90,6 +98,12 @@ class FetchTests(unittest.TestCase):
         self.assertTrue(all(s.startswith("`r1/pkg/mod.py:") for s in res.snippets))
         self.assertIn("(f1)", "".join(res.snippets))
         self.assertEqual(self.embedded, ["retry helper"])
+
+    def test_an_empty_repo_matches_nothing_not_every_repo(self):
+        # pack-agent-composer-387458f767: "" used to drop the filter and return r1's and r2's code.
+        self._collection()
+        res = self.fetch(repo="")
+        self.assertEqual(res.snippets, [])
 
     def test_collection_from_another_embedder_gives_a_warning_not_snippets(self):
         self._collection(label="ollama:nomic-embed-text")
