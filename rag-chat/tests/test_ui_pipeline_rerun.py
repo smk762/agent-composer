@@ -17,7 +17,8 @@ let _runTarget = null;
 const DEFAULT_MODEL = "m";
 const els = {};
 const document = {
-  getElementById: id => (els[id] = els[id] || { style: {}, textContent: "", value: "", focus() {} }),
+  getElementById: id => (els[id] = els[id] || { style: {}, textContent: "", value: "", focus() {},
+                                               classList: new Set() }),
   createElement: () => ({ click() {} }),
 };
 let char = { name: "Ada", persona: "curious", state: "calm" }, turns = ["hi"];
@@ -26,9 +27,10 @@ function getContext() { return turns.slice(); }
 function charName() { return getSelectedChar().name || "Character"; }
 function charPersona() { return getSelectedChar().persona || ""; }
 function charState() { return getSelectedChar().state || ""; }
-function resetDownstream() {}
-const _stageGen = [0, 0, 0, 0, 0];  // the page's per-stage reset counters (resetDownstream is stubbed)
-function setStageState() {}
+// setStageState, _stageGen and resetDownstream are the page's own (111ae131d7): a stub would let a
+// broken reset pass. Set.prototype.remove/contains stand in for DOMTokenList.
+Set.prototype.remove = function (...xs) { xs.forEach(x => this.delete(x)); };
+Set.prototype.contains = Set.prototype.has;
 function startTimer() {} function stopTimer() {}
 function renderStage1() {} function loadStatus() {}
 function apiHeaders() { return {}; }
@@ -83,7 +85,8 @@ class StageRerunTests(unittest.TestCase):
     def test_later_stages_use_the_inputs_stage_1_ran_on(self) -> None:
         page = ui.pipeline_ui().body.decode("utf-8")
         run = page[page.index("// ---- pipeline state ----"):page.index("// ---- render stage 1")]
-        script = _HARNESS + run + _SCENARIO
+        stages = page[page.index("// ---- stage state ----"):page.index("// ---- ModernBERT inline state")]
+        script = _HARNESS + stages + run + _SCENARIO
         out = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True, timeout=30).stdout
         self.assertEqual(json.loads(out), {
             "overlay": ["Ada", "curious", "calm", ["hi"]],
@@ -95,6 +98,35 @@ class StageRerunTests(unittest.TestCase):
                 "message": "first message",
                 "stage4": "Hello",
             },
+        })
+
+
+    @unittest.skipUnless(shutil.which("node"), "node not installed")
+    def test_rerunning_a_stage_clears_everything_after_it(self) -> None:
+        # pack-agent-composer-111ae131d7: with resetDownstream stubbed, nothing checked the reset.
+        page = ui.pipeline_ui().body.decode("utf-8")
+        run = page[page.index("// ---- pipeline state ----"):page.index("// ---- render stage 1")]
+        stages = page[page.index("// ---- stage state ----"):page.index("// ---- ModernBERT inline state")]
+        scenario = r"""
+(async () => {
+  document.getElementById("msgInput").value = "first message";
+  await runClassify(); await runOverlay(); await runBrain(); await runProse();
+  const before = { gen: _stageGen.slice(), stage4: !!_runData.stage4, card4: [...els.stage4Card.classList] };
+  replies.overlay = new Promise(() => {});  // stage 2 re-runs and stays in flight
+  runOverlay();
+  process.stdout.write(JSON.stringify({ before, after: {
+    gen: _stageGen.slice(), stage1: !!_runData.stage1, stage3: _runData.stage3, stage4: _runData.stage4,
+    skeleton: _skeleton, cards: [2, 3, 4].map(n => [...els["stage" + n + "Card"].classList]),
+    dl: els.dlBtn.style.display } }));
+})();
+"""
+        out = subprocess.run(["node", "-e", _HARNESS + stages + run + scenario],
+                             capture_output=True, text=True, check=True, timeout=30).stdout
+        self.assertEqual(json.loads(out), {
+            "before": {"gen": [0, 1, 2, 3, 4], "stage4": True, "card4": ["complete"]},
+            # Stage 2 and everything after it reset once more; stage 1 is untouched.
+            "after": {"gen": [0, 1, 3, 4, 5], "stage1": True, "stage3": None, "stage4": None, "skeleton": "",
+                      "cards": [["running"], [], []], "dl": "none"},
         })
 
 
