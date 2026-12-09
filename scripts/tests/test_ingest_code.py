@@ -4,10 +4,12 @@
 """
 
 import contextlib
+import http.server
 import importlib.util
 import io
 import os
 import tempfile
+import threading
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -83,6 +85,54 @@ class UrlSchemeTests(unittest.TestCase):
                 with self.subTest(url=bad), self.assertRaises(ValueError):
                     ingest_code.post(bad, "s" * 16, {"documents": []})
             opened.assert_not_called()
+
+
+class RedirectTests(unittest.TestCase):
+    # pack-agent-composer-aa3cfd0761: urllib copies X-Signature/X-Nonce onto a redirect to any host.
+    def setUp(self) -> None:
+        env = unittest.mock.patch.dict(os.environ, {"no_proxy": "*", "NO_PROXY": "*"})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def _serve(self, handler) -> str:
+        server = http.server.HTTPServer(("127.0.0.1", 0), handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return f"http://127.0.0.1:{server.server_address[1]}"
+
+    def test_a_redirect_is_not_followed_with_the_signed_headers(self) -> None:
+        seen = []
+
+        class Other(http.server.BaseHTTPRequestHandler):
+            def _record(self) -> None:
+                seen.append(dict(self.headers))
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+            do_GET = do_POST = _record
+
+            def log_message(self, *args) -> None:
+                pass
+
+        other = self._serve(Other)
+
+        class Redirect(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                self.send_response(302)
+                self.send_header("Location", f"{other}/elsewhere")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *args) -> None:
+                pass
+
+        status, _ = ingest_code.post(self._serve(Redirect), "s" * 16, {"documents": []})
+        self.assertEqual(status, 302)
+        self.assertEqual(seen, [], "the signed headers reached the redirect target")
 
 
 class PlaintextWarningTests(unittest.TestCase):

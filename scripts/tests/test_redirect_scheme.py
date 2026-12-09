@@ -59,9 +59,9 @@ class RedirectSchemeTests(unittest.TestCase):
         self.addCleanup(ftp.stop)
 
     def test_ingest_code_post(self) -> None:
-        ingest_code = _load("ingest_code.py")
-        with self.assertRaises(urllib.error.URLError):
-            ingest_code.post(self.base, "s" * 16, {"documents": []})
+        # ingest_code follows no redirect at all: post() reports the 302.
+        status, _ = _load("ingest_code.py").post(self.base, "s" * 16, {"documents": []})
+        self.assertEqual(status, 302)
         self.ftp_open.assert_not_called()
 
     def test_example_client_call_chat(self) -> None:
