@@ -430,15 +430,24 @@ class CoordinatorConfigTest(unittest.TestCase):
             built.append(NullCoordinator())
             return built[-1]
 
-        got = []
+        got, errors = [], []
+
+        def call():
+            try:
+                got.append(gpu_lease.coordinator())
+            except Exception as exc:  # a thread's exception would otherwise only be printed
+                errors.append(exc)
+
         with patch.object(argus_cortex.gpu, "build_coordinator", slow_build), \
                 patch.dict("os.environ", {"ARGUS_GPU_LEASE_TIMEOUT_S": ""}):
-            threads = [threading.Thread(target=lambda: got.append(gpu_lease.coordinator())) for _ in range(4)]
+            threads = [threading.Thread(target=call) for _ in range(4)]
             for t in threads:
                 t.start()
             for t in threads:
                 t.join()
+        self.assertEqual(errors, [])
         self.assertEqual(len(built), 1)
+        self.assertEqual(len(got), 4)
         self.assertTrue(all(c is built[0] for c in got))
 
 
