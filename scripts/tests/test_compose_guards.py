@@ -47,6 +47,18 @@ class ComposeGuardTests(unittest.TestCase):
         ports = re.findall(r'^\s*-\s*"([^"]*):11434"$', COMPOSE, re.M)
         self.assertEqual(ports, ["${OLLAMA_BIND_IP:-127.0.0.1}:${OLLAMA_PORT:-11434}"])
 
+    def test_ollama_healthcheck_uses_the_images_own_client(self) -> None:
+        # ollama/ollama ships neither wget nor curl: a probe through them always fails,
+        # so the container reads unhealthy while it serves and service_healthy never holds.
+        block = re.search(r"^  ollama:\n((?:    .*\n|\s*\n)+)", COMPOSE, re.M)
+        self.assertIsNotNone(block, "no ollama service in docker-compose.yml")
+        tests = re.findall(r"^\s*test:\s*(\[.*\])\s*$", block.group(1), re.M)
+        self.assertEqual(len(tests), 1, "ollama needs exactly one healthcheck test")
+        argv = re.findall(r'"([^"]*)"', tests[0])
+        self.assertEqual(argv[:2], ["CMD", "ollama"])
+        for tool in ("wget", "curl"):
+            self.assertNotIn(tool, " ".join(argv))
+
 
 if __name__ == "__main__":
     unittest.main()
