@@ -411,7 +411,10 @@ services:
       start_period: 60s
     networks: [internal]
 
-  # Cloudflare Tunnel (publish ONLY rag-ingest + rag-chat hostnames in Cloudflare UI)
+  # Cloudflare Tunnel (publish ONLY rag-ingest + rag-chat hostnames in Cloudflare UI).
+  # Each hostname needs its Cloudflare Access app before it is published (README
+  # "Cloudflare Zero Trust setup"): rag-ingest service-token only, rag-chat SSO, and
+  # a Block app on the chat hostname's /metrics path.
   cloudflared:
     image: cloudflare/cloudflared:latest
     container_name: cloudflared

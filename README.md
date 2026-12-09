@@ -219,6 +219,14 @@ Create Access apps for the two hostnames:
 - Create a Service Token per client (laptop/CI/agent)
 - Rotate tokens as needed
 
+Never publish the rag-ingest hostname without its Access app: the HMAC signature is then its only gate.
+
+**`/metrics` on the chat hostname (block)**
+- rag-chat serves `/metrics` without an API key (for the Prometheus scrape on the LAN), and the tunnel routes the
+  whole hostname, so add a second Access app for `your-chat-hostname.example.com` with path `metrics`, whose only
+  policy is **Block** (include: Everyone). Access applies the most specific path, so the rest of the hostname keeps
+  the SSO policy above and `/metrics` answers no one through the tunnel. Scrape it on the LAN (`http://<host>:9150/metrics`).
+
 ## Simple UI
 
 ### `rag-chat`
@@ -238,7 +246,7 @@ Simple form to submit chunks for embedding and upserting to qdrant.
 - **[docs/integration-guide.md](docs/integration-guide.md)**: calling the stack from another host (LAN or Cloudflare Access), with ready-to-copy client snippets.
 
 ### `rag-chat`
-**Auth:** every generative, cost-bearing or state-changing route needs `Authorization: Bearer <key>` (create one at `/ui/api-keys`), a verified Cloudflare Access identity, or `DEV_AUTH_BYPASS=1` (local dev only; ignored when `CF_ACCESS_TEAM_DOMAIN` or `CF_ACCESS_AUD` is set). That covers chat, history, API keys, generation, providers, runtime, guard checks, all voice synthesis/transcription/analysis and clone routes, the pipeline stages and `classify`, and every repair run and job lookup. Only health and status reads are open: `/health`, `/models`, `/metrics` (for the Prometheus scrape; keep it off the public tunnel), `/api/guard/categories`, `/api/guard/policy`, `/api/voice/engines`, `/api/pipeline/status`, `GET /api/pipeline/labels`, and the UI HTML pages (their API calls send the saved key, or the Access cookie).
+**Auth:** every generative, cost-bearing or state-changing route needs `Authorization: Bearer <key>` (create one at `/ui/api-keys`), a verified Cloudflare Access identity, or `DEV_AUTH_BYPASS=1` (local dev only; ignored when `CF_ACCESS_TEAM_DOMAIN` or `CF_ACCESS_AUD` is set). That covers chat, history, API keys, generation, providers, runtime, guard checks, all voice synthesis/transcription/analysis and clone routes, the pipeline stages and `classify`, and every repair run and job lookup. Only health and status reads are open: `/health`, `/models`, `/metrics` (for the Prometheus scrape; block it on the tunnel, see [Cloudflare Zero Trust setup](#3-add-cloudflare-access-apps--policies)), `/api/guard/categories`, `/api/guard/policy`, `/api/voice/engines`, `/api/pipeline/status`, `GET /api/pipeline/labels`, and the UI HTML pages (their API calls send the saved key, or the Access cookie).
 
 - `GET /health`, `GET /models`, `GET /metrics`
 - `POST /chat`: OpenAI-style chat with `model`, `conversation_id`, `tools`, `temperature`, `max_tokens` and `stream` (SSE ending in `[DONE]`). Returns `choices`, `usage` and `conversation_id`, and persists the conversation.
