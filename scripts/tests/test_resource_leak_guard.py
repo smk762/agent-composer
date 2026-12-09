@@ -127,10 +127,10 @@ def violations(source: str, name: str = "<src>") -> list[str]:
 
 class ResourceLeakGuardTests(unittest.TestCase):
     def test_fires_on_the_unguarded_fixture(self) -> None:
-        self.assertEqual(len(violations((FIXTURES / "resource_leak_guard" / "unguarded.py").read_text())), 2)
+        self.assertEqual(len(violations((FIXTURES / "resource_leak_guard" / "unguarded.py").read_text(encoding="utf-8"))), 2)
 
     def test_silent_on_the_guarded_fixture(self) -> None:
-        self.assertEqual(violations((FIXTURES / "resource_leak_guard" / "guarded.py").read_text()), [])
+        self.assertEqual(violations((FIXTURES / "resource_leak_guard" / "guarded.py").read_text(encoding="utf-8")), [])
 
     # pack-agent-composer-57f194042d
     def test_a_close_on_only_some_paths_does_not_count(self) -> None:
