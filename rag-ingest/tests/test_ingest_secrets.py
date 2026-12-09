@@ -87,6 +87,18 @@ class EnvelopeHandlingTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 _open({"token": token}, True)
 
+    def test_a_malformed_key_is_a_server_error_not_a_bad_envelope(self) -> None:
+        token = Fernet(_hkdf_key(SECRET)).encrypt(b"{}").decode()
+        with mock.patch.object(main, "_fernet", lambda: Fernet(b"not-a-fernet-key")):
+            with self.assertRaises(ValueError):
+                _open({"token": token}, True)
+
+    def test_undecodable_token_is_still_400(self) -> None:
+        for token in ("not-a-token", "\ud800"):
+            with self.subTest(token=token), self.assertRaises(HTTPException) as cm:
+                _open({"token": token}, True)
+            self.assertEqual(cm.exception.status_code, 400)
+
 
 class WhitespaceSecretTests(unittest.TestCase):
     def test_whitespace_padded_short_secret_refuses_to_start(self) -> None:

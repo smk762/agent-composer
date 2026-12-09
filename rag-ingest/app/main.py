@@ -216,8 +216,9 @@ def _open_envelope(token: Any) -> Any:
     JSON is the client's fault (400); anything else surfaces as a server error."""
     if not isinstance(token, str):
         raise HTTPException(400, "Invalid encrypted envelope")
+    fernet = _fernet()  # outside the try: a key error is the server's, whatever its type
     try:
-        plaintext = _fernet().decrypt(token.encode("utf-8"), ttl=MAX_SKEW_S)
+        plaintext = fernet.decrypt(token.encode("utf-8"), ttl=MAX_SKEW_S)
         return json.loads(plaintext.decode("utf-8"))
     except (InvalidToken, ValueError):  # ValueError covers JSON and UTF-8 decode errors
         raise HTTPException(400, "Invalid encrypted envelope")
