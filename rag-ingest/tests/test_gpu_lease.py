@@ -5,6 +5,7 @@ rag-chat and rag-ingest carry identical copies of gpu_lease.py and of this test.
 
 import contextlib
 import json
+import os
 import socket
 import threading
 import time
@@ -290,6 +291,7 @@ class OllamaLeaseTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_against_cortex_broker_client_401_and_unreachable(self) -> None:
         """The real BrokerCoordinator: a 401 fails closed, an unreachable broker falls back."""
+        self._allow_plain_http("morpheus:8120")
 
         def rejecting(request: httpx.Request) -> httpx.Response:
             return httpx.Response(401, json={"detail": "bad token"})
@@ -326,8 +328,33 @@ class OllamaLeaseTest(unittest.IsolatedAsyncioTestCase):
                 raise httpx.ConnectError("down")
         self.assertEqual(coord.exits, ["ConnectError"])
 
+    def _allow_plain_http(self, hosts: str) -> None:
+        """ARGUS_PLAIN_HTTP_KEY_HOSTS: cortex >= 0.20 sends the broker token over plain http only to these."""
+        p = patch.dict(os.environ, {"ARGUS_PLAIN_HTTP_KEY_HOSTS": hosts})
+        p.start()
+        self.addCleanup(p.stop)
+
+    async def test_a_plain_http_broker_nobody_allowed_gets_no_token_and_falls_back(self) -> None:
+        # cortex 0.20: the token isn't sent over plain http to a LAN host missing from
+        # ARGUS_PLAIN_HTTP_KEY_HOSTS, and the broker then counts as unreachable. Calls go unleased.
+        self._allow_plain_http("")
+        seen = []
+
+        def broker(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            return httpx.Response(401)
+
+        with self.assertLogs("argus_cortex.gpu_broker", "WARNING") as logged:
+            self._use(BrokerCoordinator("http://morpheus:8120", tenant="agent-composer", token="t",
+                                        async_transport=httpx.MockTransport(broker)))
+        self.assertIn("ARGUS_PLAIN_HTTP_KEY_HOSTS", "\n".join(logged.output))
+        async with ollama_lease("qwen3:8b", kind="chat", priority="interactive") as url:
+            self.assertEqual(url, LOCAL)
+        self.assertFalse([r for r in seen if "authorization" in r.headers])
+
     async def test_against_cortex_broker_client(self) -> None:
         """The real BrokerCoordinator, with a mock broker that grants on jarrah."""
+        self._allow_plain_http("morpheus:8120")
         seen = []
 
         def broker(request: httpx.Request) -> httpx.Response:

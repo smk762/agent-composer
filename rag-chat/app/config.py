@@ -187,9 +187,7 @@ VOICE_ARCHIVE_MAX_BYTES = get_int("VOICE_ARCHIVE_MAX_BYTES", 64 * 1024 * 1024)
 # ("agent-composer:<token>"). Sent as a bearer on those four calls only. Unset, none is sent, and an echo
 # engine that requires one refuses them.
 ECHO_CLONE_TOKEN = os.getenv("ECHO_CLONE_TOKEN", "").strip()
-# Plain-http hosts a credential may be sent to (comma-separated host or host:port), as argus-cortex
-# reads it. Loopback needs no entry.
-ARGUS_PLAIN_HTTP_KEY_HOSTS = os.getenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", "")
+# The plain-http hosts it may be sent to are argus-cortex's ARGUS_PLAIN_HTTP_KEY_HOSTS (net.plaintext_credential_host).
 
 
 def _clean_url(value: str) -> str:

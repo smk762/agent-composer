@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import ipaddress
 import json
 import re
 import secrets
@@ -37,6 +36,7 @@ from typing import Optional
 from urllib.parse import quote, urlsplit
 
 import httpx
+from argus_cortex.net import plaintext_credential_host as _plaintext_host
 from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import JSONResponse, Response, StreamingResponse
@@ -48,7 +48,6 @@ from app.gpu_lease import GpuLeaseUnavailable, service_lease
 from app.uploads import read_upload
 from app.upstream_errors import upstream_error
 from app.config import (
-    ARGUS_PLAIN_HTTP_KEY_HOSTS,
     ECHO_CLONE_TOKEN,
     MAX_SENTENCE_PAUSE_MS,
     TTS_DEFAULT_ENGINE,
@@ -121,33 +120,6 @@ def _upstream_error(exc: httpx.HTTPError, service: str) -> HTTPException:
     if isinstance(exc, httpx.TimeoutException):
         return HTTPException(504, detail=f"{service} timed out")
     return HTTPException(503, detail=f"{service} unreachable")
-
-
-def _plaintext_host(url: str) -> Optional[str]:
-    """``host:port`` when *url* is plain http to a host neither loopback nor in ARGUS_PLAIN_HTTP_KEY_HOSTS, else None.
-
-    argus-cortex's rule (``net.plaintext_credential_host``, not in the 0.19 rag-chat pins): a credential sent there
-    crosses the network in cleartext. Nothing is resolved; the host is judged as written.
-    """
-    parts = urlsplit(url)
-    if parts.scheme.lower() != "http":
-        return None
-    host = (parts.hostname or "").lower().rstrip(".")
-    try:
-        port = parts.port or 80
-    except ValueError:
-        return host or "?"
-    try:
-        if host == "localhost" or ipaddress.ip_address(host).is_loopback:
-            return None
-    except ValueError:
-        pass
-    for entry in ARGUS_PLAIN_HTTP_KEY_HOSTS.split(","):
-        entry = entry.strip().lower().rstrip(".")
-        allowed_host, _, allowed_port = entry.rpartition(":") if entry.count(":") == 1 else (entry, "", "")
-        if allowed_host == host and (not allowed_port or allowed_port == str(port)):
-            return None
-    return f"{host}:{port}"
 
 
 def _clone_auth(base: str) -> dict:

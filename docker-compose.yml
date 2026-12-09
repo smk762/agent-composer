@@ -163,6 +163,9 @@ services:
       - ARGUS_GPU_COORDINATOR=${ARGUS_GPU_COORDINATOR:-none}
       - ARGUS_GPU_BROKER_URL=${ARGUS_GPU_BROKER_URL:-}
       - ARGUS_GPU_BROKER_TOKEN=${ARGUS_GPU_BROKER_TOKEN:-}
+      # argus-cortex >= 0.20 sends the broker token over plain http only to a host listed here (or
+      # loopback); a plain-http broker missing from it counts as unreachable and calls go unleased.
+      - ARGUS_PLAIN_HTTP_KEY_HOSTS=${ARGUS_PLAIN_HTTP_KEY_HOSTS:-}
       - ARGUS_GPU_BROKER_FALLBACK=${ARGUS_GPU_BROKER_FALLBACK:-none}
       - ARGUS_GPU_TENANT=agent-composer
       - ARGUS_GPU_TENANT_MANIFEST=/app/gpu-tenant.yaml
@@ -316,7 +319,8 @@ services:
       - WHISPER_URL=${WHISPER_URL:-}
       - XTTS_TTS_URL=${XTTS_TTS_URL:-}
       # rag-chat's token for echo's clone routes (echo: ECHO_CLONE_TOKENS=agent-composer:<token>), and the
-      # plain-http hosts it may be sent to (loopback and https need no entry).
+      # plain-http hosts it, and the GPU broker token, may be sent to (loopback and https need no entry;
+      # argus-cortex >= 0.20 leaves a plain-http broker missing from it unleased).
       - ECHO_CLONE_TOKEN=${ECHO_CLONE_TOKEN:-}
       - ARGUS_PLAIN_HTTP_KEY_HOSTS=${ARGUS_PLAIN_HTTP_KEY_HOSTS:-}
       - MISO_TTS_URL=${MISO_TTS_URL:-}
