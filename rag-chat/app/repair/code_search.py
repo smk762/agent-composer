@@ -43,7 +43,7 @@ _SNIPPET_CHARS = 600
 _DEF_RE = re.compile(r"^[+-][ \t]*(?:export[ \t]+)?(?:async[ \t]+)?(?:def|class|function|func|fn|interface|struct|type)[ \t]+([A-Za-z_]\w*)", re.M)
 _PATH_RE = re.compile(r"^(?:\+\+\+ b/|--- a/)(\S+)", re.M)
 _HUNK_CTX_RE = re.compile(r"^@@[^@\n]*@@[ \t]*(\S[^\n]*)$", re.M)
-_PACK_LOCATION_RE = re.compile(r"\*\*location:\*\*\s*`([^`]+)`")
+_PACK_LOCATION_RE = re.compile(r"\*\*location:\*\*[ \t]*`([^`\n]+)`")
 _PACK_TITLE_RE = re.compile(r"^#+\s*Agent work pack[^\n]*?:\s*(.+)$|\*\*title:\*\*\s*(.+)$", re.M)
 
 
