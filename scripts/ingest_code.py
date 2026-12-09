@@ -68,14 +68,24 @@ def shared_secret() -> str:
     return secret
 
 
+class _NoRedirects(urllib.request.HTTPRedirectHandler):
+    """A redirect is an error: urllib copies X-Timestamp/X-Nonce/X-Signature onto the redirected
+    request, to any host, and a signed POST can't survive one anyway (a 301-303 becomes a
+    body-less GET, a 307/308 POST is refused)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, f"refused a redirect to {newurl}", headers, fp)
+
+
 def _http_opener() -> urllib.request.OpenerDirector:
-    """urlopen's opener without the file:, ftp: and data: handlers, so a redirect can't leave http(s)."""
+    """urlopen's opener without the file:, ftp: and data: handlers, and with no redirects, so the
+    signed request goes only to the configured URL."""
     opener = urllib.request.OpenerDirector()
     proxies = {k: v for k, v in urllib.request.getproxies().items() if k in ("http", "https")}
     for handler in (
         urllib.request.ProxyHandler(proxies), urllib.request.UnknownHandler(),
         urllib.request.HTTPHandler(), urllib.request.HTTPSHandler(),
-        urllib.request.HTTPDefaultErrorHandler(), urllib.request.HTTPRedirectHandler(),
+        urllib.request.HTTPDefaultErrorHandler(), _NoRedirects(),
         urllib.request.HTTPErrorProcessor(),
     ):
         opener.add_handler(handler)
