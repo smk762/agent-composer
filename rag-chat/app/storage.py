@@ -66,7 +66,10 @@ def _confine(rel_path: str, *, user_id: Optional[str] = None) -> Optional[str]:
 def _rel_path(*, user_id: str, generation_id: str, name: str) -> str:
     rel = _confine(f"{user_id}/{generation_id}/{name}")
     if rel is None:
-        raise ValueError("user_id and generation_id must each be a single safe path component")
+        # Name the argument at fault: a bad name used to be blamed on user_id/generation_id.
+        bad = [arg for arg, value in (("user_id", user_id), ("generation_id", generation_id), ("name", name))
+               if _confine(f"u/g/{value}") is None] or ["user_id", "generation_id", "name"]
+        raise ValueError(f"{', '.join(bad)} must each be a single safe path component")
     return rel
 
 

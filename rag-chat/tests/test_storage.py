@@ -250,5 +250,23 @@ class MinioStoreTests(unittest.TestCase):
                 self._read_failing_with(code)
 
 
+
+class RelPathErrorTests(unittest.TestCase):
+    """pack-agent-composer-3fdb236998: the error names the component that was refused."""
+
+    def test_each_bad_component_is_named(self) -> None:
+        from app.storage import _rel_path
+
+        for kw, named in (({"user_id": "..", "generation_id": "g", "name": "a.png"}, "user_id"),
+                          ({"user_id": "alice", "generation_id": "a/b", "name": "a.png"}, "generation_id"),
+                          ({"user_id": "alice", "generation_id": "g", "name": ".."}, "name")):
+            with self.assertRaises(ValueError, msg=named) as caught:
+                _rel_path(**kw)
+            message = str(caught.exception)
+            self.assertTrue(message.startswith(named + " "), message)
+            for other in {"user_id", "generation_id", "name"} - {named}:
+                self.assertNotIn(other, message)
+
+
 if __name__ == "__main__":
     unittest.main()
