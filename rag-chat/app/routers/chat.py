@@ -7,6 +7,7 @@ and conversation list/create/get/delete routes.
 import asyncio
 import json
 import logging
+import math
 import re
 import secrets
 import time
@@ -180,7 +181,15 @@ async def ollama_embed(text: str) -> list[float]:
     if not all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in emb):
         log.error("ollama embeddings returned non-numeric elements: %s", str(emb[:8])[:200])
         raise HTTPException(502, "Malformed response from the model backend")
-    return [float(x) for x in emb]
+    # json parses NaN/Infinity, and an int too big for a float overflows: neither is a vector to search with.
+    try:
+        vec = [float(x) for x in emb]
+    except OverflowError:
+        vec = []
+    if not vec or not all(math.isfinite(x) for x in vec):
+        log.error("ollama embeddings returned non-finite elements: %s", str(emb[:8])[:200])
+        raise HTTPException(502, "Malformed response from the model backend")
+    return vec
 
 
 async def embed_query(text: str) -> list[float]:

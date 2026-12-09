@@ -135,6 +135,15 @@ class BackendErrorTests(_Base):
                 await chat.ollama_embed("q")
             self.assertEqual(cm.exception.status_code, 502)
 
+    # pack-agent-composer-bed3fd69e4
+    async def test_embed_non_finite_elements_are_a_502(self) -> None:
+        for body in ('{"embedding": [0.1, NaN]}', '{"embedding": [Infinity, 0.2]}',
+                     '{"embedding": [0.1, -Infinity]}', '{"embedding": [1%s, 0.2]}' % ("0" * 400)):
+            self.ollama(lambda req, body=body: httpx.Response(200, text=body))
+            with self.subTest(body=body[:40]), self.assertRaises(HTTPException) as cm:
+                await chat.ollama_embed("q")
+            self.assertEqual(cm.exception.status_code, 502)
+
     async def test_embed_numeric_vector_passes(self) -> None:
         self.ollama(lambda req: httpx.Response(200, json={"embedding": [1, 0.5]}))
         self.assertEqual(await chat.ollama_embed("q"), [1.0, 0.5])
