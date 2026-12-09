@@ -25,6 +25,20 @@ def _http_url(url: str) -> str:
     return url
 
 
+def _http_opener() -> urllib.request.OpenerDirector:
+    """urlopen's opener without the file:, ftp: and data: handlers, so a redirect can't leave http(s)."""
+    opener = urllib.request.OpenerDirector()
+    proxies = {k: v for k, v in urllib.request.getproxies().items() if k in ("http", "https")}
+    for handler in (
+        urllib.request.ProxyHandler(proxies), urllib.request.UnknownHandler(),
+        urllib.request.HTTPHandler(), urllib.request.HTTPSHandler(),
+        urllib.request.HTTPDefaultErrorHandler(), urllib.request.HTTPRedirectHandler(),
+        urllib.request.HTTPErrorProcessor(),
+    ):
+        opener.add_handler(handler)
+    return opener
+
+
 CHAT_URL = _http_url(os.getenv("CHAT_URL", "http://127.0.0.1:9150")) + "/chat"
 API_KEY = os.getenv("RAG_API_KEY") or os.getenv("CHAT_API_KEY", "")
 
@@ -134,7 +148,7 @@ def call_chat(messages: List[Dict[str, Any]], tools: List[Dict[str, Any]] | None
     if urllib.parse.urlsplit(CHAT_URL).scheme not in ("http", "https"):
         raise ValueError(f"not an http(s) URL: {CHAT_URL!r}")
     req = urllib.request.Request(CHAT_URL, data=body, headers=headers, method="POST")
-    with urllib.request.urlopen(req, timeout=60) as resp:
+    with _http_opener().open(req, timeout=60) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
