@@ -3077,8 +3077,23 @@ def guard_ui():
           raw: data.raw
         });
         if (history.length > 20) history = history.slice(0, 20);
-        localStorage.setItem("guard_history", JSON.stringify(history));
+        saveHistory();
         renderHistory();
+      }
+
+      // A full localStorage must not turn a finished check into "Request failed" (5efa8a3148): drop
+      // the oldest entries until the list fits, so the list shown is the list stored.
+      function saveHistory() {
+        for (;;) {
+          try { localStorage.setItem("guard_history", JSON.stringify(history)); return; }
+          catch (e) {
+            if (history.length <= 1) {
+              try { localStorage.removeItem("guard_history"); } catch (_) {}
+              return;
+            }
+            history = history.slice(0, history.length - 1);
+          }
+        }
       }
 
       function renderHistory() {
