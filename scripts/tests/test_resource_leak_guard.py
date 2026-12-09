@@ -19,6 +19,7 @@ stays quiet on ``guarded.py``, and finds nothing in the services.
 import ast
 import re
 import unittest
+from unittest import mock
 
 from _guard_scan import FIXTURES, MIN_REASON, REPO, SERVICE_DIRS, python_files
 
@@ -138,10 +139,20 @@ class ResourceLeakGuardTests(unittest.TestCase):
                 self.assertEqual(violations(head + body), [])
 
     def test_services_close_their_clients(self) -> None:
+        files = list(python_files(*SERVICE_DIRS))
+        # A renamed or misspelled service dir must fail here, not pass having checked nothing.
+        self.assertTrue(files, f"no Python files found under {SERVICE_DIRS}")
         found = []
-        for path in python_files(*SERVICE_DIRS):
+        for path in files:
             found += violations(path.read_text(encoding="utf-8"), str(path.relative_to(REPO)))
         self.assertEqual(found, [], "\n".join(found))
+
+    def test_an_empty_scan_fails_instead_of_passing(self) -> None:
+        inner = ResourceLeakGuardTests("test_services_close_their_clients")
+        with mock.patch.dict(self.test_services_close_their_clients.__func__.__globals__, SERVICE_DIRS=("no-such-service-dir",)):
+            result = unittest.TestResult()
+            inner.run(result)
+        self.assertEqual(len(result.failures), 1, result.failures or result.errors)
 
 
 if __name__ == "__main__":
