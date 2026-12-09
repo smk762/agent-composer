@@ -310,6 +310,56 @@ class ProseStreamTests(unittest.TestCase):
         ev = self._events(lambda request: httpx.Response(200, stream=_Dropping()))
         self.assertEqual(ev, [{"token": "Hi"}, {"error": "Ollama connection dropped"}])
 
+    def test_undecodable_stream_is_an_error_event(self) -> None:
+        # pack 8b70a59f19: a failure that isn't a StreamFailed still ends in an error event.
+        # Content-Encoding says gzip, the body isn't: httpx raises DecodingError, not a TransportError.
+        ev = self._events(lambda request: httpx.Response(
+            200, headers={"Content-Encoding": "gzip"}, content=b"not gzip at all"))
+        self.assertEqual(ev, [{"error": "Ollama sent an unreadable stream"}])
+
+    def test_any_other_failure_is_an_error_event(self) -> None:
+        async def broken(model, system, prompt):
+            yield "Hi"
+            raise RuntimeError("bug")
+
+        with patch.object(pipeline, "_ollama_stream", broken):
+            r = TestClient(_app_as_user()).post("/api/pipeline/prose", json=PROSE)
+        events = [json.loads(line[6:]) for line in r.text.splitlines()
+                  if line.startswith("data: ") and line != "data: [DONE]"]
+        self.assertEqual(events, [{"token": "Hi"}, {"error": "prose stream failed"}])
+
+
+class ModernBertErrorTests(unittest.TestCase):
+    """pack 91f3f60570: a ModernBERT timeout is a 504, a dropped connection a 503, never a 500."""
+
+    def _call(self, exc):
+        def handler(request):
+            raise exc
+
+        def factory(*a, **kw):
+            kw["transport"] = httpx.MockTransport(handler)
+            return _real_client(*a, **kw)
+
+        client = TestClient(_app_as_user(), raise_server_exceptions=False)
+        with patch.object(pipeline.httpx, "AsyncClient", factory):
+            return [
+                client.get("/api/pipeline/status"),
+                client.post("/api/pipeline/classify", json={"text": "hi"}),
+                client.put("/api/pipeline/labels", json={"labels": ["joy"]}),
+            ]
+
+    def test_timeouts_are_a_504(self) -> None:
+        for exc in (httpx.ConnectTimeout("down"), httpx.ReadTimeout("slow"), httpx.PoolTimeout("busy")):
+            for r in self._call(exc):
+                self.assertEqual(r.status_code, 504, (exc, r.url))
+                self.assertEqual(r.json()["detail"], "ModernBERT service timed out")
+
+    def test_transport_errors_are_a_503(self) -> None:
+        for exc in (httpx.ConnectError("refused"), httpx.RemoteProtocolError("closed")):
+            for r in self._call(exc):
+                self.assertEqual(r.status_code, 503, (exc, r.url))
+                self.assertEqual(r.json()["detail"], "ModernBERT service unreachable")
+
 
 class OllamaGenerateErrorTests(unittest.TestCase):
     """Overlay/brain (non-streaming): every Ollama failure is a clean status, never a 500."""

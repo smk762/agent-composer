@@ -833,10 +833,8 @@ async def speakers(engine: Optional[str] = Query(default=None)):
         async with httpx.AsyncClient(timeout=VOICE_TIMEOUT) as client:
             r = await client.get(f"{base}/speakers")
             r.raise_for_status()
-    except httpx.ConnectError:
-        raise HTTPException(503, detail="TTS server unreachable")
-    except httpx.HTTPStatusError as exc:
-        raise upstream_error(exc.response, "TTS server")
+    except httpx.HTTPError as exc:  # timeout -> 504, other transport -> 503, HTTP status relayed
+        raise _upstream_error(exc, "TTS server")
 
     return r.json()
 
