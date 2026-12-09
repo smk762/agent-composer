@@ -27,11 +27,10 @@ class ProviderKeyStorageTests(unittest.TestCase):
                 self.addCleanup(p.stop)
 
     def test_no_key_refuses_to_store_plaintext(self) -> None:
+        # Old behaviour returned the key in base64 as the "encrypted" token; now no token at all.
         with _env():
-            with self.assertRaises(RuntimeError):
-                token = encrypt_value("sk-secret")
-                # Old behaviour: the "encrypted" token was the key in base64.
-                self.assertNotEqual(base64.urlsafe_b64decode(token), b"sk-secret")
+            with self.assertRaises(_crypto.ProviderKeyEncryptionError):
+                encrypt_value("sk-secret")
 
     def test_retired_plaintext_opt_in_still_refuses(self) -> None:
         # ALLOW_PLAINTEXT_PROVIDER_KEYS no longer downgrades storage to base64.
@@ -53,9 +52,10 @@ class ProviderKeyStorageTests(unittest.TestCase):
             return real_import(name, *args, **kwargs)
 
         with _env(PROVIDER_ENCRYPTION_KEY="passphrase"), mock.patch.object(builtins, "__import__", no_cryptography):
-            with self.assertRaises(RuntimeError):
-                token = encrypt_value("sk-secret")
-                self.assertNotEqual(base64.urlsafe_b64decode(token), b"sk-secret")
+            # Raises rather than returning a token, so nothing (base64 or plain) can be stored.
+            with self.assertRaises(_crypto.ProviderKeyEncryptionError) as caught:
+                encrypt_value("sk-secret")
+        self.assertIn("cryptography", str(caught.exception))
 
     def test_encrypted_round_trip(self) -> None:
         with _env(PROVIDER_ENCRYPTION_KEY="passphrase"):
