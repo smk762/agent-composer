@@ -409,6 +409,20 @@ class ServiceLeaseTest(unittest.IsolatedAsyncioTestCase):
             pass
         self.assertEqual(coord.requests[0]["constraints"].node, "dragon")
 
+    async def test_pin_home_without_a_home_node_is_refused_not_relaxed(self) -> None:
+        coord = self._use(_FakeCoordinator(GpuLease(via="broker", lease_id="X4", node="morpheus",
+                                                    base_url="http://192.168.1.39:8141")))
+        with patch.object(gpu_lease, "HOME_NODE", ""):
+            with self.assertRaises(GpuLeaseUnavailable) as caught:
+                async with self._lease(pin_home=True):
+                    self.fail("body ran")
+            self.assertIn("ARGUS_GPU_HOME_NODE", caught.exception.detail)
+            self.assertEqual(coord.requests, [])
+            # Without a broker a pinned call still goes to the home instance.
+            self._use(NullCoordinator())
+            async with self._lease(pin_home=True) as url:
+                self.assertEqual(url, XTTS_HOME)
+
     async def test_refusal_and_timeout_raise_lease_errors(self) -> None:
         for error, retry in ((GpuLeaseRefused("never fits"), None), (GpuLeaseTimeout("queued"), 30)):
             self._use(_FakeCoordinator(error=error))

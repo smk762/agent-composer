@@ -91,6 +91,17 @@ class OllamaLeaseTest(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(p.stop)
         return coordinator
 
+    async def test_service_lease_pin_home_without_a_home_node_is_refused(self) -> None:
+        coord = self._use(_FakeCoordinator(GpuLease(via="broker", lease_id="X4", node="morpheus",
+                                                    base_url="http://192.168.1.39:8141")))
+        with patch.object(gpu_lease, "HOME_NODE", ""):
+            with self.assertRaises(OllamaLeaseUnavailable) as caught:
+                async with gpu_lease.service_lease("xtts", kind="tts-synth", priority="interactive",
+                                                   home_url="http://xtts:8141", vram_mb=2000, pin_home=True):
+                    self.fail("body ran")
+        self.assertIn("ARGUS_GPU_HOME_NODE", caught.exception.detail)
+        self.assertEqual(coord.requests, [])
+
     async def test_no_broker_means_local_ollama_and_no_lease(self) -> None:
         self._use(NullCoordinator())
         async with ollama_lease("qwen3:8b", kind="chat", priority="interactive") as url:

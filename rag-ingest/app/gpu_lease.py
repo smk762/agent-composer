@@ -425,8 +425,12 @@ async def service_lease(target: str, *, kind: str, priority: str, home_url: str,
     (iris's ``base_url`` for it may be a gateway that only serves the resident contract)
     and whenever calls go unleased. A grant elsewhere uses *node_urls*, else the broker's
     vetted ``base_url``. *pin_home* keeps the work on the home node (a voice clone stored
-    only here).
+    only here). Under a broker that needs ``ARGUS_GPU_HOME_NODE``: without it the pin can't be
+    sent, so a pinned call is :class:`GpuLeaseUnavailable` rather than a lease on any node.
     """
+    if pin_home and not HOME_NODE and coordinator().name != "none":
+        raise GpuLeaseUnavailable(
+            f"{kind} on {target} must stay on the home node, but ARGUS_GPU_HOME_NODE is unset", retry_after=None)
     async with _broker_lease(
         target=target, kind=kind, priority=priority, caller=caller,
         min_vram_mb=vram_mb, model_mb=model_mb,

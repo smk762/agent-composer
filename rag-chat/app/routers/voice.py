@@ -162,8 +162,9 @@ def _clone_auth(base: str) -> dict:
     refused = _plaintext_host(base)
     if refused is not None:
         log.error(
-            "voice: ECHO_CLONE_TOKEN not sent to %s over plain http; use an https engine URL or list the host in "
-            "ARGUS_PLAIN_HTTP_KEY_HOSTS",
+            # The variable is named after the host placeholder, never its value: only the host is logged.
+            "voice: clone routes on %s are plain http, so rag-chat's ECHO_CLONE_TOKEN was not sent; use an https "
+            "engine URL or list the host in ARGUS_PLAIN_HTTP_KEY_HOSTS",
             refused,
         )
         raise HTTPException(503, detail="TTS server is not reachable securely for clone management")
@@ -180,6 +181,31 @@ def _clone_upstream_error(exc: httpx.HTTPError) -> HTTPException:
         log.error("voice: the TTS engine refused rag-chat's clone token (ECHO_CLONE_TOKEN unset, or not in its list)")
         return HTTPException(502, detail="TTS server refused rag-chat's clone token")
     return _upstream_error(exc, "TTS server")
+
+
+# Error bodies are relayed only in part (upstream_error caps them), so read no more than this of one.
+_ERROR_BODY_CAP = 64 * 1024
+
+
+class _TooLarge(Exception):
+    """An upstream body passed its byte cap."""
+
+
+async def _read_capped(r: httpx.Response, cap: int, *, truncate: bool = False) -> bytes:
+    """Read a streamed body up to *cap* bytes: past it, stop (``truncate``) or raise :class:`_TooLarge`.
+
+    A declared Content-Length over the cap is refused before any of the body is read."""
+    declared = (r.headers.get("content-length") or "").strip()
+    if not truncate and declared.isdigit() and int(declared) > cap:
+        raise _TooLarge()
+    buf = bytearray()
+    async for chunk in r.aiter_bytes():
+        buf += chunk
+        if len(buf) > cap:
+            if truncate:
+                return bytes(buf[:cap])
+            raise _TooLarge()
+    return bytes(buf)
 
 
 def _json_body(r: httpx.Response, service: str):
@@ -1055,15 +1081,27 @@ async def download_clone(companion_id: str, engine: Optional[str] = Query(defaul
     base = _tts_base(engine)
     auth = _clone_auth(base)
 
+    url = f"{base}/clones/{segment}/download"
     try:
         async with httpx.AsyncClient(timeout=VOICE_TIMEOUT) as client:
-            r = await client.get(f"{base}/clones/{segment}/download", headers=auth)
-            r.raise_for_status()
+            async with client.stream("GET", url, headers=auth) as r:
+                if r.status_code >= 400:
+                    # Only the start of an error body is ever relayed: read no more than that.
+                    head = await _read_capped(r, _ERROR_BODY_CAP, truncate=True)
+                    req = httpx.Request("GET", url)
+                    raise httpx.HTTPStatusError(
+                        f"clone download answered {r.status_code}", request=req,
+                        response=httpx.Response(r.status_code, content=head, request=req),
+                    )
+                content = await _read_capped(r, VOICE_ARCHIVE_MAX_BYTES)
+    except _TooLarge:
+        log.warning("voice: clone %s download exceeds VOICE_ARCHIVE_MAX_BYTES (%d)", segment, VOICE_ARCHIVE_MAX_BYTES)
+        raise HTTPException(502, detail="TTS server sent a clone archive larger than this server accepts")
     except httpx.HTTPError as exc:  # timeout -> 504, other transport -> 503, HTTP status relayed
         raise _clone_upstream_error(exc)
 
     return Response(
-        content=r.content,
+        content=content,
         media_type="application/zip",
         # The validated segment, never the raw id: nothing request-supplied reaches the header.
         headers={"Content-Disposition": f'attachment; filename="{segment}.zip"'},

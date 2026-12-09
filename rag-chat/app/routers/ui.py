@@ -2273,8 +2273,13 @@ def pipeline_ui():
           return c && c.classList.contains("running");
         }});
       }}
+      // One counter per stage, bumped whenever the stage is reset. A run notes its stage's value when it
+      // starts and drops its reply if the value moved meanwhile: an upstream stage re-ran, so the reply
+      // was built from inputs that are no longer current and must not land in the chain or the download.
+      const _stageGen = [0, 0, 0, 0, 0];
       function resetDownstream(from) {{
         for (let n = from; n <= 4; n++) {{
+          _stageGen[n]++;
           setStageState(n, "idle");
           const o = document.getElementById("stage"+n+"Output"); if (o) o.style.display = "none";
           const e = document.getElementById("stage"+n+"Error");  if (e) e.style.display = "none";
@@ -2536,6 +2541,7 @@ def pipeline_ui():
         const text = document.getElementById("msgInput").value.trim();
         if (!text) {{ document.getElementById("msgInput").focus(); return; }}
         resetDownstream(1);
+        const gen = _stageGen[1], stale = () => gen !== _stageGen[1];
         // The download exports the inputs this run started from, not whatever the form holds later.
         const c = getSelectedChar();
         _runData.inputs = {{
@@ -2549,13 +2555,16 @@ def pipeline_ui():
             method:"POST", headers:apiHeaders(),
             body: JSON.stringify({{text, context:getContext(), top_k:stageTopK()}}),
           }});
-          if (!r.ok) {{ setStageState(1,"error"); showErr("stage1Error", await r.text()); return; }}
+          if (stale()) return;
+          if (!r.ok) {{ const t = await r.text(); if (stale()) return; setStageState(1,"error"); showErr("stage1Error", t); return; }}
           const d = await r.json();
+          if (stale()) return;
           _classifyResult = d; _runData.stage1 = d;
           renderStage1(d);
           setStageState(1, "complete");
           loadStatus();
         }} catch(e) {{
+          if (stale()) return;
           setStageState(1, "error"); showErr("stage1Error", e.toString());
         }} finally {{
           if (_runTarget !== "all") stopTimer();
@@ -2565,6 +2574,7 @@ def pipeline_ui():
       async function runOverlay() {{
         if (!_classifyResult) {{ alert("Run stage 1 first."); return; }}
         resetDownstream(2);
+        const gen = _stageGen[2], stale = () => gen !== _stageGen[2];
         const inp = runInputs();
         setStageState(2, "running");
         try {{
@@ -2576,14 +2586,17 @@ def pipeline_ui():
               scores: _classifyResult.scores, turns: inp.turns, model: stageModel(2),
             }}),
           }});
-          if (!r.ok) {{ setStageState(2,"error"); showErr("stage2Error", await r.text()); return; }}
+          if (stale()) return;
+          if (!r.ok) {{ const t = await r.text(); if (stale()) return; setStageState(2,"error"); showErr("stage2Error", t); return; }}
           const d = await r.json();
+          if (stale()) return;
           _directive = d.directive; _runData.stage2 = d;
           document.getElementById("stage2Output").style.display = "block";
           document.getElementById("stage2Text").textContent = d.directive;
           document.getElementById("stage2Model").textContent = "· " + d.model;
           setStageState(2, "complete");
         }} catch(e) {{
+          if (stale()) return;
           setStageState(2, "error"); showErr("stage2Error", e.toString());
         }} finally {{
           if (_runTarget !== "all") stopTimer();
@@ -2594,6 +2607,7 @@ def pipeline_ui():
         if (!_classifyResult) {{ alert("Run stage 1 first."); return; }}
         if (!_directive) {{ alert("Run stage 2 first."); return; }}
         resetDownstream(3);
+        const gen = _stageGen[3], stale = () => gen !== _stageGen[3];
         const inp = runInputs();
         setStageState(3, "running");
         try {{
@@ -2606,14 +2620,17 @@ def pipeline_ui():
               message: inp.message, model: stageModel(3),
             }}),
           }});
-          if (!r.ok) {{ setStageState(3,"error"); showErr("stage3Error", await r.text()); return; }}
+          if (stale()) return;
+          if (!r.ok) {{ const t = await r.text(); if (stale()) return; setStageState(3,"error"); showErr("stage3Error", t); return; }}
           const d = await r.json();
+          if (stale()) return;
           _skeleton = d.skeleton; _runData.stage3 = d;
           document.getElementById("stage3Output").style.display = "block";
           document.getElementById("stage3Text").textContent = d.skeleton;
           document.getElementById("stage3Model").textContent = "· " + d.model;
           setStageState(3, "complete");
         }} catch(e) {{
+          if (stale()) return;
           setStageState(3, "error"); showErr("stage3Error", e.toString());
         }} finally {{
           if (_runTarget !== "all") stopTimer();
@@ -2624,6 +2641,7 @@ def pipeline_ui():
         if (!_directive) {{ alert("Run stage 2 first."); return; }}
         if (!_skeleton)  {{ alert("Run stage 3 first."); return; }}
         resetDownstream(4);
+        const gen = _stageGen[4], stale = () => gen !== _stageGen[4];
         const inp = runInputs();
         setStageState(4, "running");
         document.getElementById("stage4Output").style.display = "block";
@@ -2639,7 +2657,8 @@ def pipeline_ui():
               message: inp.message, model: stageModel(4),
             }}),
           }});
-          if (!r.ok) {{ setStageState(4,"error"); showErr("stage4Error", await r.text()); return; }}
+          if (stale()) return;
+          if (!r.ok) {{ const t = await r.text(); if (stale()) return; setStageState(4,"error"); showErr("stage4Error", t); return; }}
           document.getElementById("stage4Model").textContent = "· " + (stageModel(4)||DEFAULT_MODEL);
           const reader = r.body.getReader();
           const dec = new TextDecoder();
@@ -2651,10 +2670,11 @@ def pipeline_ui():
             if (pl === "[DONE]") {{ sawDone = true; return; }}
             let c; try {{ c = JSON.parse(pl); }} catch(_) {{ return; }}
             if (c.error) {{ streamErr = c.error; return; }}
-            if (c.token) {{ prose += c.token; textEl.textContent = prose; }}
+            if (c.token) {{ prose += c.token; if (!stale()) textEl.textContent = prose; }}
           }};
           while (true) {{
             const {{done, value}} = await reader.read();
+            if (stale()) {{ reader.cancel && reader.cancel(); return; }}
             if (done) break;
             buf += dec.decode(value, {{stream:true}});
             const lines = buf.split("\\n"); buf = lines.pop();
@@ -2665,6 +2685,7 @@ def pipeline_ui():
           buf.split("\\n").forEach(handleLine);
           // A broken stream is an error, not a shorter answer: don't keep the partial prose. The
           // server always ends with [DONE], so a stream that closed without it was cut short.
+          if (stale()) return;
           if (!streamErr && !sawDone) streamErr = "The prose stream ended before it finished.";
           if (streamErr) {{ setStageState(4, "error"); showErr("stage4Error", streamErr); return; }}
           _runData.stage4 = {{model: stageModel(4)||DEFAULT_MODEL, response: prose}};
@@ -2673,6 +2694,7 @@ def pipeline_ui():
             document.getElementById("dlBtn").style.display = "";
           }}
         }} catch(e) {{
+          if (stale()) return;
           setStageState(4, "error"); showErr("stage4Error", e.toString());
         }} finally {{
           stopTimer();

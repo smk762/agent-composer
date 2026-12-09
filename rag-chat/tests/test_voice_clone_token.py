@@ -49,6 +49,18 @@ def _recorder(status: int = 200):
         async def delete(self, url, **kw):
             return await self._call("DELETE", url, **kw)
 
+        def stream(self, method, url, **kw):
+            outer = self
+
+            class _Ctx:
+                async def __aenter__(self):
+                    return await outer._call(method, url, **kw)
+
+                async def __aexit__(self, *exc):
+                    return False
+
+            return _Ctx()
+
     return _Client, calls
 
 

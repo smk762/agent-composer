@@ -24,6 +24,10 @@ class _Resp:
         self.status_code = status
         self.content = b"zip"
         self.text = ""
+        self.headers = {}
+
+    async def aiter_bytes(self):
+        yield self.content
 
     def raise_for_status(self):
         if self.status_code >= 400:
@@ -58,6 +62,18 @@ def _recorder(listing=None, listing_status: int = 200):
         async def delete(self, url, **kw):
             calls.append(("DELETE", url))
             return _Resp({"deleted": True})
+
+        def stream(self, method, url, **kw):
+            client = self
+
+            class _Ctx:
+                async def __aenter__(self):
+                    return await client.get(url, **kw)
+
+                async def __aexit__(self, *exc):
+                    return False
+
+            return _Ctx()
 
         async def post(self, url, files=None, data=None, **kw):
             calls.append(("POST", url))
@@ -294,3 +310,53 @@ class ConcurrentCreateTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DownloadSizeCapTests(_Base):
+    """A clone download is read as a stream and refused past VOICE_ARCHIVE_MAX_BYTES, never buffered whole."""
+
+    bypass = True
+
+    def _serve(self, chunks, headers=None):
+        import httpx
+
+        read: list[int] = []
+
+        async def body():
+            for c in chunks:
+                read.append(len(c))
+                yield c
+
+        def handler(request):
+            return httpx.Response(200, headers=headers or {}, content=body())
+
+        real = httpx.AsyncClient
+
+        def client(*a, **kw):
+            kw["transport"] = httpx.MockTransport(handler)
+            return real(*a, **kw)
+
+        p = patch.object(voice.httpx, "AsyncClient", client)
+        p.start()
+        self.addCleanup(p.stop)
+        return read
+
+    def test_an_archive_over_the_cap_is_a_502_and_reading_stops(self) -> None:
+        read = self._serve([b"x" * 600] * 50)
+        with patch.object(voice, "VOICE_ARCHIVE_MAX_BYTES", 1000):
+            r = self.client.get("/api/voice/clones/alice/download")
+        self.assertEqual(r.status_code, 502, r.text)
+        self.assertLess(sum(read), 2000)
+
+    def test_a_declared_length_over_the_cap_is_refused(self) -> None:
+        self._serve([b"x" * 10], headers={"Content-Length": "999999"})
+        with patch.object(voice, "VOICE_ARCHIVE_MAX_BYTES", 1000):
+            r = self.client.get("/api/voice/clones/alice/download")
+        self.assertEqual(r.status_code, 502, r.text)
+
+    def test_an_archive_within_the_cap_is_relayed(self) -> None:
+        self._serve([b"PK", b"\x03\x04", b"rest"])
+        with patch.object(voice, "VOICE_ARCHIVE_MAX_BYTES", 1000):
+            r = self.client.get("/api/voice/clones/alice/download")
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.content, b"PK\x03\x04rest")
