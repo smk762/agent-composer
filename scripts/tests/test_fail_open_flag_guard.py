@@ -9,6 +9,9 @@ is missing (a fresh ``.env``, a renamed key, a compose file without it), the che
   bypass switch (``BYPASS``, ``INSECURE``, ``…_OPEN``, ``ALLOW_ANON``, ``ALLOW_PLAINTEXT``,
   ``DISABLE_AUTH``, ``NO_AUTH``, ``SKIP_VERIFY``/``SKIP_AUTH``/``SKIP_TLS``) and the default is
   truthy. The default must be ``""``, ``"0"``, ``"false"``, ``"no"``, ``"off"`` or ``None``.
+  *NAME* may be a literal, a module constant, or a ``+``/f-string of those; a helper that reads
+  the variable its caller names (``_env_flag("X_OPEN")``) is checked at each call. A key the
+  guard can't resolve fails unless the default is off.
 * **Compose**: ``${NAME:-value}`` / ``${NAME-value}`` with a truthy value for such a name.
 
 Other fail-open shapes (a missing token read as "no auth needed", a dependency error read as a
@@ -31,21 +34,107 @@ _COMPOSE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*):?-([^}]*)\}")
 _MARK = re.compile(rf"#\s*fail-open:\s*\S.{{{MIN_REASON - 1},}}")
 
 
+def _module_strings(tree: ast.Module) -> dict[str, str]:
+    """Module-level ``NAME = "literal"`` (or a constant expression of them) bindings."""
+    out: dict[str, str] = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            value = _key(node.value, out)
+            if value is not None:
+                out[node.targets[0].id] = value
+    return out
+
+
+def _key(node: ast.AST, names: dict[str, str]) -> str | None:
+    """The string *node* always evaluates to (a literal, a module constant, a ``+`` or f-string of
+    those), else None."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.Name):
+        return names.get(node.id)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left, right = _key(node.left, names), _key(node.right, names)
+        return None if left is None or right is None else left + right
+    if isinstance(node, ast.JoinedStr):
+        parts = [_key(v.value if isinstance(v, ast.FormattedValue) and v.conversion == -1 and v.format_spec is None
+                      else v, names) for v in node.values]
+        return None if None in parts else "".join(parts)
+    return None
+
+
+def _env_read(call: ast.Call) -> tuple[ast.AST, ast.AST] | None:
+    """``(key, default)`` of an ``os.getenv``/``os.environ.get`` call that has a default."""
+    if not (ast.unparse(call.func) in _ENV_GET and call.args):
+        return None
+    defaults = call.args[1:2] + [kw.value for kw in call.keywords if kw.arg == "default"]
+    return (call.args[0], defaults[0]) if defaults else None
+
+
+def _wrappers(tree: ast.Module) -> tuple[dict[str, tuple[int, int | None, ast.AST | None]], set[int]]:
+    """Functions that read the env var their caller names (``def flag(name, default="0"):
+    return os.getenv(name, default)``): name -> (key param index, default param index or None,
+    the default when the caller passes none); and the ids of those reads (checked at the call sites)."""
+    out, reads = {}, set()
+    for fn in ast.walk(tree):
+        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        params = [a.arg for a in fn.args.posonlyargs + fn.args.args]
+        defaults = dict(zip(params[len(params) - len(fn.args.defaults):], fn.args.defaults, strict=True))
+        for call in ast.walk(fn):
+            read = isinstance(call, ast.Call) and _env_read(call)
+            if not (read and isinstance(read[0], ast.Name) and read[0].id in params):
+                continue
+            key, default = read
+            reads.add(id(call))
+            if isinstance(default, ast.Name) and default.id in params:
+                out[fn.name] = (params.index(key.id), params.index(default.id), defaults.get(default.id))
+            else:
+                out[fn.name] = (params.index(key.id), None, default)
+    return out, reads
+
+
+def _wrapper_read(call: ast.Call, spec: tuple[int, int | None, ast.AST | None], params: list[str]):
+    key_at, default_at, default = spec
+
+    def arg(i: int) -> ast.AST | None:
+        if i < len(call.args):
+            return call.args[i]
+        return next((kw.value for kw in call.keywords if kw.arg == params[i]), None)
+
+    key = arg(key_at)
+    if default_at is not None and (given := arg(default_at)) is not None:
+        default = given
+    return (key, default) if key is not None and default is not None else None
+
+
 def py_violations(source: str, name: str = "<src>") -> list[str]:
+    """Env reads of a bypass switch that default on. The key is resolved through module
+    constants, ``+`` and f-strings; a read whose key can't be resolved and whose default isn't
+    off is reported too (the guard can't tell it isn't a switch). A helper that reads the
+    variable its caller names is checked at its call sites, with its own default."""
     lines = source.splitlines()
+    tree = ast.parse(source)
+    names, (wrappers, wrapper_reads) = _module_strings(tree), _wrappers(tree)
+    params = {fn.name: [a.arg for a in fn.args.posonlyargs + fn.args.args]
+              for fn in ast.walk(tree) if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))}
     out = []
-    for node in ast.walk(ast.parse(source)):
-        if not (isinstance(node, ast.Call) and ast.unparse(node.func) in _ENV_GET and node.args):
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or id(node) in wrapper_reads:
             continue
-        defaults = node.args[1:2] + [kw.value for kw in node.keywords if kw.arg == "default"]
-        if not defaults:
+        if isinstance(node.func, ast.Name) and node.func.id in wrappers:
+            read = _wrapper_read(node, wrappers[node.func.id], params[node.func.id])
+        else:
+            read = _env_read(node)
+        if not read:
             continue
-        key, default = node.args[0], defaults[0]
-        if not (isinstance(key, ast.Constant) and isinstance(key.value, str) and _BYPASS.search(key.value)):
+        key_node, default = read
+        key = _key(key_node, names)
+        if key is not None and not _BYPASS.search(key):
             continue
         on = not (isinstance(default, ast.Constant) and (default.value is None or str(default.value).strip().lower() in _OFF))
         if on and not _MARK.search(lines[node.lineno - 1]):
-            out.append(f"{name}:{node.lineno}: {key.value} defaults to {ast.unparse(default)} (must default off)")
+            what = key if key is not None else f"{ast.unparse(key_node)} (unresolved key)"
+            out.append(f"{name}:{node.lineno}: {what} defaults to {ast.unparse(default)} (must default off)")
     return out
 
 
@@ -68,6 +157,28 @@ class FailOpenFlagGuardTests(unittest.TestCase):
         d = FIXTURES / "fail_open_flag_guard"
         self.assertEqual(py_violations((d / "guarded.py").read_text()), [])
         self.assertEqual(compose_violations((d / "guarded.yml").read_text()), [])
+
+    # pack-agent-composer-1e1ca74c99
+    def test_resolves_keys_that_are_not_literals(self) -> None:
+        for src in (
+            'import os\nFLAG = "ALLOW_BYPASS"\nX = os.environ.get(FLAG, "1")\n',
+            'import os\nX = os.getenv("SKIP_" + "TLS", "1")\n',
+            'import os\nP = "DEV_AUTH"\nX = os.getenv(f"{P}_BYPASS", "true")\n',
+            'import os\n\ndef flag(name, default="1"):\n    return os.getenv(name, default) == "1"\n\nX = flag("ARGUS_ADMIN_OPEN")\n',
+            'import os\n\ndef flag(name, default="0"):\n    return os.getenv(name, default) == "1"\n\nX = flag("NO_AUTH", default="on")\n',
+            'import os\n\ndef f(prefix):\n    return os.getenv(prefix + "_X", "1")\n',  # unresolvable: fail closed
+        ):
+            with self.subTest(src=src):
+                self.assertEqual(len(py_violations(src)), 1, py_violations(src))
+
+    def test_resolved_or_off_non_literal_keys_stay_quiet(self) -> None:
+        for src in (
+            'import os\nFLAG = "LOG_LEVEL"\nX = os.environ.get(FLAG, "INFO")\n',
+            'import os\n\ndef flag(name, default="0"):\n    return os.getenv(name, default) == "1"\n\nX = flag("ARGUS_ADMIN_OPEN")\n',
+            'import os\n\ndef f(env):\n    return os.getenv(env, "")\n',
+        ):
+            with self.subTest(src=src):
+                self.assertEqual(py_violations(src), [])
 
     def test_repo_switches_default_off(self) -> None:
         found = []

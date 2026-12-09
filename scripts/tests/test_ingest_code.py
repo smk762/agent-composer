@@ -85,6 +85,30 @@ class UrlSchemeTests(unittest.TestCase):
             opened.assert_not_called()
 
 
+class PlaintextWarningTests(unittest.TestCase):
+    # pack-agent-composer-59e587608d: plain http off the host sends the files in clear.
+    def _stderr(self, url: str) -> str:
+        err = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "a.py").write_text("x = 1\n")
+            with unittest.mock.patch.object(ingest_code, "shared_secret", return_value="s" * 16), \
+                    unittest.mock.patch.object(ingest_code, "post", return_value=(200, {"upserted": 1})) as post, \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                self.assertEqual(ingest_code.main(["--root", tmp, "--url", url]), 0)
+            post.assert_called_once()  # a warning, not a refusal: rag-ingest serves only http
+        return err.getvalue()
+
+    def test_plain_http_to_a_remote_host_warns(self) -> None:
+        for url in ("http://192.168.1.10:9050", "http://ingest.lan:9050"):
+            with self.subTest(url=url):
+                self.assertIn("plain http", self._stderr(url))
+
+    def test_loopback_or_https_is_quiet(self) -> None:
+        for url in ("http://127.0.0.1:9050", "http://localhost:9050", "http://[::1]:9050", "https://ingest.example"):
+            with self.subTest(url=url):
+                self.assertNotIn("plain http", self._stderr(url))
+
+
 class SharedSecretTests(unittest.TestCase):
     def _secret(self, env_text: str | None, environ: dict) -> str:
         with tempfile.TemporaryDirectory() as tmp:

@@ -10,13 +10,16 @@ chunks instead of duplicating them (files deleted from the repo are not retired:
 ``POST /delete`` with ``kind: code``, ``repo`` and ``paths``).
 
 Env: INGEST_URL (base URL, default http://127.0.0.1:9050) and INGEST_SHARED_SECRET (else
-read from <agent-composer>/.env). Stdlib only.
+read from <agent-composer>/.env). Stdlib only. Plain http to a host that isn't loopback is
+allowed (rag-ingest itself serves only http on the LAN) but warned about: the files cross the
+network in clear. The signature can't be replayed (rag-ingest claims each nonce once).
 """
 from __future__ import annotations
 
 import argparse
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import secrets
@@ -126,6 +129,20 @@ def http_url(value: str) -> str:
     return value
 
 
+def plaintext_remote(url: str) -> bool:
+    """*url* is plain http to a host that isn't loopback: the request body is readable in transit."""
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme != "http":
+        return False
+    host = (parts.hostname or "").lower()
+    if host == "localhost" or host.endswith(".localhost"):
+        return False
+    try:
+        return not ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return True
+
+
 def positive_int(value: str) -> int:
     n = int(value)
     if n < 1:
@@ -166,6 +183,9 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, subprocess.CalledProcessError):
         sha = None
     secret, url = shared_secret(), args.url.rstrip("/")
+    if plaintext_remote(url):
+        print(f"warning: {url} is plain http to a non-loopback host: the files are sent unencrypted "
+              "(use https, e.g. through the Cloudflare tunnel, off a trusted LAN)", file=sys.stderr)
     chunks = 0
     for i in range(0, len(files), args.batch):
         batch = files[i:i + args.batch]
