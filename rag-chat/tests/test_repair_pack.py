@@ -271,6 +271,13 @@ class RepairEndpointTests(unittest.TestCase):
     """POST /api/repair/run with pack_id, HTTP to the audit API mocked."""
 
     def setUp(self) -> None:
+        # The apply tests' checkout path: a private temp dir, never a fixed /tmp name another
+        # user could plant (5ccc4904c3). apply_inplace is patched, so nothing is written there.
+        import tempfile
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.repo_dir = tmp.name
         from fastapi import FastAPI
         from fastapi.testclient import TestClient
 
@@ -387,7 +394,7 @@ class RepairEndpointTests(unittest.TestCase):
             return "```diff\n--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-a\n+b\n```"
 
         async def fake_path(repo: str):
-            return "/tmp/repo"
+            return self.repo_dir
 
         with patch.object(multi_model, "_generate", fake_generate), \
                 patch.object(multi_model, "_validate_via_api", _audit_passes), \
@@ -413,7 +420,7 @@ class RepairEndpointTests(unittest.TestCase):
             raise RuntimeError("patch does not apply")
 
         async def found(repo: str):
-            return "/tmp/repo"
+            return self.repo_dir
 
         async def missing(repo: str):
             return None
@@ -449,7 +456,7 @@ class RepairEndpointTests(unittest.TestCase):
 
         async def fake_path(repo: str):
             threads["loop"] = threading.get_ident()
-            return "/tmp/repo"
+            return self.repo_dir
 
         def fake_apply(path, patch_text):
             threads["apply"] = threading.get_ident()
@@ -503,7 +510,7 @@ class RepairEndpointTests(unittest.TestCase):
             return False, ["audit: new HIGH finding"]
 
         async def fake_path(repo: str):
-            return "/tmp/repo"
+            return self.repo_dir
 
         with patch.object(multi_model, "_generate", fake_generate), \
                 patch.object(multi_model, "_validate_via_api", rejected), \
