@@ -389,6 +389,22 @@ class OllamaGenerateErrorTests(unittest.TestCase):
             self.assertEqual(r.status_code, 502, body)
             self.assertEqual(r.json()["detail"], "Ollama returned an unreadable answer")
 
+    def test_undecodable_answer_is_a_502(self) -> None:
+        # Content-Encoding says gzip, the body isn't: httpx raises DecodingError, which is not a
+        # TransportError, so it escaped as a 500 (the follow-up to pack 8b70a59f19).
+        for path in ("/api/pipeline/brain", "/api/pipeline/overlay"):
+            def factory(*a, **kw):
+                kw["transport"] = httpx.MockTransport(lambda request: httpx.Response(
+                    200, headers={"Content-Encoding": "gzip"}, content=b"not gzip at all"))
+                return _real_client(*a, **kw)
+
+            body = BRAIN if path.endswith("brain") else {
+                "character_name": "Mira", "character_persona": "a ship's engineer", "labels": ["joy"], "scores": [0.9]}
+            with patch.object(pipeline.httpx, "AsyncClient", factory):
+                r = TestClient(_app_as_user(), raise_server_exceptions=False).post(path, json=body)
+            self.assertEqual(r.status_code, 502, path)
+            self.assertEqual(r.json()["detail"], "Ollama returned an unreadable answer")
+
     def test_dropped_connection_is_a_503(self) -> None:
         def dropped(request):
             raise httpx.RemoteProtocolError("peer closed", request=request)
