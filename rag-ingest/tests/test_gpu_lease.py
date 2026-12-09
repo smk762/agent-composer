@@ -428,6 +428,11 @@ class VramAndPinsTest(unittest.TestCase):
             with patch.dict("os.environ", {"OLLAMA_LEASE_PINNED_MODELS": "a, b"}):
                 self.assertEqual(gpu_lease._pinned_models(), {"a", "b"})
 
+    def test_separators_alone_mean_the_default_not_no_pins(self) -> None:
+        for raw in (",", " , ", ",,"):
+            with self.subTest(raw=raw), patch.dict("os.environ", {"OLLAMA_LEASE_PINNED_MODELS": raw, "EMBED_MODEL": "emb"}):
+                self.assertEqual(gpu_lease._pinned_models(), {"emb"})
+
     # pack-agent-composer-7d7b47cbc9
     def test_pinned_defaults_fallback_when_embed_model_is_empty(self) -> None:
         import os
