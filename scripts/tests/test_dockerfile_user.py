@@ -48,12 +48,45 @@ def _service_block(name: str) -> str:
     return match.group(1)
 
 
+def _volume_entries(block: str) -> list[str | dict[str, str]]:
+    """The items of the service's ``volumes:`` list: a short-syntax string, or a long-syntax
+    entry as ``{key: value}`` (nested keys flattened in). Other lists (``secrets:``,
+    ``configs:``, ``ports:``) are not read: their ``source:`` keys aren't volumes."""
+    lines = block.splitlines()
+    for i, line in enumerate(lines):
+        head = re.match(r"^(\s*)volumes:\s*$", line)
+        if head:
+            break
+    else:
+        return []
+    indent, items = len(head.group(1)), []
+    for line in lines[i + 1:]:
+        text = line.strip()
+        if not text or text.startswith("#"):
+            continue
+        depth = len(line) - len(line.lstrip())
+        if depth < indent or (depth == indent and not text.startswith("-")):
+            break  # the next key of the service
+        if text.startswith("-"):
+            text = text[1:].strip()
+            items.append({} if re.match(r"^[A-Za-z_][\w-]*:(\s|$)", text) else text.strip("\"'"))
+        if isinstance(items[-1], dict) and (kv := re.match(r"^([A-Za-z_][\w-]*):\s*(.*)$", text)):
+            items[-1][kv.group(1)] = kv.group(2).strip().strip("\"'")
+    return items
+
+
 def _named_volumes(block: str) -> set[str]:
     """Named volumes (not bind mounts: those start with ., / or ~) a service block mounts,
     in short syntax (quoted or not) or long syntax (``source:`` under ``type: volume``)."""
-    short = re.findall(r"""^\s*-\s*["']?([A-Za-z0-9_][A-Za-z0-9_.-]*):/""", block, re.M)
-    long_ = re.findall(r"^\s*source:\s*[\"']?([A-Za-z0-9_][A-Za-z0-9_.-]*)[\"']?\s*$", block, re.M)
-    return set(short) | set(long_)
+    out = set()
+    for item in _volume_entries(block):
+        if isinstance(item, str):
+            m = re.match(r"^([A-Za-z0-9_][A-Za-z0-9_.-]*):/", item)
+            if m:
+                out.add(m.group(1))
+        elif item.get("type") == "volume" and item.get("source"):
+            out.add(item["source"])
+    return out
 
 
 class DockerfileUserTests(unittest.TestCase):
@@ -95,6 +128,14 @@ class DockerfileUserTests(unittest.TestCase):
         block = ('    volumes:\n      - rag-data:/data\n      - "q.store:/q"\n      - ./x:/x\n'
                  '      - type: volume\n        source: long_vol\n        target: /l\n')
         self.assertEqual(_named_volumes(block), {"rag-data", "q.store", "long_vol"})
+
+    def test_only_volume_type_entries_of_the_volumes_list_count(self) -> None:
+        # A secret's or config's source, or a bind written without ./ or /, isn't a named volume.
+        block = ('    volumes:\n      - type: bind\n        source: relative_dir\n        target: /b\n'
+                 '      - type: volume\n        source: real_vol\n        target: /r\n'
+                 '    secrets:\n      - source: hmac_key\n        target: hmac\n'
+                 '    configs:\n      - source: app_conf\n')
+        self.assertEqual(_named_volumes(block), {"real_vol"})
 
     def test_image_user_has_the_uid_volume_perms_chowns_to(self) -> None:
         for context in SERVICES.values():
