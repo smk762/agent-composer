@@ -31,6 +31,7 @@ from app.config import (
     REPAIR_PACK_STATUS_CALLBACK,
 )
 from app.auth import require_user
+from app.models.schemas import AuthContext
 from app.repair.models import GitOpsConfig, RepairIteration, RepairRequest, RepairResult
 from app.repair.multi_model import repair_loop
 from app.repair.pack_client import fetch_pack_context, report_pack_status, resolve_repo
@@ -52,15 +53,16 @@ _FINISHED = ("completed", "failed")
 _tasks: set[asyncio.Task] = set()  # strong refs so running jobs aren't garbage-collected
 
 
-def _store_job(result: RepairResult) -> bool:
-    """Store a new job. False when the store is full of jobs that are still running."""
+def _store_job(result: RepairResult, owner: str = "") -> bool:
+    """Store a new job, owned by *owner* (the caller's user id). False when the store is full of
+    jobs that are still running."""
     with _jobs_lock:
         if len(_jobs) >= _MAX_JOBS:
             finished = next((k for k, j in _jobs.items() if j.get("status") in _FINISHED), None)
             if finished is None:
                 return False
             _jobs.pop(finished)
-        _jobs[result.job_id] = result.model_dump()
+        _jobs[result.job_id] = {**result.model_dump(), "owner": owner}
         return True
 
 
@@ -89,9 +91,10 @@ def _sse(event: str, data: Any) -> str:
 
 # ── Endpoints ─────────────────────────────────────────────────────────────────
 
-@router.post("/run", dependencies=[Depends(require_user)])
+@router.post("/run")
 async def run_repair(
     request: RepairRequest,
+    auth: AuthContext = Depends(require_user),
 ) -> StreamingResponse:
     """Start a repair job and stream SSE events until completion.
 
@@ -124,6 +127,14 @@ async def run_repair(
             detail="apply and git_ops need an audit API to validate the patch: set AUDIT_API_URL or send audit_api_url.",
         )
 
+    # The auditor's /audit/git/* routes take the audit token (issue #105): without one the
+    # branch/commit/push calls would go unauthenticated, so refuse before any work.
+    if request.git_ops is not None and request.git_ops.enabled and not AUDIT_API_TOKEN:
+        raise HTTPException(
+            status_code=422,
+            detail="git_ops needs the audit API token: set AI_AUDIT_API_TOKEN.",
+        )
+
     if not request.diff and not request.compare_branch and not request.pack_id:
         raise HTTPException(
             status_code=422,
@@ -140,7 +151,7 @@ async def run_repair(
         mode=request.mode,
         created_at=utc_now_iso("auto"),
     )
-    if not _store_job(result):
+    if not _store_job(result, owner=auth.user_id):
         raise HTTPException(status_code=503, detail="Too many repair jobs are running; try again later.")
 
     # Use configured AUDIT_API_URL as default when the client doesn't override it
@@ -376,11 +387,12 @@ async def run_repair(
     )
 
 
-@router.get("/jobs/{job_id}", dependencies=[Depends(require_user)])
-async def get_job(job_id: str) -> dict[str, Any]:
-    """Retrieve the current state of a repair job."""
+@router.get("/jobs/{job_id}")
+async def get_job(job_id: str, auth: AuthContext = Depends(require_user)) -> dict[str, Any]:
+    """Retrieve the current state of a repair job: only its owner may (issue #104). Someone
+    else's job is a 404, like a missing one, so a job id is never confirmed to exist."""
     job = _get_job(job_id)
-    if job is None:
+    if job is None or job.pop("owner", None) != auth.user_id:
         raise HTTPException(status_code=404, detail=f"Job {job_id!r} not found.")
     return job
 
@@ -509,6 +521,9 @@ async def _run_git_ops(
     commit_sha = ""
     push_url = ""
     error_parts: list[str] = []
+    if not AUDIT_API_TOKEN:  # run_repair refuses this first; never call /audit/git/* unauthenticated
+        return branch, commit_sha, push_url, "git ops skipped: AI_AUDIT_API_TOKEN is not set"
+    auth_headers = {"X-API-Token": AUDIT_API_TOKEN}
 
     try:
         async with audit_client(timeout=60) as client:
@@ -516,6 +531,7 @@ async def _run_git_ops(
             slug = job_id.replace("repair-", "")
             r = await client.post(
                 f"{base}/audit/git/branch",
+                headers=auth_headers,
                 json={
                     "repo":        repo,
                     "slug":        slug,
@@ -547,6 +563,7 @@ async def _run_git_ops(
                 )
                 r = await client.post(
                     f"{base}/audit/git/commit",
+                    headers=auth_headers,
                     json={
                         "repo":         repo,
                         "message":      commit_msg,
@@ -577,6 +594,7 @@ async def _run_git_ops(
             if git_ops.push and commit_sha:
                 r = await client.post(
                     f"{base}/audit/git/push",
+                    headers=auth_headers,
                     json={
                         "repo":   repo,
                         "branch": branch,
