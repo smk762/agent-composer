@@ -223,6 +223,18 @@ class OllamaLeaseTest(unittest.IsolatedAsyncioTestCase):
                 gpu_lease._priority.reset(token)
             self.assertEqual(coord.requests[0]["priority"], want, (asked, call_site))
 
+    # pack-agent-composer-f02051dcf7
+    async def test_header_priority_counts_only_between_known_classes(self) -> None:
+        for asked, call_site in (("realtime", "nightly"), ("background", "nightly"), ("urgent", "batch")):
+            coord = self._use(_FakeCoordinator())
+            token = gpu_lease._priority.set(asked)
+            try:
+                async with ollama_lease("qwen3:8b", kind="repair", priority=call_site):
+                    pass
+            finally:
+                gpu_lease._priority.reset(token)
+            self.assertEqual(coord.requests[0]["priority"], call_site, (asked, call_site))
+
     async def test_refusal_and_timeout_are_lease_errors_not_ooms(self) -> None:
         for error, retry_after in ((GpuLeaseRefused("can never fit"), None), (GpuLeaseTimeout("queued"), 30)):
             with self.subTest(error=type(error).__name__):
