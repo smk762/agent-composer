@@ -214,6 +214,33 @@ class EmbedderGuardTests(_QdrantCase):
         self.assertIn("model-a", str(cm.exception))
         self.assertIn("model-b", str(cm.exception))
 
+    def _labelled(self, coll, payloads):
+        asyncio.run(self.q.create_collection(coll, vectors_config=ip.qm.VectorParams(size=2, distance=ip.qm.Distance.COSINE)))
+        asyncio.run(self.q.upsert(coll, points=[ip.qm.PointStruct(id=i, vector=[1.0, 0.0], payload=p)
+                                                for i, p in enumerate(payloads, 1)]))
+
+    def _mismatch(self, coll):
+        with self.assertRaises(ip.EmbedderMismatchError) as cm:
+            asyncio.run(ip._check_embedder(self.q, coll, ip.TEXT_EMBEDDER))
+        return str(cm.exception)
+
+    def test_exactly_the_listed_maximum_is_not_marked_truncated(self):
+        self._labelled(ip.QDRANT_COLLECTION, [{"embedder": f"model-{i:02d}"} for i in range(ip._MAX_LABELS_LISTED)])
+        msg = self._mismatch(ip.QDRANT_COLLECTION)
+        self.assertIn(f"model-{ip._MAX_LABELS_LISTED - 1:02d};", msg)
+        self.assertNotIn("...", msg)
+
+    def test_more_labels_than_the_listed_maximum_are_marked_truncated(self):
+        self._labelled(ip.QDRANT_COLLECTION, [{"embedder": f"model-{i:02d}"} for i in range(ip._MAX_LABELS_LISTED + 1)])
+        self.assertIn(", ...;", self._mismatch(ip.QDRANT_COLLECTION))
+
+    def test_other_labels_stay_inside_the_filter_scope(self):
+        coll = ip.QDRANT_COLLECTION
+        self._labelled(coll, [{"embedder": "model-a", "source": "mine"}, {"embedder": "model-b", "source": "theirs"}])
+        flt = ip.other_embedders_filter(ip.TEXT_EMBEDDER)
+        flt.must = [ip.qm.FieldCondition(key="source", match=ip.qm.MatchValue(value="mine"))]
+        self.assertEqual(asyncio.run(ip._other_labels(self.q, coll, flt)), ["model-a"])
+
 
 def _run(code, env_extra=None, flags=()):
     env = {**os.environ, "INGEST_SHARED_SECRET": "test-only-secret-0123", **(env_extra or {})}
