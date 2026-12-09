@@ -14,8 +14,12 @@ services:
   # voice bucket (re-hosted and stitched audio) and the media bucket if missing,
   # and grants anonymous GetObject (not ListBucket: known URLs play, nothing can be
   # enumerated) on the generated-audio prefix so browsers can play it. argus-echo provisions its engines' own buckets. Safe to re-run on every `up`.
+  # Runs rag-chat's own image (app/provision_buckets.py, boto3): MinIO no longer publishes
+  # the minio/mc image anonymously, on Docker Hub or quay.
   minio-setup:
-    image: quay.io/minio/mc:RELEASE.2025-08-13T08-35-41Z
+    build:
+      context: ./rag-chat
+    image: agent-composer/rag-chat:local
     container_name: minio-setup
     restart: "no"
     environment:
@@ -24,19 +28,7 @@ services:
       - S3_SECRET_ACCESS_KEY=${S3_SECRET_ACCESS_KEY:?set S3_SECRET_ACCESS_KEY in .env (see .env.example)}
       - TTS_BUCKET=${S3_BUCKET_NAME:-voice}
       - MEDIA_BUCKET=${MEDIA_S3_BUCKET:-uploads}
-    entrypoint:
-      - /bin/sh
-      - -c
-      - |
-        set -e
-        mc alias set stateful "$$S3_ENDPOINT_URL" "$$S3_ACCESS_KEY_ID" "$$S3_SECRET_ACCESS_KEY"
-        mc mb --ignore-existing "stateful/$$TTS_BUCKET"
-        # Not `mc anonymous set download`: that also grants anonymous ListBucket on the prefix.
-        # set-json replaces the bucket's whole anonymous policy, so a re-run drops an older one.
-        printf '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":["*"]},"Action":["s3:GetObject"],"Resource":["arn:aws:s3:::%s/generated/*"]}]}' "$$TTS_BUCKET" > /tmp/tts-public.json
-        mc anonymous set-json /tmp/tts-public.json "stateful/$$TTS_BUCKET"
-        mc mb --ignore-existing "stateful/$$MEDIA_BUCKET"
-        echo "minio ready @ $$S3_ENDPOINT_URL: $$TTS_BUCKET (public: generated/), $$MEDIA_BUCKET (private)"
+    command: ["python", "-m", "app.provision_buckets"]
     networks: [internal]
 
   # One-shot volume owner fix. The service images run as UID 10001, not root, and a
@@ -222,6 +214,8 @@ services:
   rag-chat:
     build:
       context: ./rag-chat
+    # Shared with minio-setup, which runs app.provision_buckets from it.
+    image: agent-composer/rag-chat:local
     container_name: rag-chat
     restart: unless-stopped
     volumes:
