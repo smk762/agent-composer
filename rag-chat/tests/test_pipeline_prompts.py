@@ -419,3 +419,34 @@ class OllamaGenerateErrorTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ClassifyBoundsTests(unittest.TestCase):
+    """Oversized classify fields are a 422 before anything reaches the ModernBERT sidecar."""
+
+    def test_oversized_fields_are_refused(self) -> None:
+        client = TestClient(_app_as_user(), raise_server_exceptions=False)
+        bad = (
+            {"text": "x" * 100_000},
+            {"text": "hi", "context": ["turn"] * 1000},
+            {"text": "hi", "context": ["x" * 100_000]},
+            {"text": "hi", "top_k": 10**9},
+            {"text": "hi", "top_k": 0},
+            {"text": "hi", "threshold": 5.0},
+        )
+        with patch.object(pipeline, "_post") as sidecar:
+            for body in bad:
+                with self.subTest(fields=sorted(body)):
+                    self.assertEqual(client.post("/api/pipeline/classify", json=body).status_code, 422)
+            sidecar.assert_not_called()
+
+    def test_ordinary_request_is_forwarded(self) -> None:
+        client = TestClient(_app_as_user(), raise_server_exceptions=False)
+
+        async def ok(*a, **kw):
+            return {"labels": []}
+
+        with patch.object(pipeline, "_post", side_effect=ok) as sidecar:
+            r = client.post("/api/pipeline/classify", json={"text": "hi", "context": ["a"], "top_k": 5, "threshold": 0.3})
+        self.assertEqual(r.status_code, 200, r.text)
+        sidecar.assert_called_once()

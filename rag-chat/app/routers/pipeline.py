@@ -3,12 +3,12 @@
 import json
 import logging
 import re
-from typing import AsyncIterator, List, Optional
+from typing import Annotated, AsyncIterator, List, Optional
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, StringConstraints, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import require_user
@@ -188,11 +188,19 @@ async def update_labels(body: LabelUpdate):
 
 # ------------------------------------------------------------------ classify
 
+# ModernBERT reads a few thousand tokens at most and uses only the last 5 context turns, so
+# anything past these bounds is work (tokenising, transfer) that can't change the answer.
+CLASSIFY_TEXT_MAX_CHARS = 20_000
+CLASSIFY_CONTEXT_MAX_TURNS = 20
+CLASSIFY_TOP_K_MAX = 100
+
+
 class ClassifyRequest(BaseModel):
-    text: str
-    context: Optional[List[str]] = None
-    top_k: Optional[int] = None
-    threshold: Optional[float] = None
+    text: str = Field(max_length=CLASSIFY_TEXT_MAX_CHARS)
+    context: Optional[List[Annotated[str, StringConstraints(max_length=CLASSIFY_TEXT_MAX_CHARS)]]] = Field(
+        default=None, max_length=CLASSIFY_CONTEXT_MAX_TURNS)
+    top_k: Optional[int] = Field(default=None, ge=1, le=CLASSIFY_TOP_K_MAX)
+    threshold: Optional[float] = Field(default=None, ge=0.0, le=1.0)
 
 
 @router.post("/classify", dependencies=[Depends(require_user)])
