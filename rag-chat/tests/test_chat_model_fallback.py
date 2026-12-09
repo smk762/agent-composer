@@ -165,3 +165,24 @@ class ChatModelFilterTests(unittest.TestCase):
                      "deepseek-r1:14b", "phi4", "hf.co/bartowski/Qwen2.5-7B-Instruct-GGUF:Q4_K_M"):
             with self.subTest(name=name):
                 self.assertTrue(_is_chat_model(name))
+
+
+# pack-agent-composer-01e195483a
+class ResolveModelSubstitutionTests(unittest.IsolatedAsyncioTestCase):
+    async def _resolve(self, requested, installed):
+        async def tags():
+            return installed
+
+        with patch.object(chat, "_ollama_tag_names", tags):
+            return await chat._resolve_model(requested)
+
+    async def test_another_tag_of_the_family_is_logged_as_a_substitution(self) -> None:
+        with self.assertLogs(chat.log, "WARNING") as logs:
+            self.assertEqual(await self._resolve("llama3:8b", ["llama3:70b"]), "llama3:70b")
+        self.assertIn("'llama3:8b' is not installed; substituting 'llama3:70b'", "\n".join(logs.output))
+
+    async def test_the_requested_model_or_its_latest_tag_is_not_a_substitution(self) -> None:
+        for requested, installed in (("llama3:8b", ["llama3:8b", "llama3:70b"]),
+                                     ("llama3", ["llama3:latest"]), ("llama3:latest", ["llama3:latest"])):
+            with self.subTest(requested=requested), self.assertNoLogs(chat.log, "WARNING"):
+                await self._resolve(requested, installed)

@@ -123,8 +123,21 @@ async def _ollama_tag_names() -> List[str]:
     return names
 
 
+def _with_tag(name: str) -> str:
+    return name if ":" in name else f"{name}:latest"
+
+
 async def _resolve_model(requested: str) -> str:
     req = (requested or "").strip() or CHAT_MODEL
+    resolved = await _installed_model_for(req)
+    if _with_tag(resolved) != _with_tag(req):
+        # A different tag of the same family (size, quantisation, variant): allowed as a
+        # fallback, but never silently.
+        log.warning("resolve_model: %r is not installed; substituting %r", req, resolved)
+    return resolved
+
+
+async def _installed_model_for(req: str) -> str:
     try:
         available = [m for m in await _ollama_tag_names() if _is_chat_model(m)]
     except HTTPException:
@@ -620,8 +633,12 @@ async def chat(
                                 acc_tools.extend(delta.tool_calls)
                         yield f"data: {chunk.model_dump_json(exclude_none=True)}\n\n"
                 except StreamError as e:
-                    log.error("chat: stream error after %.1fs (%d chunks): %s",
-                              time.monotonic() - t0, chunk_count, e)
+                    log.error("chat: stream error after %.1fs (%d chunks, %d chars dropped): %s",
+                              time.monotonic() - t0, chunk_count, len(acc_content), e)
+                    # The generation failed: keep the user message, but no truncated reply in
+                    # history for later turns to read as complete.
+                    acc_content = ""
+                    acc_tools.clear()
                     yield f'data: {json.dumps({"error": str(e)})}\n\n'
 
                 stream_elapsed = time.monotonic() - t0

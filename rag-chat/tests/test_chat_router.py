@@ -187,6 +187,18 @@ class StreamingChatTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("upstream model error", "".join(events))
         self.assertEqual([(m.role, m.content) for m in self.save_db.messages()], [("user", "hi")])
 
+    # pack-agent-composer-3b148dd1ee
+    async def test_a_stream_that_fails_mid_reply_stores_no_truncated_reply(self) -> None:
+        async def failing_stream(base_url, payload, model, conv_id):
+            yield _chunk("Hel")  # part of the reply, then Ollama fails
+            raise streaming.StreamError("upstream model error (status 500)")
+
+        with patch.object(streaming, "stream_ollama_chat", failing_stream):
+            resp = await self._start(FakeDB())
+            events = [e async for e in resp.body_iterator]
+        self.assertIn("upstream model error", "".join(events))
+        self.assertEqual([(m.role, m.content) for m in self.save_db.messages()], [("user", "hi")])
+
     # pack-agent-composer-3185e8682f
     async def test_user_message_is_saved_on_disconnect_before_any_output(self) -> None:
         started = asyncio.Event()
