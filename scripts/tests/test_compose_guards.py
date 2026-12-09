@@ -60,6 +60,13 @@ class ComposeGuardTests(unittest.TestCase):
         self.assertEqual(made, ["${MEDIA_S3_BUCKET:-uploads}"])
         self.assertEqual(used, made)
 
+    def test_env_example_has_no_inline_comments_on_values(self) -> None:
+        # pack-agent-composer-17cdf0a5ad: "CF_ACCESS_AUD=   # e.g. ..." reads as a non-empty value to
+        # dotenv parsers that keep inline comments, defeating "leave empty to refuse Access identity".
+        env = (Path(__file__).resolve().parents[2] / ".env.example").read_text(encoding="utf-8")
+        inline = [line for line in env.splitlines() if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=[^\n]*\s#", line)]
+        self.assertEqual(inline, [])
+
     def test_ollama_port_ignores_bind_addr(self) -> None:
         ports = re.findall(r'^\s*-\s*"([^"]*):11434"$', COMPOSE, re.M)
         self.assertEqual(ports, ["${OLLAMA_BIND_IP:-127.0.0.1}:${OLLAMA_PORT:-11434}"])
