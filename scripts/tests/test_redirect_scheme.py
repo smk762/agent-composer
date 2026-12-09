@@ -73,7 +73,7 @@ class RedirectSchemeTests(unittest.TestCase):
 
     def test_endpoints_request(self) -> None:
         status, _ = _load("test_endpoints.py")._request(f"{self.base}/health")
-        self.assertEqual(status, 0)
+        self.assertEqual(status, 302)  # another origin: not followed at all
         self.ftp_open.assert_not_called()
 
     def test_tool_calling_request(self) -> None:

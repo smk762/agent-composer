@@ -44,5 +44,51 @@ class MalformedJsonTests(unittest.TestCase):
         self.assertEqual(body, "<html>not json</html>")
 
 
+
+class _Recorder(http.server.BaseHTTPRequestHandler):
+    seen: list = []
+
+    def do_GET(self) -> None:
+        type(self).seen.append(self.headers.get("Authorization"))
+        self.send_response(200)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def log_message(self, *args) -> None:
+        pass
+
+
+class CrossOriginRedirectTests(unittest.TestCase):
+    """pack-agent-composer-6c23642fb3: a redirect to another origin must not carry the API key there."""
+
+    def _serve(self, handler):
+        server = http.server.HTTPServer(("127.0.0.1", 0), handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return f"http://127.0.0.1:{server.server_address[1]}"
+
+    def test_the_authorization_header_never_reaches_another_origin(self) -> None:
+        _Recorder.seen = []
+        other = self._serve(_Recorder)
+
+        class _Away(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                self.send_response(302)
+                self.send_header("Location", f"{other}/collect")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *args) -> None:
+                pass
+
+        base = self._serve(_Away)
+        with unittest.mock.patch.dict(os.environ, {"no_proxy": "*", "NO_PROXY": "*"}):
+            status, _ = _load()._request(f"{base}/health", headers={"Authorization": "Bearer k"})
+        self.assertEqual(_Recorder.seen, [])
+        self.assertEqual(status, 302)
+
+
+
 if __name__ == "__main__":
     unittest.main()
