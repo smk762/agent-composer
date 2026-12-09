@@ -235,7 +235,8 @@ async def _validate_via_tests(
 
     - Returns (True, []) when the server reports validation skipped (read-only mount,
       no test runner).
-    - Returns (False, [<patch-error>]) when git apply fails on the temp copy.
+    - Returns (False, [<patch-error>]) when git apply fails on the temp copy, even though
+      the server marks that answer skipped too.
     - Returns (False, [<generic line>]) when the suite failed with no ``failure_summary``
       (a syntax, import or collection error, say): a failed run is never a pass.
     - Fails closed: a timeout, an unreachable or missing endpoint, a non-200 answer or a
@@ -261,15 +262,23 @@ async def _validate_via_tests(
         if not isinstance(data, dict):
             return _unavailable("test validation", "malformed response")
 
+        # No default: the server always says whether the patch applied, so a payload that
+        # doesn't (or says it in anything but a bool) is malformed, never an applied patch.
+        patch_applied = data.get("patch_applied")
+        if not isinstance(patch_applied, bool):
+            return _unavailable("test validation", "malformed response")
+
+        # Patch didn't apply cleanly — this IS a real error to feed back. Checked before
+        # skipped_reason: the server answers a patch that doesn't apply with
+        # skipped_reason "patch did not apply", which is a failure, not a skipped run.
+        if not patch_applied:
+            patch_err = data.get("patch_error", "patch did not apply cleanly")
+            return False, [f"Patch apply error: {patch_err}"]
+
         # Skipped (read-only mount, no test runner) → don't penalise
         if data.get("skipped_reason"):
             log.warning("validate_patch skipped the tests (repo=%s): %s", repo, data["skipped_reason"])
             return True, []
-
-        # Patch didn't apply cleanly — this IS a real error to feed back
-        if not data.get("patch_applied", True):
-            patch_err = data.get("patch_error", "patch did not apply cleanly")
-            return False, [f"Patch apply error: {patch_err}"]
 
         # No default: a payload without a verdict ({} or {"error": ...}) is malformed, not a pass.
         passed = data.get("passed")

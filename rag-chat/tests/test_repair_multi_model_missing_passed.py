@@ -31,7 +31,7 @@ class MissingPassedTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all("malformed" in errors[0] for _, errors in results))
 
     async def test_explicit_pass_still_passes(self) -> None:
-        self.assertEqual(await self._run({"passed": True, "failure_summary": []}), (True, []))
+        self.assertEqual(await self._run({"patch_applied": True, "passed": True, "failure_summary": []}), (True, []))
 
 
 if __name__ == "__main__":

@@ -720,7 +720,7 @@ class AuditValidationAuthTests(unittest.IsolatedAsyncioTestCase):
             seen.append((req.url.path, req.headers.get("x-api-token")))
             if req.url.path == "/audit/diff":
                 return httpx.Response(200, json={"findings": []})
-            return httpx.Response(200, json={"passed": True})
+            return httpx.Response(200, json={"patch_applied": True, "passed": True})
 
         with patch.object(multi_model, "AUDIT_API_TOKEN", "tok"), _patch_http(handler):
             await multi_model._validate_via_api("diff", "repo", "http://audit")

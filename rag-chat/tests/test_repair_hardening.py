@@ -109,7 +109,7 @@ class TestValidationFailsClosedTests(unittest.IsolatedAsyncioTestCase):
             import json
             seen["server_budget"] = json.loads(req.content)["timeout_s"]
             seen["client_read"] = req.extensions["timeout"]["read"]
-            return httpx.Response(200, json={"passed": True})
+            return httpx.Response(200, json={"patch_applied": True, "passed": True})
 
         with _patch_http(handler):
             await multi_model._validate_via_tests(DIFF, "repo", "http://audit", timeout=60)
@@ -126,7 +126,8 @@ class TestValidationFailsClosedTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(passed)
 
     async def test_passing_and_skipped_runs_still_pass(self) -> None:
-        for body in ({"passed": True}, {"skipped_reason": "no test runner"}):
+        for body in ({"patch_applied": True, "passed": True},
+                     {"patch_applied": True, "skipped_reason": "no test runner"}):
             with _patch_http(lambda req, body=body: httpx.Response(200, json=body)):
                 passed, _ = await multi_model._validate_via_tests(DIFF, "repo", "http://audit")
             self.assertTrue(passed, body)

@@ -22,6 +22,7 @@ def _patch_http(handler):
 # pack-agent-composer-e2389c5756
 class VerdictTypeTests(unittest.IsolatedAsyncioTestCase):
     async def _run(self, body):
+        body = {"patch_applied": True, **body}
         with _patch_http(lambda req: httpx.Response(200, json=body)):
             return await multi_model._validate_via_tests(DIFF, "repo", "http://audit")
 
