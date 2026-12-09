@@ -763,7 +763,7 @@ async def synthesise_pcm(req: SynthesiseRequest):
     # Open the upstream stream, walking the fallback chain on connection errors. The
     # engine's GPU lease (XTTS) is held until the stream closes; live playback is
     # realtime work for the broker.
-    client = httpx.AsyncClient(timeout=VOICE_TIMEOUT)
+    client = httpx.AsyncClient(timeout=VOICE_TIMEOUT)  # resource-leak: closed by _close(), the response background task
     slots = _EngineSlots(priority="realtime")
     upstream = None
     last_exc: Optional[Exception] = None
