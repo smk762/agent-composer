@@ -12,6 +12,7 @@ and each service must wait for it.
 import re
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 COMPOSE = (ROOT / "docker-compose.yml").read_text()
@@ -112,10 +113,27 @@ class DockerfileUserTests(unittest.TestCase):
             with self.subTest(dockerfile=f"{context}/Dockerfile"):
                 text = (ROOT / context / "Dockerfile").read_text()
                 for image in re.findall(r"^FROM\s+(\S+)", text, re.M | re.I):
-                    last = image.split("@")[0].rsplit("/", 1)[-1]
-                    tag = last.partition(":")[2]
+                    name, _, digest = image.partition("@")
+                    tag = name.rsplit("/", 1)[-1].partition(":")[2]
                     with self.subTest(image=image):
-                        self.assertTrue(tag and tag != "latest", "pin a version tag (or digest)")
+                        # A digest is the strongest pin; without one, a tag other than latest.
+                        self.assertTrue(digest.startswith("sha256:") or (tag and tag != "latest"),
+                                        "pin a version tag (or digest)")
+
+    def test_pin_check_accepts_a_digest_and_refuses_latest(self) -> None:
+        import tempfile
+        digest = "sha256:" + "a" * 64
+        cases = {f"python@{digest}": 0, f"ghcr.io/x/py:3.11@{digest}": 0, "python:3.11-slim": 0,
+                 "python:latest": 1, "python": 1}
+        for image, failures in cases.items():
+            with self.subTest(image=image), tempfile.TemporaryDirectory() as tmp:
+                (Path(tmp) / "ctx").mkdir()
+                (Path(tmp) / "ctx" / "Dockerfile").write_text(f"FROM {image}\nUSER app\nCMD x\n")
+                result = unittest.TestResult()
+                with mock.patch.dict(self.test_base_images_are_pinned.__func__.__globals__,
+                                     ROOT=Path(tmp), SERVICES={"svc": "ctx"}):
+                    DockerfileUserTests("test_base_images_are_pinned").run(result)
+                self.assertEqual(len(result.failures), failures, result.failures)
 
     def test_parser_drops_comments_before_joining_and_reads_the_final_stage(self) -> None:
         import tempfile
