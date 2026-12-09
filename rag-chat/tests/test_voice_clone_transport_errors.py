@@ -32,6 +32,18 @@ def _client_raising(exc=None, response=None):
 
         get = post = _go
 
+        def stream(self, method, url, **kw):
+            client = self
+
+            class _Ctx:
+                async def __aenter__(self):
+                    return await client._go(url, **kw)
+
+                async def __aexit__(self, *e):
+                    return False
+
+            return _Ctx()
+
     return _Client
 
 
