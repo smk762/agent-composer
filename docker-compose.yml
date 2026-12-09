@@ -180,7 +180,7 @@ services:
       - OOM_WAIT_MAX_SECONDS=${OOM_WAIT_MAX_SECONDS:-180}
       - OOM_WAIT_INTERVAL_SECONDS=${OOM_WAIT_INTERVAL_SECONDS:-5}
       - INGEST_WORKER_CONCURRENCY=${INGEST_WORKER_CONCURRENCY:-1}
-      - APP_RELOAD=${APP_RELOAD:-1}
+      - APP_RELOAD=${APP_RELOAD:-0}
       # Code-audit retrieval (additive; defaults preserve legacy text-only behavior)
       - RETRIEVAL_PROFILE=${RETRIEVAL_PROFILE:-text}
       - EMBED_BACKEND_URL=${EMBED_BACKEND_URL:-http://infinity:7997}
@@ -287,7 +287,7 @@ services:
       - OOM_WAIT_MAX_SECONDS=${OOM_WAIT_MAX_SECONDS:-180}
       - OOM_WAIT_INTERVAL_SECONDS=${OOM_WAIT_INTERVAL_SECONDS:-5}
       - INFERENCE_WORKER_CONCURRENCY=${INFERENCE_WORKER_CONCURRENCY:-1}
-      - APP_RELOAD=${APP_RELOAD:-1}
+      - APP_RELOAD=${APP_RELOAD:-0}
       # ai-code-auditor audit API — used by the repair router for diff generation,
       # validate_patch, and git ops.  Routed via host.docker.internal because
       # audit-api lives in a separate Docker network (ai-code-auditor_default).

@@ -179,7 +179,7 @@ services:
     profiles: ["cloud"]  # starts only when you opt into the profile
 ```
 
-- Hot reload is the default (`APP_RELOAD=1`) for local/LAN. Set `APP_RELOAD=0` when you run with the `cloud` profile / prod to disable `uvicorn --reload`.
+- `uvicorn --reload` is off by default (`APP_RELOAD=0`). Set `APP_RELOAD=1` only for development with the app source bind-mounted into the container.
 
 - Bring up the stack without Cloudflare: `docker compose up -d --build` (cloudflared is skipped because it’s on the `cloud` profile).
 - If/when you want Cloudflare, opt in: `docker compose --profile cloud up -d --build`.

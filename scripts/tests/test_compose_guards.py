@@ -43,6 +43,16 @@ class ComposeGuardTests(unittest.TestCase):
             with self.subTest(value=value):
                 self.assertEqual(value.strip(), "${LOG_LEVEL:-INFO}")
 
+    def test_reload_is_off_by_default(self) -> None:
+        # pack-agent-composer-6921d1f4d9: --reload is a development feature, never the default.
+        values = _env_values("APP_RELOAD")
+        self.assertEqual(len(values), 2, values)
+        for value in values:
+            self.assertEqual(value.strip(), "${APP_RELOAD:-0}")
+        repo = Path(__file__).resolve().parents[2]
+        for init in ("rag-chat/init.sh", "rag-ingest/init.sh"):
+            self.assertIn('"${APP_RELOAD:-0}" = "1"', (repo / init).read_text(encoding="utf-8"), init)
+
     def test_ollama_port_ignores_bind_addr(self) -> None:
         ports = re.findall(r'^\s*-\s*"([^"]*):11434"$', COMPOSE, re.M)
         self.assertEqual(ports, ["${OLLAMA_BIND_IP:-127.0.0.1}:${OLLAMA_PORT:-11434}"])
