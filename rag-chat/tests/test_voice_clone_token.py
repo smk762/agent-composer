@@ -4,6 +4,7 @@ argus-echo closes /clone-voice, /clones/import, /clones/{id}/download and DELETE
 named consumer's token. No network: httpx.AsyncClient is replaced by a recorder that keeps each call's headers.
 """
 
+import os
 import unittest
 from unittest.mock import patch
 
@@ -82,7 +83,7 @@ class _Base(unittest.TestCase):
             patch.object(voice, "TTS_ENGINES", {"tts": self.base}),
             patch.object(voice, "_tts_base", lambda engine: self.base),
             patch.object(voice, "ECHO_CLONE_TOKEN", self.token),
-            patch.object(voice, "ARGUS_PLAIN_HTTP_KEY_HOSTS", self.allowed),
+            patch.dict(os.environ, {"ARGUS_PLAIN_HTTP_KEY_HOSTS": self.allowed}),
         ):
             p.start()
             self.addCleanup(p.stop)
@@ -171,6 +172,7 @@ class PlainHttpTests(_Base):
             "http://localhost:8141": None,
             "http://127.0.0.1:8141": None,
             "http://[::1]:8141": None,
+            "http://[::ffff:127.0.0.1]:8141": None,
             "http://morpheus:8141": "morpheus:8141",
             "http://morpheus": "morpheus:80",
             "http://10.0.0.5:8141": "10.0.0.5:8141",
@@ -185,9 +187,11 @@ class PlainHttpTests(_Base):
             (" Morpheus:8141 ,other", None),
             ("morpheus:9000", "morpheus:8141"),
             ("morph", "morpheus:8141"),
+            ("http://morpheus:8141", None),  # scheme-qualified (cortex 0.20)
+            ("https://morpheus:8141", "morpheus:8141"),
             ("", "morpheus:8141"),
         ):
-            with patch.object(voice, "ARGUS_PLAIN_HTTP_KEY_HOSTS", allowed):
+            with patch.dict(os.environ, {"ARGUS_PLAIN_HTTP_KEY_HOSTS": allowed}):
                 self.assertEqual(voice._plaintext_host(self.base), refused, allowed)
 
 
