@@ -100,11 +100,14 @@ class MainTtlTests(unittest.TestCase):
             f"T0 = {T0}\n"
             "with mock.patch.object(ns.time, 'time', return_value=T0):\n"
             "    m._nonce_store.claim_or_reject('n1', T0 + m.MAX_SKEW_S)\n"
-            "m._nonce_store.cleanup(now=T0 + 2 * m.MAX_SKEW_S)\n"
-            "try:\n"
-            "    m._nonce_store.claim_or_reject('n1', T0 + m.MAX_SKEW_S)\n"
-            "except ValueError as e:\n"
-            "    print('replay rejected' if 'already used' in str(e) else f'other error: {e}')\n"
+            # Cleanup and the replay both run with the clock at T0 + 2 * skew, the moment under test,
+            # so any time-dependent path in the store (expiry, opportunistic cleanup) sees it too.
+            "with mock.patch.object(ns.time, 'time', return_value=T0 + 2 * m.MAX_SKEW_S):\n"
+            "    m._nonce_store.cleanup(now=T0 + 2 * m.MAX_SKEW_S)\n"
+            "    try:\n"
+            "        m._nonce_store.claim_or_reject('n1', T0 + m.MAX_SKEW_S)\n"
+            "    except ValueError as e:\n"
+            "        print('replay rejected' if 'already used' in str(e) else f'other error: {e}')\n"
         )
         env = {
             **os.environ,
