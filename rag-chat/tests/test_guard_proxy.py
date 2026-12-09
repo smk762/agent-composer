@@ -223,10 +223,13 @@ class GuardProxyTests(unittest.TestCase):
         self.assertEqual(r.json()["detail"], "input: String should have at most 32768 characters")
 
     def test_upstream_503_is_a_503(self) -> None:
+        # pack-agent-composer-6b86ac97a0: retina's reason is logged, never relayed to the caller.
         self._answer(503, {"detail": "SingGuard is loading"})
-        r = self._check()
+        with self.assertLogs("rag-chat", level="WARNING") as logged:
+            r = self._check()
         self.assertEqual(r.status_code, 503)
-        self.assertIn("SingGuard is loading", r.json()["detail"])
+        self.assertEqual(r.json()["detail"], "guard unavailable")
+        self.assertIn("SingGuard is loading", "\n".join(logged.output))
 
     def test_upstream_500_is_a_502(self) -> None:
         self._answer(500, {"detail": "SingGuard returned no verdict"})
