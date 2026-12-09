@@ -75,6 +75,15 @@ class RedactedTests(unittest.TestCase):
             with self.subTest(url=url):
                 self.assertNotIn("secret", main._redacted(url))
 
+    # pack-agent-composer-3badbf5807
+    def test_password_with_unescaped_delimiter_fails_closed(self) -> None:
+        for url in ("redis://:abc/def@host:6379/0", "redis://:abc#def@host:6379/0",
+                    "redis://:abc?def@host:6379/0", "redis://user:abc/def@host:6379/0"):
+            with self.subTest(url=url):
+                out = main._redacted(url)
+                self.assertNotIn("abc", out)
+                self.assertNotIn("def", out)
+
     def test_url_without_password_is_unchanged(self) -> None:
         self.assertEqual(main._redacted("redis://host:6379/0"), "redis://host:6379/0")
 

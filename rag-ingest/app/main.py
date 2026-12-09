@@ -93,6 +93,10 @@ def _redacted(url: str) -> str:
         from urllib.parse import urlsplit, urlunsplit
 
         parts = urlsplit(url)
+        if "@" in url and "@" not in parts.netloc:
+            # An unescaped '/', '?' or '#' in the password ends the netloc early, so part of
+            # the password (and the '@') lands in the path, query or fragment: fail closed.
+            return "<redacted redis url>"
         if parts.query and not parts.password:
             return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
         if parts.password:
