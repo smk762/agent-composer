@@ -145,6 +145,7 @@ def _build_nonce_store():
         return store, "redis"
     except Exception as e:
         if NONCE_ALLOW_SQLITE_FALLBACK:
+            store.close()  # dropped for sqlite: don't keep its client and pool for the process's life
             log.error(
                 "nonce store: redis unreachable (%s); INGEST_NONCE_ALLOW_SQLITE_FALLBACK=1, so replay "
                 "protection is DOWNGRADED to this node's sqlite at %s (not shared between replicas) "

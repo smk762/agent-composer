@@ -140,3 +140,7 @@ class RedisNonceStore:
         # Redis handles TTL expiry automatically.
         return 0
 
+    def close(self) -> None:
+        """Release the client's connection pool (the store is unusable afterwards)."""
+        self._r.close()
+
