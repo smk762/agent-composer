@@ -1661,6 +1661,14 @@ def chat_ui():
                   if (currentConversationId) payload.conversation_id = currentConversationId;
                   if (model) payload.model = model;
 
+                  // A turn joins the transcript only once it is answered: a failed send puts the
+                  // transcript back and returns the text to the box, so the next request never
+                  // carries an unanswered user turn or a cut-off reply. The bubbles stay on screen.
+                  const answered = history;
+                  const rollBack = () => {{
+                    history = answered;
+                    msgEl.value = content;
+                  }};
                   history = [...history, {{ role: "user", content }}];
                   renderHistory();
                   msgEl.value = "";
@@ -1676,6 +1684,7 @@ def chat_ui():
                   let accContent = "";
                   let convId = currentConversationId;
                   let chunkCount = 0;
+                  let streamError = false;
 
                   try {{
                     const r = await fetch("/chat", {{
@@ -1690,6 +1699,7 @@ def chat_ui():
                       bubble.textContent = `Error: ${{r.status}} \u2014 ${{errText.substring(0, 200)}}`;
                       bubble.style.color = "#f87171";
                       statusEl.textContent = `Request failed (${{r.status}}).`;
+                      rollBack();
                       setSending(false);
                       return;
                     }}
@@ -1740,6 +1750,7 @@ def chat_ui():
                             console.error("[chat] stream error:", chunk.error);
                             bubble.textContent += "\\n[Error: " + chunk.error + "]";
                             bubble.style.color = "#f87171";
+                            streamError = true;
                           }}
                         }} catch (e) {{
                           console.warn("[chat] chunk parse error:", e, "raw:", payload_str);
@@ -1747,7 +1758,10 @@ def chat_ui():
                       }}
                     }}
 
-                    if (accContent) {{
+                    if (streamError) {{
+                      rollBack();
+                      statusEl.textContent = "The reply failed. Your message is back in the box to resend.";
+                    }} else if (accContent) {{
                       history = [...history, {{ role: "assistant", content: accContent }}];
                       renderHistory();
                       msgEl.focus();
@@ -1755,12 +1769,14 @@ def chat_ui():
                     }} else {{
                       console.warn("[chat] No content accumulated from stream");
                       statusEl.textContent = "No response content received.";
+                      rollBack();
                     }}
                   }} catch (e) {{
                     console.error("[chat] Stream error:", e);
                     bubble.textContent = "Connection error: " + e.message;
                     bubble.style.color = "#f87171";
                     statusEl.textContent = "Send failed: " + e.message;
+                    rollBack();
                   }}
                   setSending(false);
                 }}
