@@ -227,7 +227,9 @@ class ExtraResidentsTest(unittest.TestCase):
 
     def test_voice_engines_are_echos_residents_not_the_gateways(self) -> None:
         # #81: iris reaches argus-echo's engines directly; rag-chat only calls them by URL.
-        found = runtime._residents()
+        # No extras: a deployment's RUNTIME_EXTRA_RESIDENTS may name one "tts" (pack 4da4114159).
+        with patch.object(runtime, "RUNTIME_EXTRA_RESIDENTS", {}):
+            found = runtime._residents()
         self.assertFalse({"xtts", "whisper", "miso", "tts"} & set(found), found)
 
     def test_an_unset_backend_does_not_drop_an_extra_resident(self) -> None:
