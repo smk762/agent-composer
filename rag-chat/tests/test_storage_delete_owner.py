@@ -25,6 +25,12 @@ class _FakeS3:
         self.objects[(Bucket, Key)] = Body
 
     def get_object(self, *, Bucket, Key):
+        # A missing key fails like boto3's: ClientError NoSuchKey, never a bare KeyError.
+        if (Bucket, Key) not in self.objects:
+            from botocore.exceptions import ClientError
+
+            raise ClientError({"Error": {"Code": "NoSuchKey", "Message": "The specified key does not exist."}},
+                              "GetObject")
         body = self.objects[(Bucket, Key)]
 
         class _Body:
@@ -89,6 +95,12 @@ class ReadNeedsAnOwnerTests(unittest.TestCase):
         with self.assertRaises(TypeError):
             asyncio.run(store.read_bytes(key))
         self.assertEqual(asyncio.run(store.read_bytes(key, user_id="alice")), b"x")
+
+    def test_minio_read_of_a_missing_object_is_none(self) -> None:
+        # pack-agent-composer-2d1b3f0243: the fake now fails like boto3, so this takes _get's NoSuchKey path.
+        store, _ = _minio()
+        key = store.new_path(user_id="alice", generation_id="g", filename="a.png")
+        self.assertIsNone(asyncio.run(store.read_bytes(key, user_id="alice")))
 
 
 class WriteNeedsAnOwnerTests(unittest.TestCase):
