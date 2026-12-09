@@ -475,7 +475,7 @@ class RepairEndpointTests(unittest.TestCase):
             paths.append(request.url.path)
             return httpx.Response(200, json={"branch": "repair/x"})
 
-        with _patch_http(handler):
+        with _patch_http(handler), patch.object(self.router_mod, "AUDIT_API_TOKEN", "t"):
             branch, sha, push_url, git_error = asyncio.run(self.router_mod._run_git_ops(
                 job_id="repair-x", final_patch="p", repo="argus-cortex", audit_api_url=BASE,
                 git_ops=GitOpsConfig(enabled=True, commit=False, push=True),
