@@ -2701,12 +2701,25 @@ def pipeline_ui():
         }}
       }}
 
+      // Each stage resets itself synchronously, before its first await, so the generation read right
+      // after the call is this chain's own. If it moved by the time the stage finishes, a manual Run
+      // took the stage over: the chain stops rather than carry on from another run's results (68ccca787b).
+      async function runChained(run, n) {{
+        const p = run();
+        const gen = _stageGen[n];
+        await p;
+        return gen === _stageGen[n];
+      }}
+
       async function runAll() {{
         _runData = {{}};
         startTimer();
-        await runClassify(); if (!_classifyResult) {{ stopTimer(); return; }}
-        await runOverlay();  if (!_directive)       {{ stopTimer(); return; }}
-        await runBrain();    if (!_skeleton)         {{ stopTimer(); return; }}
+        if (!(await runChained(runClassify, 1))) return;
+        if (!_classifyResult) {{ stopTimer(); return; }}
+        if (!(await runChained(runOverlay, 2))) return;
+        if (!_directive) {{ stopTimer(); return; }}
+        if (!(await runChained(runBrain, 3))) return;
+        if (!_skeleton) {{ stopTimer(); return; }}
         await runProse();
       }}
 

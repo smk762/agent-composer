@@ -55,6 +55,8 @@ function fetch(url, opts) {
 const tick = () => new Promise(r => setImmediate(r));
 async function release(stage) {
   const i = held.findIndex(h => h.stage === stage);
+  // splice(-1) would release the last request instead, whatever its stage (1d7b9d04eb).
+  if (i < 0) throw new Error("no in-flight request for " + stage);
   held.splice(i, 1)[0].release();
   for (let k = 0; k < 10; k++) await tick();
 }
@@ -106,6 +108,37 @@ class StaleStageReplyTests(unittest.TestCase):
             "afterProse": {"stage4": None, "state4": "idle", "dl": "none"},
             "classify": ["c2"],
         })
+
+
+    @unittest.skipUnless(shutil.which("node"), "node not installed")
+    def test_run_all_stops_when_a_manual_run_takes_a_stage_over(self) -> None:
+        # pack-agent-composer-68ccca787b: runAll() only checked that a result existed, so it went on
+        # to stage 2 with the classification a manual stage-1 run produced from other inputs.
+        page = ui.pipeline_ui().body.decode("utf-8")
+        reset = page[page.index("function resetDownstream"):page.index("// ---- ModernBERT inline state")]
+        run = page[page.index("// ---- pipeline state ----"):page.index("// ---- render stage 1")]
+        head = page[:page.index("function resetDownstream")]
+        decl = head[head.rindex("// ---- stage state ----"):]
+        decl = decl[decl.index("function setStageState"):]
+        decl = decl[decl.index("\n      }\n") + len("\n      }\n"):]
+        scenario = r"""
+(async () => {
+  document.getElementById("msgInput").value = "a message";
+  _runTarget = "all";
+  const chain = runAll(); await tick();
+  _runTarget = 1;
+  const manual = runClassify(); await tick();
+  held.push(held.shift());    // the manual run's reply lands first, then the chain's (stale) one
+  await release("classify");
+  await release("classify");
+  await manual; await chain;
+  process.stdout.write(JSON.stringify({ pending: held.map(h => h.stage), classify: _classifyResult.labels }));
+})();
+"""
+        out = subprocess.run(["node", "-e", _HARNESS + decl + reset + run + scenario],
+                             capture_output=True, text=True, timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(json.loads(out.stdout), {"pending": [], "classify": ["c1"]})
 
 
 if __name__ == "__main__":
