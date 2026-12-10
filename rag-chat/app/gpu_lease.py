@@ -391,8 +391,10 @@ async def _broker_lease(*, target: str, kind: str, priority: str, caller: str, m
     try:
         yield handle
     except BaseException as exc:
-        if not await cm.__aexit__(type(exc), exc, exc.__traceback__):
-            raise
+        # Release the lease, then always re-raise: a lease whose __aexit__ returns truthy
+        # must not swallow the body's error (the caller would proceed as if the call worked).
+        await cm.__aexit__(type(exc), exc, exc.__traceback__)
+        raise
     else:
         await cm.__aexit__(None, None, None)
 
