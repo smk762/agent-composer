@@ -23,5 +23,6 @@ venv/
 
 # Qdrant / Ollama / app data (containers manage these)
 **/storage/
+model-archive/
 docker-compose.override.yml
 tmp/
