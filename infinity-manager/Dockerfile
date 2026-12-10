@@ -2,6 +2,14 @@
 # under the entrypoint. Bump deliberately.
 FROM michaelf34/infinity:0.0.80@sha256:65bb78e332654e02b35997d1a044dd11a164965228801e4ec6809693e23e9426
 
+# Every orjson release up to 3.13.0 has unpatched vulnerabilities
+# (https://blog.trailofbits.com/2026/12/10/unpatched-critical-vulnerabilities-in-orjson/).
+# Infinity imports it through FastAPI's ORJSONResponse, so swap in Trail of Bits' patched
+# fork; meteorjson-orjson redirects `import orjson` to it. Fails the build if it doesn't.
+RUN /app/.venv/bin/pip uninstall -y orjson && \
+    /app/.venv/bin/pip install --no-cache-dir --no-deps meteorjson==3.13.0 meteorjson-orjson==0.1.0 && \
+    /app/.venv/bin/python -c "import orjson, meteorjson; assert orjson is meteorjson"
+
 COPY manager.py /app/infinity_manager.py
 
 # Run as an unprivileged user (UID 10001). /data is created here owned by it, so a
