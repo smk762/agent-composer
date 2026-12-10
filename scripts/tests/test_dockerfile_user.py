@@ -52,14 +52,18 @@ def _service_block(name: str) -> str:
 def _volume_entries(block: str) -> list[str | dict[str, str]]:
     """The items of the service's ``volumes:`` list: a short-syntax string, or a long-syntax
     entry as ``{key: value}`` (nested keys flattened in). Other lists (``secrets:``,
-    ``configs:``, ``ports:``) are not read: their ``source:`` keys aren't volumes."""
+    ``configs:``, ``ports:``) are not read: their ``source:`` keys aren't volumes. A value on the
+    ``volumes:`` line itself (a flow list, an alias) can't be read here, so it fails the test
+    rather than read as no volumes."""
     lines = block.splitlines()
     for i, line in enumerate(lines):
-        head = re.match(r"^(\s*)volumes:\s*$", line)
+        head = re.match(r"^(\s*)volumes:(?:\s*$|\s+#|\s*(\S.*)$)", line)
         if head:
             break
     else:
         return []
+    if head.group(2):
+        raise AssertionError(f"volumes: written inline ({head.group(2)!r}): use a block list")
     indent, items = len(head.group(1)), []
     for line in lines[i + 1:]:
         text = line.strip()
@@ -146,6 +150,14 @@ class DockerfileUserTests(unittest.TestCase):
         block = ('    volumes:\n      - rag-data:/data\n      - "q.store:/q"\n      - ./x:/x\n'
                  '      - type: volume\n        source: long_vol\n        target: /l\n')
         self.assertEqual(_named_volumes(block), {"rag-data", "q.store", "long_vol"})
+
+    def test_inline_volumes_fail_rather_than_read_as_none(self) -> None:
+        # A flow list or an alias would otherwise read as no volumes and check nothing.
+        for inline in ('["./data:/data", "vol:/v"]', "*common_volumes", "[vol:/v]  # mounts"):
+            with self.subTest(inline=inline), self.assertRaises(AssertionError):
+                _volume_entries(f"    volumes: {inline}\n    ports: []\n")
+        # A comment after the key is not a value.
+        self.assertEqual(_named_volumes("    volumes:  # mounts\n      - rag-data:/data\n"), {"rag-data"})
 
     def test_only_volume_type_entries_of_the_volumes_list_count(self) -> None:
         # A secret's or config's source, or a bind written without ./ or /, isn't a named volume.
