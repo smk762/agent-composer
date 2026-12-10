@@ -1,5 +1,5 @@
-"""Chat page: a send that fails (HTTP error, unreachable server, empty stream, or an error part-way
-through the stream) must not stay in the transcript, or the next request carries an unanswered user
+"""Chat page: a send that fails (HTTP error, unreachable server, empty stream, an error part-way
+through the stream, or a stream that closes before [DONE]) must not stay in the transcript, or the next request carries an unanswered user
 turn (or a cut-off reply) ahead of the new message. The text goes back to the box to resend.
 
 Runs the page's own send() in node with stubbed DOM and fetch.
@@ -35,6 +35,8 @@ const failures = {
   unreachable: () => Promise.reject(new Error("network down")),
   empty_stream: () => Promise.resolve(stream(["[DONE]"])),
   error_mid_stream: () => Promise.resolve(stream([delta("Hel"), JSON.stringify({ error: "model crashed" }), "[DONE]"])),
+  // The connection closed cleanly before [DONE] (a proxy cut it): the partial reply is not an answer.
+  cut_short: () => Promise.resolve(stream([delta("Hel")])),
 };
 let respond = null;
 const requests = [];
@@ -85,6 +87,7 @@ class FailedSendTests(unittest.TestCase):
             "unreachable": expected,
             "empty_stream": expected,
             "error_mid_stream": expected,
+            "cut_short": expected,
         })
 
     @unittest.skipUnless(shutil.which("node"), "node not installed")

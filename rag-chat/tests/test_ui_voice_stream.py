@@ -17,12 +17,14 @@ const added = [];
 function buildPayload() { return { text: "Hello. World." }; }
 function clearAudioList() {}
 function authHeaders(h) { return h; }
-function addAudioItem(url, text, index) { added.push(index); return { play: () => Promise.resolve() }; }
+function addAudioItem(url, text, index) { added.push([index, text]); return { play: () => Promise.resolve() }; }
 const enc = new TextEncoder();
 // Two events; the second has no trailing newline, and its bytes arrive split mid-character.
 const wire = enc.encode('data: {"chunk_index":0,"audio_url":"/a0","text":"Hello."}\n\n' +
                         'data: {"chunk_index":1,"audio_url":"/a1","text":"Wörld."}');
-const cut = wire.length - 10;
+// Cut after the lead byte of "ö" (0xC3 0xB6), so the character really straddles the two reads.
+const cut = wire.lastIndexOf(0xC3) + 1;
+if (cut === 0 || wire[cut] !== 0xB6) throw new Error("the cut does not split the two-byte character");
 const parts = [wire.slice(0, cut), wire.slice(cut)];
 function fetch() {
   return Promise.resolve({ ok: true, body: { getReader: () => ({
@@ -54,7 +56,7 @@ class SynthStreamTests(unittest.TestCase):
         end = page.index("\n    })();", start)
         out = subprocess.run(["node", "-e", _HARNESS + page[start:end] + _SCENARIO],
                              capture_output=True, text=True, check=True, timeout=30).stdout
-        self.assertEqual(json.loads(out), {"added": [0, 1], "status": "Streaming complete", "disabled": False})
+        self.assertEqual(json.loads(out), {"added": [[0, "Hello."], [1, "Wörld."]], "status": "Streaming complete", "disabled": False})
 
 
 if __name__ == "__main__":
