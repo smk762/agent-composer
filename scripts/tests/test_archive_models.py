@@ -30,6 +30,22 @@ class CatalogTests(unittest.TestCase):
         self.assertNotIn("Qwen/Qwen4-35B-A3B", repos)
         self.assertNotIn("tencent/HunyuanVideo-1.5", repos)
 
+    def test_vram_filter_keeps_a_24gb_card_and_names_unknowns(self) -> None:
+        models = archive_models.load_catalog()
+        kept, unknown = archive_models.partition_vram(models, 24)
+        repos = {model["repo"] for model in kept}
+        self.assertIn("Wan-AI/Wan2.2-TI2V-5B", repos)
+        self.assertIn("openai/whisper-large-v3", repos)
+        self.assertNotIn("Qwen/Qwen4-35B-A3B", repos)
+        self.assertNotIn("moonshotai/Kimi-K3.1-Pro", repos)
+        self.assertIn("tencent/Hy4", {model["repo"] for model in unknown})
+
+    def test_measured_disk_is_multiple_terabytes(self) -> None:
+        total, missing = archive_models.disk_gib(archive_models.load_catalog())
+        self.assertGreater(total, 3000)
+        self.assertIn("tencent/Hy4", missing)
+        self.assertIn("stepfun-ai/Step-5-Preview", missing)
+
     def test_bad_tier_rejected(self) -> None:
         with self.assertRaises(ValueError):
             archive_models.validate_model(
@@ -101,6 +117,24 @@ class GuardTests(unittest.TestCase):
         self.assertIn("Qwen/Qwen3-ASR-1.7B", text)
         self.assertNotIn("moonshotai/Kimi-K3.1-Pro", text)
         self.assertFalse((dest / "index.json").exists())
+
+    def test_vram_list_hides_models_that_do_not_fit(self) -> None:
+        from io import StringIO
+        from contextlib import redirect_stdout
+
+        buf = StringIO()
+        with redirect_stdout(buf):
+            code = archive_models.main(["--vram", "8"])
+        self.assertEqual(code, 0)
+        text = buf.getvalue()
+        self.assertIn("hexgrad/Kokoro-82M", text)
+        self.assertIn("black-forest-labs/flux-3-image-klein", text)
+        self.assertNotIn("Wan-AI/Wan2.2-TI2V-5B", text)
+        self.assertNotIn("moonshotai/Kimi-K3.1-Pro", text)
+        self.assertIn("No vram_gb", text)
+
+    def test_vram_rejects_zero(self) -> None:
+        self.assertEqual(archive_models.main(["--vram", "0"]), 2)
 
 
 if __name__ == "__main__":

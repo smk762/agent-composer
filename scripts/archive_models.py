@@ -11,6 +11,13 @@ large text and video checkpoints and need --allow-large.
     python3 scripts/archive_models.py --download --tier server --allow-large
     python3 scripts/archive_models.py --download --tier flagship --allow-large
     python3 scripts/archive_models.py --download --repo Qwen/Qwen3-ASR-1.7B
+    python3 scripts/archive_models.py --vram 24
+    python3 scripts/archive_models.py --download --vram 24 --tier practical
+
+`vram_gb` in the catalog is GPU memory for the runnable weights, before KV
+cache. It is not the download size. `--vram` keeps models at or under that
+many GB and names any repo that has no figure. `--vram auto` reads the
+largest GPU from nvidia-smi.
 
 Weights go to $MODEL_ARCHIVE_DIR or ~/model-archive, never into this repo,
 unless you pass --allow-inside-repo. Needs huggingface_hub, or the hf /
@@ -60,6 +67,8 @@ def validate_model(model: dict) -> None:
         raise ValueError(f"{model['repo']}: tier {model['tier']!r} not in {TIERS}")
     if model["category"] not in CATEGORIES:
         raise ValueError(f"{model['repo']}: category {model['category']!r}")
+    if "vram_gb" in model and _optional_number(model.get("vram_gb")) is None:
+        raise ValueError(f"{model['repo']}: vram_gb must be a number of GB >= 0")
 
 
 def repo_parts(repo: str) -> tuple[str, str]:
@@ -86,6 +95,66 @@ def select_models(
             continue
         chosen.append(model)
     return chosen
+
+
+def _optional_number(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    if number < 0:
+        return None
+    return number
+
+
+def partition_vram(models: list[dict], max_vram: float) -> tuple[list[dict], list[dict]]:
+    """Split into models that fit, and models with no vram_gb."""
+    kept: list[dict] = []
+    unknown: list[dict] = []
+    for model in models:
+        vram = _optional_number(model.get("vram_gb"))
+        if vram is None:
+            unknown.append(model)
+        elif vram <= max_vram:
+            kept.append(model)
+    return kept, unknown
+
+
+def disk_gib(models: list[dict]) -> tuple[float, list[str]]:
+    total = 0.0
+    missing: list[str] = []
+    for model in models:
+        size = _optional_number(model.get("size_gib"))
+        if size is None:
+            missing.append(model["repo"])
+        else:
+            total += size
+    return total, missing
+
+
+def detect_vram_gb() -> float | None:
+    if not shutil.which("nvidia-smi"):
+        return None
+    try:
+        out = subprocess.check_output(
+            ["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=3,
+        )
+    except (subprocess.SubprocessError, OSError):
+        return None
+    totals = []
+    for line in out.splitlines():
+        piece = line.strip().split(",")[0].strip()
+        if not piece:
+            continue
+        try:
+            totals.append(float(piece))
+        except ValueError:
+            continue
+    if not totals:
+        return None
+    return max(totals) / 1024.0
 
 
 def model_dir(dest: Path, model: dict) -> Path:
@@ -146,11 +215,33 @@ def _print_catalog(models: list[dict]) -> None:
         if model["category"] != current:
             current = model["category"]
             print(f"\n{current}")
-        size = model.get("size_gib")
-        size_note = f"  {size:g} GiB" if isinstance(size, (int, float)) else ""
-        print(f"  [{model['tier']}] {model['repo']}{size_note}")
+        size = _optional_number(model.get("size_gib"))
+        vram = _optional_number(model.get("vram_gb"))
+        size_note = f"  disk {size:g} GiB" if size is not None else ""
+        vram_note = f"  vram {vram:g} GB" if vram is not None else "  vram ?"
+        print(f"  [{model['tier']}] {model['repo']}{size_note}{vram_note}")
         print(f"         {model['why']}")
         print(f"         license: {model['license']}")
+
+
+def _print_disk(models: list[dict]) -> None:
+    print("\nDisk (Hub repo size; repos with no measured size are extra):")
+    grand = 0.0
+    missing_n = 0
+    shown = 0
+    for tier in TIERS:
+        group = [model for model in models if model["tier"] == tier]
+        if not group:
+            continue
+        total, missing = disk_gib(group)
+        grand += total
+        missing_n += len(missing)
+        shown += 1
+        extra = f"; {len(missing)} without a size" if missing else ""
+        print(f"  {tier}: {total:.1f} GiB{extra}")
+    if shown > 1:
+        extra = f" plus {missing_n} repo(s) with no size" if missing_n else ""
+        print(f"  measured total: {grand:.1f} GiB ({grand / 1024:.2f} TiB){extra}")
 
 
 def _write_json(path: Path, payload: dict) -> None:
@@ -255,6 +346,10 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--tier", action="append", help="practical, server, flagship (repeatable or comma-separated)")
     parser.add_argument("--category", action="append", help="text, voice, image, video, embed")
     parser.add_argument("--repo", action="append", help="only this org/name (repeatable)")
+    parser.add_argument(
+        "--vram",
+        help="keep models whose vram_gb fits in this many GB (or 'auto' via nvidia-smi)",
+    )
     parser.add_argument("--dest", type=Path, help="archive root (default $MODEL_ARCHIVE_DIR or ~/model-archive)")
     parser.add_argument(
         "--allow-large",
@@ -278,6 +373,23 @@ def main(argv: list[str] | None = None) -> int:
         print(exc, file=sys.stderr)
         return 2
     repos = set(args.repo) if args.repo else None
+    max_vram: float | None = None
+    if args.vram:
+        if args.vram == "auto":
+            max_vram = detect_vram_gb()
+            if max_vram is None:
+                print("nvidia-smi did not report VRAM; pass --vram with a number of GB", file=sys.stderr)
+                return 2
+            print(f"Largest GPU reports {max_vram:.1f} GB.")
+        else:
+            try:
+                max_vram = float(args.vram)
+            except ValueError:
+                print("--vram must be a number of GB above 0, or auto", file=sys.stderr)
+                return 2
+            if max_vram <= 0:
+                print("--vram must be a number of GB above 0, or auto", file=sys.stderr)
+                return 2
     try:
         models = select_models(
             load_catalog(), tiers=tiers, categories=categories, repos=repos
@@ -292,21 +404,37 @@ def main(argv: list[str] | None = None) -> int:
             print(f"not in the catalog: {', '.join(sorted(unknown))}", file=sys.stderr)
             return 2
 
+    unknown_vram: list[dict] = []
+    if max_vram is not None:
+        models, unknown_vram = partition_vram(models, max_vram)
+
     if not args.download:
         print(f"Open-weight archive catalog ({CATALOG_PATH.name}), list only.")
         print("Pass --download to fetch. With no --tier, that fetches practical only.")
         print("Server and flagship need --allow-large (flagship text starts around 1 TiB).")
-        _print_catalog(models if (tiers or categories or repos) else load_catalog())
+        if max_vram is not None:
+            print(f"Filtered to weights that fit in {max_vram:g} GB of GPU memory.")
+        _print_catalog(models)
+        _print_disk(models)
+        if unknown_vram:
+            names = ", ".join(model["repo"] for model in unknown_vram)
+            print(f"\nNo vram_gb, left out of this filter: {names}")
         print("\n  python3 scripts/archive_models.py --download --tier practical")
+        print("  python3 scripts/archive_models.py --vram 24")
         print("  python3 scripts/archive_models.py --download --tier server --allow-large")
         print("  python3 scripts/archive_models.py --download --tier flagship --allow-large")
         return 0
 
     # A named --repo is that repo, whatever its tier. Otherwise an omitted
     # --tier means the workstation set, not the terabyte flagships.
-    if tiers is None and repos is None:
+    if tiers is None and repos is None and max_vram is None:
         tiers = {"practical"}
     models = select_models(load_catalog(), tiers=tiers, categories=categories, repos=repos)
+    if max_vram is not None:
+        models, unknown_vram = partition_vram(models, max_vram)
+        if unknown_vram:
+            names = ", ".join(model["repo"] for model in unknown_vram)
+            print(f"No vram_gb, left out: {names}", file=sys.stderr)
     if not models:
         print("nothing selected", file=sys.stderr)
         return 2
