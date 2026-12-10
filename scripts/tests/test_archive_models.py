@@ -136,6 +136,31 @@ class GuardTests(unittest.TestCase):
     def test_vram_rejects_zero(self) -> None:
         self.assertEqual(archive_models.main(["--vram", "0"]), 2)
 
+    def test_dotenv_does_not_override_or_return_the_secret(self) -> None:
+        import os
+        import tempfile
+
+        previous = os.environ.get("HF_TOKEN")
+        previous_dest = os.environ.get("MODEL_ARCHIVE_DIR")
+        os.environ["HF_TOKEN"] = "already-set"
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / ".env"
+                path.write_text('HF_TOKEN="from-file"\nMODEL_ARCHIVE_DIR=/from/file\n', encoding="utf-8")
+                applied = archive_models.load_dotenv(path)
+            self.assertEqual(applied, ["MODEL_ARCHIVE_DIR"])
+            self.assertEqual(os.environ["HF_TOKEN"], "already-set")
+            self.assertEqual(os.environ["MODEL_ARCHIVE_DIR"], "/from/file")
+        finally:
+            if previous is None:
+                os.environ.pop("HF_TOKEN", None)
+            else:
+                os.environ["HF_TOKEN"] = previous
+            if previous_dest is None:
+                os.environ.pop("MODEL_ARCHIVE_DIR", None)
+            else:
+                os.environ["MODEL_ARCHIVE_DIR"] = previous_dest
+
 
 if __name__ == "__main__":
     unittest.main()

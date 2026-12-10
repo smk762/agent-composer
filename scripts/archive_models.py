@@ -184,6 +184,54 @@ def default_dest() -> Path:
     return Path.home() / "model-archive"
 
 
+_DOTENV_KEYS = ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "MODEL_ARCHIVE_DIR")
+
+
+def load_dotenv(path: Path) -> list[str]:
+    """Copy a few keys from a .env file when the environment does not already set them.
+
+    Existing environment variables win. Values are never returned.
+    """
+    if not path.is_file():
+        return []
+    applied: list[str] = []
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export ") :].strip()
+        if "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        if key not in _DOTENV_KEYS or key in os.environ:
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in {'"', "'"}:
+            value = value[1:-1]
+        if not value:
+            continue
+        os.environ[key] = value
+        applied.append(key)
+    return applied
+
+
+def load_repo_dotenv() -> list[str]:
+    applied: list[str] = []
+    seen: set[str] = set()
+    candidates = [Path.cwd() / ".env"]
+    root = git_root(Path(__file__).resolve())
+    if root is not None:
+        candidates.append(root / ".env")
+    for path in candidates:
+        for key in load_dotenv(path):
+            if key not in seen:
+                seen.add(key)
+                applied.append(key)
+    return applied
+
+
 def downloader() -> str:
     if importlib.util.find_spec("huggingface_hub") is not None:
         return "huggingface_hub"
@@ -294,7 +342,8 @@ def _download(repo: str, folder: Path) -> str:
     tool = downloader()
     if not tool:
         raise RuntimeError(
-            "install huggingface_hub (pip install huggingface_hub) or put hf on PATH"
+            "install the Hugging Face CLI (uv tool install huggingface_hub) "
+            "or pip install huggingface_hub"
         )
     folder.mkdir(parents=True, exist_ok=True)
     if tool == "huggingface_hub":
@@ -311,7 +360,8 @@ def archive_models(models: list[dict], dest: Path, *, dry_run: bool) -> int:
     tool = downloader()
     if not dry_run and not tool:
         print(
-            "No downloader found. pip install huggingface_hub, or install the hf CLI.",
+            "No downloader found. Install the Hugging Face CLI "
+            "(uv tool install huggingface_hub) or pip install huggingface_hub.",
             file=sys.stderr,
         )
         return 1
@@ -365,6 +415,9 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    loaded = load_repo_dotenv()
+    if "HF_TOKEN" in loaded or "HUGGING_FACE_HUB_TOKEN" in loaded:
+        print("Using HF_TOKEN from .env.")
     args = _parser().parse_args(argv)
     try:
         tiers = _split_csv(args.tier, TIERS, "--tier")
