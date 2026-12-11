@@ -64,6 +64,13 @@ class CodeQueryTests(unittest.TestCase):
         self.assertIn("files: cortex/retry.py:42", q)
         self.assertEqual(code_search.code_query("", ""), "")
 
+    def test_an_unclosed_location_backtick_does_not_run_into_the_next_line(self):
+        # pack-agent-composer-94e66aedae: an unmatched backtick must not capture the lines after it.
+        block = "## Agent work pack\n- **location:** `cortex/retry.py:42\n- **id:** `pack-x`\n"
+        q = code_search.code_query("", block, "Extract shared retry helper")
+        self.assertNotIn("id:", q)
+        self.assertNotIn("pack-x", q)
+
 
 class FetchTests(unittest.TestCase):
     def setUp(self):
