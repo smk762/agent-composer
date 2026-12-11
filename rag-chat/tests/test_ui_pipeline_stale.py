@@ -55,6 +55,7 @@ function fetch(url, opts) {
 const tick = () => new Promise(r => setImmediate(r));
 async function release(stage) {
   const i = held.findIndex(h => h.stage === stage);
+  if (i < 0) throw new Error("no in-flight request for " + stage);
   held.splice(i, 1)[0].release();
   for (let k = 0; k < 10; k++) await tick();
 }
@@ -128,6 +129,30 @@ class StaleStageReplyTests(unittest.TestCase):
         out = subprocess.run(["node", "-e", self._page_script() + scenario], capture_output=True, text=True, timeout=30)
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertEqual(json.loads(out.stdout), {"requested": [], "message": "a message"})
+
+    @unittest.skipUnless(shutil.which("node"), "node not installed")
+    def test_release_throws_when_stage_is_not_in_flight(self) -> None:
+        scenario = r"""
+        (async () => {
+          let emptyErr = null;
+          try { await release("overlay"); } catch (e) { emptyErr = e.message; }
+          fetch("/api/classify");
+          let wrongStageErr = null;
+          try { await release("overlay"); } catch (e) { wrongStageErr = e.message; }
+          process.stdout.write(JSON.stringify({
+            emptyErr,
+            wrongStageErr,
+            remaining: held.map(h => h.stage),
+          }));
+        })();
+        """
+        out = subprocess.run(["node", "-e", _HARNESS + scenario], capture_output=True, text=True, timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(json.loads(out.stdout), {
+            "emptyErr": "no in-flight request for overlay",
+            "wrongStageErr": "no in-flight request for overlay",
+            "remaining": ["classify"],
+        })
 
 
 if __name__ == "__main__":
