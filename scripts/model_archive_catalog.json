@@ -12,6 +12,15 @@
       "why": "Strongest open model that is still a workstation MoE (about 3B active). Apache-2.0."
     },
     {
+      "repo": "shinmegamiboson/Qwen4-35B-A3B-LookAtMyQuant-14.0GB",
+      "category": "text",
+      "tier": "practical",
+      "license": "not stated (base model Apache-2.0)",
+      "size_gib": 20.4,
+      "vram_gb": 15,
+      "why": "Qwen4-35B-A3B compressed to 14 GB, for a 24 GB card. Needs the lookatmyquant runtime (lamq); Ollama and llama.cpp cannot load it."
+    },
+    {
       "repo": "deepseek-ai/DeepSeek-V4-Flash",
       "category": "text",
       "tier": "server",
