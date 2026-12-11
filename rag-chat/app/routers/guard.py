@@ -192,8 +192,12 @@ async def guard_check(req: GuardCheckRequest):
         if upstream in (400, 422):
             raise HTTPException(400, detail=_detail(exc.response))
         if upstream == 503:
-            # info-leak: retina's own 503 detail (model loading, no GPU lease), JSON field, capped
-            raise HTTPException(503, detail=f"guard unavailable: {_detail(exc.response)}")
+            # Retina's own reason (model loading, no GPU lease) is host state: it goes to the log, and
+            # the caller gets a fixed message plus retina's Retry-After when it sent one (6b86ac97a0).
+            log.warning("guard: upstream unavailable (503): %s", _detail(exc.response))
+            retry = (exc.response.headers.get("retry-after") or "").strip()
+            raise HTTPException(503, detail="guard unavailable",
+                                headers={"Retry-After": retry} if retry.isascii() and retry.isdigit() else None)
         log.warning("guard: upstream answered %s", upstream)
         if upstream == 500:
             raise HTTPException(502, detail="guard returned no verdict")

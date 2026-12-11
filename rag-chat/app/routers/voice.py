@@ -168,7 +168,8 @@ async def _read_capped(r: httpx.Response, cap: int, *, truncate: bool = False) -
 
     A declared Content-Length over the cap is refused before any of the body is read."""
     declared = (r.headers.get("content-length") or "").strip()
-    if not truncate and declared.isdigit() and int(declared) > cap:
+    # ASCII digits only: str.isdigit() also takes "²", which int() then refuses (36323b6b17).
+    if not truncate and declared.isascii() and declared.isdigit() and int(declared) > cap:
         raise _TooLarge()
     buf = bytearray()
     async for chunk in r.aiter_bytes():

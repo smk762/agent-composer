@@ -43,6 +43,30 @@ class ComposeGuardTests(unittest.TestCase):
             with self.subTest(value=value):
                 self.assertEqual(value.strip(), "${LOG_LEVEL:-INFO}")
 
+    def test_reload_is_off_by_default(self) -> None:
+        # pack-agent-composer-6921d1f4d9: --reload is a development feature, never the default.
+        values = _env_values("APP_RELOAD")
+        self.assertEqual(len(values), 2, values)
+        for value in values:
+            self.assertEqual(value.strip(), "${APP_RELOAD:-0}")
+        repo = Path(__file__).resolve().parents[2]
+        for init in ("rag-chat/init.sh", "rag-ingest/init.sh"):
+            self.assertIn('"${APP_RELOAD:-0}" = "1"', (repo / init).read_text(encoding="utf-8"), init)
+
+    def test_minio_setup_makes_the_media_bucket_rag_chat_uses(self) -> None:
+        # pack-agent-composer-07547f6a2a: minio-setup defaulted to "uploads", rag-chat to "".
+        made = _env_values("MEDIA_BUCKET")
+        used = _env_values("MEDIA_S3_BUCKET")
+        self.assertEqual(made, ["${MEDIA_S3_BUCKET:-uploads}"])
+        self.assertEqual(used, made)
+
+    def test_env_example_has_no_inline_comments_on_values(self) -> None:
+        # pack-agent-composer-17cdf0a5ad: "CF_ACCESS_AUD=   # e.g. ..." reads as a non-empty value to
+        # dotenv parsers that keep inline comments, defeating "leave empty to refuse Access identity".
+        env = (Path(__file__).resolve().parents[2] / ".env.example").read_text(encoding="utf-8")
+        inline = [line for line in env.splitlines() if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=[^\n]*\s#", line)]
+        self.assertEqual(inline, [])
+
     def test_ollama_port_ignores_bind_addr(self) -> None:
         ports = re.findall(r'^\s*-\s*"([^"]*):11434"$', COMPOSE, re.M)
         self.assertEqual(ports, ["${OLLAMA_BIND_IP:-127.0.0.1}:${OLLAMA_PORT:-11434}"])

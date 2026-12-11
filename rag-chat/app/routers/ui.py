@@ -2711,6 +2711,16 @@ def pipeline_ui():
         }}
       }}
 
+      // Each stage resets itself synchronously, before its first await, so the generation read right
+      // after the call is this chain's own. If it moved by the time the stage finishes, a manual Run
+      // took the stage over: the chain stops rather than carry on from another run's results (68ccca787b).
+      async function runChained(run, n) {{
+        const p = run();
+        const gen = _stageGen[n];
+        await p;
+        return gen === _stageGen[n];
+      }}
+
       async function runAll() {{
         // runClassify() returns without a run on an empty message, so a classification left from an
         // earlier run would let stages 2-4 go on with no inputs: stop before anything is cleared.
@@ -2718,9 +2728,12 @@ def pipeline_ui():
         if (!msg.value.trim()) {{ msg.focus(); return; }}
         _runData = {{}};
         startTimer();
-        await runClassify(); if (!_classifyResult) {{ stopTimer(); return; }}
-        await runOverlay();  if (!_directive)       {{ stopTimer(); return; }}
-        await runBrain();    if (!_skeleton)         {{ stopTimer(); return; }}
+        if (!(await runChained(runClassify, 1))) return;
+        if (!_classifyResult) {{ stopTimer(); return; }}
+        if (!(await runChained(runOverlay, 2))) return;
+        if (!_directive) {{ stopTimer(); return; }}
+        if (!(await runChained(runBrain, 3))) return;
+        if (!_skeleton) {{ stopTimer(); return; }}
         await runProse();
       }}
 
@@ -3091,8 +3104,23 @@ def guard_ui():
           raw: data.raw
         });
         if (history.length > 20) history = history.slice(0, 20);
-        localStorage.setItem("guard_history", JSON.stringify(history));
+        saveHistory();
         renderHistory();
+      }
+
+      // A full localStorage must not turn a finished check into "Request failed" (5efa8a3148): drop
+      // the oldest entries until the list fits, so the list shown is the list stored.
+      function saveHistory() {
+        for (;;) {
+          try { localStorage.setItem("guard_history", JSON.stringify(history)); return; }
+          catch (e) {
+            if (history.length <= 1) {
+              try { localStorage.removeItem("guard_history"); } catch (_) {}
+              return;
+            }
+            history = history.slice(0, history.length - 1);
+          }
+        }
       }
 
       function renderHistory() {

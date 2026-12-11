@@ -42,9 +42,14 @@ def _instructions(dockerfile: Path) -> list[tuple[str, str]]:
     return out[froms[-1] + 1:] if froms else out
 
 
-def _service_block(name: str) -> str:
-    match = re.search(rf"^  {re.escape(name)}:\n((?:    .*\n|\s*\n)*)", COMPOSE, re.M)
-    if match is None:
+def _service_block(name: str, compose: str = COMPOSE) -> str:
+    """The service's body, looked up under ``services:`` only: ``volumes:``/``networks:`` also have
+    two-space children, and one named like a service must not stand in for it (0afa67b19f). A last
+    line without a trailing newline is kept."""
+    section = re.search(r"^services:[ \t]*\n(.*?)(?=^\S|\Z)", compose, re.M | re.S)
+    match = section and re.search(rf"^  {re.escape(name)}:[ \t]*\n((?:    .*(?:\n|\Z)|[ \t]*\n)*)",
+                                  section.group(1), re.M)
+    if not match:
         raise AssertionError(f"service {name} not found in docker-compose.yml")
     return match.group(1)
 
@@ -52,18 +57,23 @@ def _service_block(name: str) -> str:
 def _volume_entries(block: str) -> list[str | dict[str, str]]:
     """The items of the service's ``volumes:`` list: a short-syntax string, or a long-syntax
     entry as ``{key: value}`` (nested keys flattened in). Other lists (``secrets:``,
-    ``configs:``, ``ports:``) are not read: their ``source:`` keys aren't volumes. A value on the
-    ``volumes:`` line itself (a flow list, an alias) can't be read here, so it fails the test
-    rather than read as no volumes."""
+    ``configs:``, ``ports:``) are not read: their ``source:`` keys aren't volumes. A flow list of
+    short-syntax strings on the ``volumes:`` line is read; any other value there (an alias, a
+    flow mapping) fails the test rather than read as no volumes."""
     lines = block.splitlines()
     for i, line in enumerate(lines):
-        head = re.match(r"^(\s*)volumes:(?:\s*$|\s+#|\s*(\S.*)$)", line)
+        head = re.match(r"^(\s*)volumes:(?:\s*$|\s+#|\s*(\S.*?)\s*$)", line)
         if head:
             break
     else:
         return []
     if head.group(2):
-        raise AssertionError(f"volumes: written inline ({head.group(2)!r}): use a block list")
+        # Flow style, ``volumes: ["./data:/data", vol:/x]`` (bfaa86662b): read it, or fail loudly on
+        # anything else, never return [] for a list that mounts something.
+        flow = re.fullmatch(r"\[(.*)\]", head.group(2))
+        if flow is None or "{" in flow.group(1):
+            raise AssertionError(f"unsupported volumes syntax: {line.strip()!r}")
+        return [item.strip().strip("\"'") for item in flow.group(1).split(",") if item.strip()]
     indent, items = len(head.group(1)), []
     for line in lines[i + 1:]:
         text = line.strip()
@@ -146,14 +156,32 @@ class DockerfileUserTests(unittest.TestCase):
             path.write_text("FROM a AS build\nUSER app\nFROM b\n# note \\\nUSER root\nCMD x\n")
             self.assertEqual(_instructions(path), [("USER", "root"), ("CMD", "x")])
 
+    def test_service_lookup_reads_only_the_services_section(self) -> None:
+        # pack-agent-composer-0afa67b19f: a top-level volume named like a service shadowed it.
+        compose = ("volumes:\n  rag-chat:\n    driver: local\n"
+                   "services:\n  rag-chat:\n    image: x\n    user: \"10001\"")
+        block = _service_block("rag-chat", compose)
+        self.assertIn("image: x", block)
+        self.assertIn('user: "10001"', block)  # the last line, with no newline after it
+        with self.assertRaises(AssertionError):
+            _service_block("rag-chat", "volumes:\n  rag-chat:\n    driver: local\n")
+
+    def test_flow_style_volumes_are_read_not_skipped(self) -> None:
+        # pack-agent-composer-bfaa86662b: "volumes: [...]" used to read as no volumes at all.
+        self.assertEqual(_volume_entries('    image: x\n    volumes: ["./data:/data", cache:/c]\n'),
+                         ["./data:/data", "cache:/c"])
+        self.assertEqual(_volume_entries("    volumes: []\n"), [])
+        with self.assertRaises(AssertionError):
+            _volume_entries("    volumes: [{type: volume, source: v}]\n")
+
     def test_named_volume_forms(self) -> None:
         block = ('    volumes:\n      - rag-data:/data\n      - "q.store:/q"\n      - ./x:/x\n'
                  '      - type: volume\n        source: long_vol\n        target: /l\n')
         self.assertEqual(_named_volumes(block), {"rag-data", "q.store", "long_vol"})
 
-    def test_inline_volumes_fail_rather_than_read_as_none(self) -> None:
-        # A flow list or an alias would otherwise read as no volumes and check nothing.
-        for inline in ('["./data:/data", "vol:/v"]', "*common_volumes", "[vol:/v]  # mounts"):
+    def test_unreadable_inline_volumes_fail_rather_than_read_as_none(self) -> None:
+        # Values this can't read (a plain flow list it can) would otherwise check nothing.
+        for inline in ("*common_volumes", "[vol:/v]  # mounts", "[vol:/v,"):
             with self.subTest(inline=inline), self.assertRaises(AssertionError):
                 _volume_entries(f"    volumes: {inline}\n    ports: []\n")
         # A comment after the key is not a value.

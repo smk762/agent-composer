@@ -223,10 +223,13 @@ class GuardProxyTests(unittest.TestCase):
         self.assertEqual(r.json()["detail"], "input: String should have at most 32768 characters")
 
     def test_upstream_503_is_a_503(self) -> None:
+        # pack-agent-composer-6b86ac97a0: retina's reason is logged, never relayed to the caller.
         self._answer(503, {"detail": "SingGuard is loading"})
-        r = self._check()
+        with self.assertLogs("rag-chat", level="WARNING") as logged:
+            r = self._check()
         self.assertEqual(r.status_code, 503)
-        self.assertIn("SingGuard is loading", r.json()["detail"])
+        self.assertEqual(r.json()["detail"], "guard unavailable")
+        self.assertIn("SingGuard is loading", "\n".join(logged.output))
 
     def test_upstream_500_is_a_502(self) -> None:
         self._answer(500, {"detail": "SingGuard returned no verdict"})
@@ -302,6 +305,21 @@ class GuardAuthTests(unittest.TestCase):
     def test_policy_reads_stay_open(self) -> None:
         self.assertEqual(self.client.get("/api/guard/policy").status_code, 200)
         self.assertEqual(self.client.get("/api/guard/categories").status_code, 200)
+
+
+class GuardThinkingConfigTests(unittest.TestCase):
+    def test_an_unknown_mode_is_logged_not_silently_replaced(self) -> None:
+        # pack-agent-composer-70c04fe7c4: "fast_slow" became fast-slow with nothing said.
+        import os
+        import subprocess
+        import sys
+
+        for raw, used, warned in (("fast_slow", "fast-slow", True), ("cascade", "cascade", False)):
+            env = {**os.environ, "GUARD_THINKING": raw}
+            out = subprocess.run([sys.executable, "-c", "import app.config as c; print(c.GUARD_THINKING)"],
+                                 env=env, capture_output=True, text=True, check=True)
+            self.assertEqual(out.stdout.strip().splitlines()[-1], used, raw)
+            self.assertEqual("GUARD_THINKING='fast_slow'" in out.stderr, warned, out.stderr)
 
 
 if __name__ == "__main__":

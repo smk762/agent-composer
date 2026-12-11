@@ -54,7 +54,9 @@ def py_violations(source: str, name: str = "<src>") -> list[str]:
             continue
         if (isinstance(key, ast.Constant) and isinstance(key.value, str) and _is_secret(key.value)
                 and isinstance(default, ast.Constant) and isinstance(default.value, str) and default.value.strip()
-                and not _MARK.search(lines[node.lineno - 1])):
+                # Any line of the call may carry the marker: a multi-line call puts it on the default's
+                # line, not the first (5e7cd340f2).
+                and not any(_MARK.search(line) for line in lines[node.lineno - 1:node.end_lineno])):
             out.append(f"{name}:{node.lineno}: {key.value} defaults to a literal")
     return out
 
@@ -85,6 +87,13 @@ class SecretDefaultGuardTests(unittest.TestCase):
             with self.subTest(read=read):
                 self.assertEqual(len(py_violations(f"import os\nX = {read}\n")), 1)
         self.assertEqual(py_violations('import os\nX = os.getenv("API_SECRET", default="")\n'), [])
+
+    def test_the_marker_counts_on_any_line_of_the_call(self) -> None:
+        # pack-agent-composer-5e7cd340f2: only the call's first line was searched.
+        marked = ('import os\nX = os.environ.get(\n    "API_KEY",\n'
+                  '    "dev-secret",  # secret-default: local fixture only, never deployed\n)\n')
+        self.assertEqual(py_violations(marked), [])
+        self.assertEqual(len(py_violations(marked.replace("# secret-default:", "#"))), 1)
 
     def test_repo_has_no_defaulted_secret(self) -> None:
         found = []

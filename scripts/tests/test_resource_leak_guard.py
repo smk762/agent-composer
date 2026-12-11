@@ -5,8 +5,8 @@
 In the services' code, a network client created inside a function and bound to a local name
 (``httpx.Client``/``AsyncClient``, ``QdrantClient``/``AsyncQdrantClient``, ``aiohttp.ClientSession``)
 holds sockets until it is closed. It must be opened with ``with``/``async with``, closed in that
-function on every path (``close()``/``aclose()`` in a ``finally``, or in straight-line code: a
-close inside a branch, loop or ``except``, or after an early ``return``, doesn't count), or handed on (returned, yielded, or
+function on every path (``close()``/``aclose()`` in a ``finally``; a
+close outside a ``finally`` doesn't count: an exception before it skips it), or handed on (returned, yielded, or
 stored on an object or in a module global that owns its lifetime). A client that is none of
 these leaks on every call, and on any exception before a later ``close()``.
 
@@ -36,12 +36,6 @@ def _client_class(call: ast.AST) -> str | None:
     return name if name in _CLIENTS else None
 
 
-# A close() under one of these runs only on some paths (a branch, a loop, an except handler, a
-# conditional expression, a nested function), so it doesn't release the client on every path.
-_CONDITIONAL = (ast.If, ast.For, ast.AsyncFor, ast.While, ast.ExceptHandler, ast.IfExp, ast.BoolOp,
-                ast.Match, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
-
-
 def _path(fn: ast.AST, target: ast.AST) -> list[ast.AST] | None:
     """The nodes from *fn* (exclusive) down to *target* (exclusive)."""
     for child in ast.iter_child_nodes(fn):
@@ -61,16 +55,13 @@ def _in_finally(chain: list[ast.AST], close: ast.AST) -> bool:
 
 
 def _closes_on_every_path(fn: ast.AST, close: ast.Call, opened: ast.AST) -> bool:
-    """*close* runs whenever the function gets past *opened*: it is in a ``finally``, or it is
-    straight-line code (no branch, loop or handler around it) with no ``return`` between the
-    two. An exception in between still leaks; the docstring's ``finally`` advice covers that."""
-    chain = _path(fn, close) or []
-    if _in_finally(chain, close):
-        return True
-    if any(isinstance(n, _CONDITIONAL) for n in chain):
-        return False
-    return not any(isinstance(n, ast.Return) and opened.lineno < n.lineno < close.lineno
-                   for n in ast.walk(fn))
+    """*close* runs whenever the function gets past *opened*: only a ``close()`` in a ``finally``
+    does (a check there, like ``if owns_client:``, is the function's own ownership test).
+    Straight-line code after the client is used is skipped by any exception in between, the
+    commonest leak (e4ef6d236d). A *close* this can't place under *fn* was never verified, so it
+    doesn't count either (f61d6d8d72)."""
+    chain = _path(fn, close)
+    return chain is not None and _in_finally(chain, close)
 
 
 _SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
@@ -140,6 +131,8 @@ class ResourceLeakGuardTests(unittest.TestCase):
             "    try:\n        return c.get(u)\n    except Exception:\n        c.close()\n        raise\n",
             "    if x:\n        return None\n    r = c.get(u)\n    c.close()\n    return r\n",
             "    r = c.get(u)\n    x and c.close()\n    return r\n",
+            # pack-agent-composer-e4ef6d236d: c.get() raising skips a straight-line close.
+            "    r = c.get(u)\n    c.close()\n    return r\n",
         ):
             with self.subTest(body=body):
                 self.assertEqual(len(violations(head + body)), 1, violations(head + body))
@@ -148,10 +141,17 @@ class ResourceLeakGuardTests(unittest.TestCase):
         head = "import httpx\n\ndef f(u, x):\n    c = httpx.Client()\n"
         for body in (
             "    try:\n        if x:\n            return None\n        return c.get(u)\n    finally:\n        if c:\n            c.close()\n",
-            "    r = c.get(u)\n    c.close()\n    return r\n",
         ):
             with self.subTest(body=body):
                 self.assertEqual(violations(head + body), [])
+
+    def test_a_close_that_cannot_be_placed_in_the_function_does_not_count(self) -> None:
+        # pack-agent-composer-f61d6d8d72: a missing path read as "straight-line, closes on every path".
+        from test_resource_leak_guard import _closes_on_every_path
+
+        fn = ast.parse("def f():\n    c = make()\n    use(c)\n").body[0]
+        stray = ast.parse("c.close()").body[0].value  # from another tree
+        self.assertFalse(_closes_on_every_path(fn, stray, fn.body[0]))
 
     def test_a_closure_is_checked_once_in_its_own_scope(self) -> None:
         nested = ("import httpx\n\ndef outer():\n    def inner():\n        c = httpx.Client()\n"
