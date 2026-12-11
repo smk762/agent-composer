@@ -57,10 +57,12 @@ def _service_block(name: str, compose: str = COMPOSE) -> str:
 def _volume_entries(block: str) -> list[str | dict[str, str]]:
     """The items of the service's ``volumes:`` list: a short-syntax string, or a long-syntax
     entry as ``{key: value}`` (nested keys flattened in). Other lists (``secrets:``,
-    ``configs:``, ``ports:``) are not read: their ``source:`` keys aren't volumes."""
+    ``configs:``, ``ports:``) are not read: their ``source:`` keys aren't volumes. A flow list of
+    short-syntax strings on the ``volumes:`` line is read; any other value there (an alias, a
+    flow mapping) fails the test rather than read as no volumes."""
     lines = block.splitlines()
     for i, line in enumerate(lines):
-        head = re.match(r"^(\s*)volumes:[ \t]*(.*?)[ \t]*$", line)
+        head = re.match(r"^(\s*)volumes:(?:\s*$|\s+#|\s*(\S.*?)\s*$)", line)
         if head:
             break
     else:
@@ -176,6 +178,14 @@ class DockerfileUserTests(unittest.TestCase):
         block = ('    volumes:\n      - rag-data:/data\n      - "q.store:/q"\n      - ./x:/x\n'
                  '      - type: volume\n        source: long_vol\n        target: /l\n')
         self.assertEqual(_named_volumes(block), {"rag-data", "q.store", "long_vol"})
+
+    def test_unreadable_inline_volumes_fail_rather_than_read_as_none(self) -> None:
+        # Values this can't read (a plain flow list it can) would otherwise check nothing.
+        for inline in ("*common_volumes", "[vol:/v]  # mounts", "[vol:/v,"):
+            with self.subTest(inline=inline), self.assertRaises(AssertionError):
+                _volume_entries(f"    volumes: {inline}\n    ports: []\n")
+        # A comment after the key is not a value.
+        self.assertEqual(_named_volumes("    volumes:  # mounts\n      - rag-data:/data\n"), {"rag-data"})
 
     def test_only_volume_type_entries_of_the_volumes_list_count(self) -> None:
         # A secret's or config's source, or a bind written without ./ or /, isn't a named volume.

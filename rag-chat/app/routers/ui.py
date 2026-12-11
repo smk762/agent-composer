@@ -1685,6 +1685,7 @@ def chat_ui():
                   let convId = currentConversationId;
                   let chunkCount = 0;
                   let streamError = false;
+                  let sawDone = false;  // /chat always ends with [DONE]: a stream without it was cut short
 
                   try {{
                     const r = await fetch("/chat", {{
@@ -1722,6 +1723,7 @@ def chat_ui():
                         const payload_str = trimmed.slice(6);
                         if (payload_str === "[DONE]") {{
                           console.debug("[chat] stream done, chunks:", chunkCount);
+                          sawDone = true;
                           continue;
                         }}
                         try {{
@@ -1761,6 +1763,14 @@ def chat_ui():
                     if (streamError) {{
                       rollBack();
                       statusEl.textContent = "The reply failed. Your message is back in the box to resend.";
+                    }} else if (!sawDone) {{
+                      // The connection closed before [DONE]: a partial reply is not an answer.
+                      if (accContent) {{
+                        bubble.textContent += "\\n[Incomplete: the reply was cut off]";
+                        bubble.style.color = "#f87171";
+                      }}
+                      rollBack();
+                      statusEl.textContent = "The reply was cut off. Your message is back in the box to resend.";
                     }} else if (accContent) {{
                       history = [...history, {{ role: "assistant", content: accContent }}];
                       renderHistory();
@@ -2712,6 +2722,10 @@ def pipeline_ui():
       }}
 
       async function runAll() {{
+        // runClassify() returns without a run on an empty message, so a classification left from an
+        // earlier run would let stages 2-4 go on with no inputs: stop before anything is cleared.
+        const msg = document.getElementById("msgInput");
+        if (!msg.value.trim()) {{ msg.focus(); return; }}
         _runData = {{}};
         startTimer();
         if (!(await runChained(runClassify, 1))) return;

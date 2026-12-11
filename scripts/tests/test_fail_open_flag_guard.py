@@ -70,10 +70,15 @@ def _env_read(call: ast.Call) -> tuple[ast.AST, ast.AST] | None:
     return (call.args[0], defaults[0]) if defaults else None
 
 
-def _wrappers(tree: ast.Module) -> tuple[dict[str, tuple[int, int | None, ast.AST | None]], set[int]]:
+_Spec = tuple[int, int | None, ast.AST | None, list[str]]
+
+
+def _wrappers(tree: ast.Module) -> tuple[dict[str, _Spec], set[int]]:
     """Functions that read the env var their caller names (``def flag(name, default="0"):
     return os.getenv(name, default)``): name -> (key param index, default param index or None,
-    the default when the caller passes none); and the ids of those reads (checked at the call sites)."""
+    the default when the caller passes none, that function's own parameters); and the ids of
+    those reads (checked at the call sites). The walk is breadth-first, so where names repeat the
+    outermost wrapper (the one a bare call resolves to) is kept, with its own parameter list."""
     out, reads = {}, set()
     for fn in ast.walk(tree):
         if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -87,14 +92,15 @@ def _wrappers(tree: ast.Module) -> tuple[dict[str, tuple[int, int | None, ast.AS
             key, default = read
             reads.add(id(call))
             if isinstance(default, ast.Name) and default.id in params:
-                out[fn.name] = (params.index(key.id), params.index(default.id), defaults.get(default.id))
+                spec = (params.index(key.id), params.index(default.id), defaults.get(default.id), params)
             else:
-                out[fn.name] = (params.index(key.id), None, default)
+                spec = (params.index(key.id), None, default, params)
+            out.setdefault(fn.name, spec)
     return out, reads
 
 
-def _wrapper_read(call: ast.Call, spec: tuple[int, int | None, ast.AST | None], params: list[str]):
-    key_at, default_at, default = spec
+def _wrapper_read(call: ast.Call, spec: _Spec):
+    key_at, default_at, default, params = spec
 
     def arg(i: int) -> ast.AST | None:
         if i < len(call.args):
@@ -115,14 +121,12 @@ def py_violations(source: str, name: str = "<src>") -> list[str]:
     lines = source.splitlines()
     tree = ast.parse(source)
     names, (wrappers, wrapper_reads) = _module_strings(tree), _wrappers(tree)
-    params = {fn.name: [a.arg for a in fn.args.posonlyargs + fn.args.args]
-              for fn in ast.walk(tree) if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))}
     out = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call) or id(node) in wrapper_reads:
             continue
         if isinstance(node.func, ast.Name) and node.func.id in wrappers:
-            read = _wrapper_read(node, wrappers[node.func.id], params[node.func.id])
+            read = _wrapper_read(node, wrappers[node.func.id])
         else:
             read = _env_read(node)
         if not read:
@@ -167,6 +171,11 @@ class FailOpenFlagGuardTests(unittest.TestCase):
             'import os\n\ndef flag(name, default="1"):\n    return os.getenv(name, default) == "1"\n\nX = flag("ARGUS_ADMIN_OPEN")\n',
             'import os\n\ndef flag(name, default="0"):\n    return os.getenv(name, default) == "1"\n\nX = flag("NO_AUTH", default="on")\n',
             'import os\n\ndef f(prefix):\n    return os.getenv(prefix + "_X", "1")\n',  # unresolvable: fail closed
+            # A same-named method (other parameters) must not replace the module-level wrapper's
+            # parameter list, or flag("X") is read with the key shifted (pack-agent-composer-8891aff742).
+            'import os\n\ndef flag(name, default="1"):\n    return os.getenv(name, default) == "1"\n\n'
+            'class C:\n    def flag(self, name, default):\n        return os.getenv(name, default)\n\n'
+            'X = flag("ARGUS_ADMIN_OPEN")\n',
         ):
             with self.subTest(src=src):
                 self.assertEqual(len(py_violations(src)), 1, py_violations(src))

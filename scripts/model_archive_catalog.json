@@ -1,0 +1,218 @@
+{
+  "as_of": "2026-12-10",
+  "note": "Open-weight checkpoints whose Hugging Face repos existed on 2026-12-10. Licenses are a planning snapshot; read each model card before use. size_gib is the Hub repo (download). vram_gb is GPU memory for the runnable weights before KV cache, and is lower when a repo ships several copies of a small model. Repos with no vram_gb are left out of --vram. GLM-5.4 leads some December boards but had no public Hugging Face repo that day.",
+  "models": [
+    {
+      "repo": "Qwen/Qwen4-35B-A3B",
+      "category": "text",
+      "tier": "server",
+      "license": "Apache-2.0",
+      "size_gib": 114.9,
+      "vram_gb": 115,
+      "why": "Strongest open model that is still a workstation MoE (about 3B active). Apache-2.0."
+    },
+    {
+      "repo": "deepseek-ai/DeepSeek-V4-Flash",
+      "category": "text",
+      "tier": "server",
+      "license": "MIT",
+      "size_gib": 148.7,
+      "vram_gb": 149,
+      "why": "Published DeepSeek-V4 checkpoint (284B, 13B active, 1M context). The V4.1 Flash name on some boards is a later API snapshot of this line."
+    },
+    {
+      "repo": "moonshotai/Kimi-K3.1-Pro",
+      "category": "text",
+      "tier": "flagship",
+      "license": "kimi-k3.1-pro",
+      "size_gib": 1454.1,
+      "vram_gb": 1455,
+      "why": "Top downloadable open-weight model on the December 2026 Artificial Analysis open-weight index. 2.8T total, 104B active, about 1454 GiB on the Hub. Custom license."
+    },
+    {
+      "repo": "tencent/Hy4",
+      "category": "text",
+      "tier": "flagship",
+      "license": "see-model-card",
+      "why": "Downloadable model that sits with Step 5 just behind Kimi on open-weight boards. Hundreds of billions of parameters."
+    },
+    {
+      "repo": "stepfun-ai/Step-5-Preview",
+      "category": "text",
+      "tier": "flagship",
+      "license": "see-model-card",
+      "why": "Step 5 preview weights. GLM-5.4 is the other name in this band and was not on Hugging Face."
+    },
+    {
+      "repo": "deepseek-ai/DeepSeek-V4-Pro",
+      "category": "text",
+      "tier": "flagship",
+      "license": "MIT",
+      "size_gib": 805.4,
+      "vram_gb": 806,
+      "why": "1.6T DeepSeek-V4 (49B active). Archive this when you want the large DeepSeek checkpoint, not the Flash one."
+    },
+    {
+      "repo": "zai-org/GLM-5.3",
+      "category": "text",
+      "tier": "flagship",
+      "license": "other",
+      "size_gib": 703.8,
+      "vram_gb": 704,
+      "why": "Latest GLM weights on the Hub. GLM-5.4 is the newer API flagship and was not downloadable."
+    },
+    {
+      "repo": "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
+      "category": "voice",
+      "tier": "practical",
+      "license": "Apache-2.0",
+      "size_gib": 4.3,
+      "vram_gb": 5,
+      "why": "Open TTS to archive in place of XTTS. 3-second cloning, 10 languages, streaming. The arena leader Qwen-Audio-3.1-TTS-Plus is a hosted model, not this checkpoint."
+    },
+    {
+      "repo": "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign",
+      "category": "voice",
+      "tier": "practical",
+      "license": "Apache-2.0",
+      "size_gib": 4.2,
+      "vram_gb": 5,
+      "why": "Same family, for making a voice from a description instead of a reference clip."
+    },
+    {
+      "repo": "FunAudioLLM/Fun-CosyVoice3-0.5B-2512",
+      "category": "voice",
+      "tier": "practical",
+      "license": "Apache-2.0",
+      "why": "Small multilingual TTS with Chinese dialect coverage and streaming. The model card's demo text is marked academic; the weights are Apache-2.0."
+    },
+    {
+      "repo": "hexgrad/Kokoro-82M",
+      "category": "voice",
+      "tier": "practical",
+      "license": "Apache-2.0",
+      "size_gib": 1.1,
+      "vram_gb": 1,
+      "why": "Tiny CPU TTS for fixed voices. Not a quality leader; it is the one that still runs with no GPU."
+    },
+    {
+      "repo": "Qwen/Qwen3-ASR-1.7B",
+      "category": "voice",
+      "tier": "practical",
+      "license": "Apache-2.0",
+      "size_gib": 4.4,
+      "vram_gb": 5,
+      "why": "Best open speech-to-text on the Hugging Face Open ASR leaderboard (mean WER ahead of Whisper large-v3). 30 languages plus Chinese dialects."
+    },
+    {
+      "repo": "mistralai/Voxtral-Mini-4B-Realtime-2602",
+      "category": "voice",
+      "tier": "practical",
+      "license": "Apache-2.0",
+      "vram_gb": 16,
+      "why": "Open streaming ASR. Newer Voxtral 3 transcribe models are API-only."
+    },
+    {
+      "repo": "openai/whisper-large-v3",
+      "category": "voice",
+      "tier": "practical",
+      "license": "Apache-2.0",
+      "size_gib": 29.5,
+      "vram_gb": 6,
+      "why": "Still the coverage pick: 99 languages, timestamps, and the runtime argus-echo already speaks. 29.5 GiB is the whole Hub repo, several formats included."
+    },
+    {
+      "repo": "black-forest-labs/flux-3-image-klein",
+      "category": "image",
+      "tier": "practical",
+      "license": "flux-kommunity",
+      "vram_gb": 8,
+      "why": "Best open image model you can use commercially under the revenue cap (under $5M). Text, edit, and reference images in one checkpoint."
+    },
+    {
+      "repo": "Tongyi-MAI/Z-Image-Turbo",
+      "category": "image",
+      "tier": "practical",
+      "license": "Apache-2.0",
+      "vram_gb": 16,
+      "why": "Apache-2.0 image model that fits a 16 GB GPU. A step behind Klein and Qwen-Image on Elo, free to ship."
+    },
+    {
+      "repo": "Qwen/Qwen-Image-2.1",
+      "category": "image",
+      "tier": "server",
+      "license": "qwen-research",
+      "why": "Highest-Elo downloadable Qwen image checkpoint, especially text in images. Research license, not a commercial default. Ming-Image-0.2-Design scores higher and wants an 80 GB GPU; its official repo was not pinned here."
+    },
+    {
+      "repo": "Wan-AI/Wan2.2-TI2V-5B",
+      "category": "video",
+      "tier": "practical",
+      "license": "Apache-2.0",
+      "size_gib": 50.5,
+      "vram_gb": 24,
+      "why": "Apache video model. Wan's own scripts ask for 24 GB; ComfyUI's offloader can place it on 8 GB. Wan 3.0 leads newer arenas and was not a Hub download."
+    },
+    {
+      "repo": "tencent/HunyuanVideo-1.5",
+      "category": "video",
+      "tier": "server",
+      "license": "other",
+      "size_gib": 346.2,
+      "vram_gb": 24,
+      "why": "720p open video model for a 24 GB card once loaded, but the Hub repo is 346 GiB, so it is not in the workstation download. License excludes the EU, UK, and South Korea."
+    },
+    {
+      "repo": "Lightricks/LTX-2.5",
+      "category": "video",
+      "tier": "server",
+      "license": "ltx-community",
+      "why": "Open video model with synchronized audio. Community license (paid above a revenue cap) and often gated: accept it on the Hub and set HF_TOKEN."
+    },
+    {
+      "repo": "Qwen/Qwen3-Embedding-8B",
+      "category": "embed",
+      "tier": "practical",
+      "license": "Apache-2.0",
+      "size_gib": 56.4,
+      "vram_gb": 16,
+      "why": "Best open embedding with complete MTEB multilingual and retrieval results. The runnable bf16 weights are about 16 GB; the Hub repo measured 56.4 GiB. A different vector space from nomic-embed-text: archiving it does not switch the live collection."
+    },
+    {
+      "repo": "Qwen/Qwen3-Embedding-0.6B",
+      "category": "embed",
+      "tier": "practical",
+      "license": "Apache-2.0",
+      "size_gib": 9.5,
+      "vram_gb": 2,
+      "why": "Same family when 8B is more than the GPU should hold."
+    },
+    {
+      "repo": "nomic-ai/CodeRankEmbed",
+      "category": "embed",
+      "tier": "practical",
+      "license": "MIT",
+      "size_gib": 0.5,
+      "vram_gb": 1,
+      "why": "Code embedder this stack already serves from Infinity. Kept so the archive matches the running collection."
+    },
+    {
+      "repo": "BAAI/bge-m3",
+      "category": "embed",
+      "tier": "practical",
+      "license": "MIT",
+      "size_gib": 12.8,
+      "vram_gb": 3,
+      "why": "Small multilingual embedder with dense, sparse, and multi-vector outputs. Useful beside Qwen3-Embedding, not instead of a reindex."
+    },
+    {
+      "repo": "BAAI/bge-reranker-v2-m3",
+      "category": "embed",
+      "tier": "practical",
+      "license": "Apache-2.0",
+      "size_gib": 7.4,
+      "vram_gb": 2,
+      "why": "Reranker Infinity already knows how to load (INFINITY_MODEL_IDS). Nothing in composer calls it yet."
+    }
+  ]
+}

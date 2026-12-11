@@ -88,8 +88,8 @@ _SCENARIO = r"""
 
 
 class StaleStageReplyTests(unittest.TestCase):
-    @unittest.skipUnless(shutil.which("node"), "node not installed")
-    def test_a_reply_for_a_reset_stage_is_dropped(self) -> None:
+    @staticmethod
+    def _page_script() -> str:
         page = ui.pipeline_ui().body.decode("utf-8")
         reset = page[page.index("function resetDownstream"):page.index("// ---- ModernBERT inline state")]
         run = page[page.index("// ---- pipeline state ----"):page.index("// ---- render stage 1")]
@@ -98,7 +98,11 @@ class StaleStageReplyTests(unittest.TestCase):
         decl = head[head.rindex("// ---- stage state ----"):]
         decl = decl[decl.index("function setStageState"):]
         decl = decl[decl.index("\n      }\n") + len("\n      }\n"):]
-        script = _HARNESS + decl + reset + run + _SCENARIO
+        return _HARNESS + decl + reset + run
+
+    @unittest.skipUnless(shutil.which("node"), "node not installed")
+    def test_a_reply_for_a_reset_stage_is_dropped(self) -> None:
+        script = self._page_script() + _SCENARIO
         out = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30)
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertEqual(json.loads(out.stdout), {
@@ -107,6 +111,48 @@ class StaleStageReplyTests(unittest.TestCase):
             # Nor does prose built on a skeleton stage 3 is replacing, and no download is offered.
             "afterProse": {"stage4": None, "state4": "idle", "dl": "none"},
             "classify": ["c2"],
+        })
+
+    @unittest.skipUnless(shutil.which("node"), "node not installed")
+    def test_run_all_with_an_empty_message_runs_nothing(self) -> None:
+        # A finished classification from an earlier run must not let "Run all" go on to stages 2-4
+        # when the message box is now empty (pack-agent-composer-a5ded371d3).
+        scenario = r"""
+        (async () => {
+          document.getElementById("msgInput").value = "a message";
+          let p = runClassify(); await release("classify"); await p;
+          document.getElementById("msgInput").value = "  ";
+          p = runAll(); for (let k = 0; k < 10; k++) await tick();
+          const requested = held.map(h => h.stage);
+          process.stdout.write(JSON.stringify({ requested, message: (_runData.inputs || {}).message || null }));
+        })();
+        """
+        out = subprocess.run(["node", "-e", self._page_script() + scenario], capture_output=True, text=True, timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(json.loads(out.stdout), {"requested": [], "message": "a message"})
+
+    @unittest.skipUnless(shutil.which("node"), "node not installed")
+    def test_release_throws_when_stage_is_not_in_flight(self) -> None:
+        scenario = r"""
+        (async () => {
+          let emptyErr = null;
+          try { await release("overlay"); } catch (e) { emptyErr = e.message; }
+          fetch("/api/classify");
+          let wrongStageErr = null;
+          try { await release("overlay"); } catch (e) { wrongStageErr = e.message; }
+          process.stdout.write(JSON.stringify({
+            emptyErr,
+            wrongStageErr,
+            remaining: held.map(h => h.stage),
+          }));
+        })();
+        """
+        out = subprocess.run(["node", "-e", _HARNESS + scenario], capture_output=True, text=True, timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(json.loads(out.stdout), {
+            "emptyErr": "no in-flight request for overlay",
+            "wrongStageErr": "no in-flight request for overlay",
+            "remaining": ["classify"],
         })
 
 

@@ -341,6 +341,26 @@ class OllamaLeaseTest(unittest.IsolatedAsyncioTestCase):
                 raise httpx.ConnectError("down")
         self.assertEqual(coord.exits, ["ConnectError"])
 
+    async def test_a_suppressing_lease_still_propagates_body_errors(self) -> None:
+        """A lease whose __aexit__ returns truthy (suppresses) must not swallow the body's error."""
+        class _SuppressingCoordinator(_FakeCoordinator):
+            @contextlib.asynccontextmanager
+            async def alease(self, **kw):
+                self.requests.append(kw)
+                try:
+                    yield self.handle
+                except BaseException:
+                    self.exits.append("suppressed")  # returns normally -> __aexit__ is truthy
+
+        coord = self._use(_SuppressingCoordinator())
+        ran_after = []
+        with self.assertRaises(httpx.ConnectError):
+            async with ollama_lease("qwen3:8b", kind="chat", priority="interactive"):
+                raise httpx.ConnectError("down")
+            ran_after.append(True)  # pragma: no cover - the body error must not be swallowed
+        self.assertEqual(ran_after, [])
+        self.assertEqual(coord.exits, ["suppressed"])
+
     def _allow_plain_http(self, hosts: str) -> None:
         """ARGUS_PLAIN_HTTP_KEY_HOSTS: cortex >= 0.20 sends the broker token over plain http only to these."""
         p = patch.dict(os.environ, {"ARGUS_PLAIN_HTTP_KEY_HOSTS": hosts})
