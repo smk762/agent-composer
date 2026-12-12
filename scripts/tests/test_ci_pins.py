@@ -10,7 +10,8 @@ import re
 import unittest
 from pathlib import Path
 
-CI = (Path(__file__).resolve().parents[2] / ".github" / "workflows" / "ci.yml").read_text()
+ROOT = Path(__file__).resolve().parents[2]
+CI = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
 
 
 class CiPinTests(unittest.TestCase):
@@ -27,6 +28,14 @@ class CiPinTests(unittest.TestCase):
         for line in installs:
             with self.subTest(line=line):
                 self.assertRegex(line, r"ruff==\d+\.\d+\.\d+")
+
+
+class SuiteRulesTests(unittest.TestCase):
+    def test_the_suite_rules_run_pinned_with_a_baseline(self) -> None:
+        # The ruff job leaves S110/S112 to the suite rules' silent-except, so dropping this job loses them.
+        self.assertRegex(CI, r"(?m)^  suite-rules:\n(?:    #.*\n)*    uses: smk762/argus-ci/\.github/workflows/"
+                             r"suite-rules\.yml@[0-9a-f]{40}\b")
+        self.assertTrue((ROOT / ".suite-rules-baseline.json").is_file(), "no .suite-rules-baseline.json")
 
 
 class CiPermissionsTests(unittest.TestCase):

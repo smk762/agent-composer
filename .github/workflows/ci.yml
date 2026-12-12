@@ -20,10 +20,11 @@ jobs:
       - run: python -m pip install --upgrade pip "ruff==0.17.6"  # pinned: bump deliberately
       - name: ruff (errors only)
         run: ruff check . --select E9,F63,F7,F82
-      - name: ruff (silent-failure guard)
-        # zip() must say strict= or not; an except that only passes or continues needs a
-        # "# noqa: S110 <reason>" (scripts/tests/test_silent_failure_guard.py checks the reasons)
-        run: ruff check . --select B905,S110,S112 --extend-exclude "**/tests/fixtures/**"
+      - name: ruff (zip-strict guard)
+        # zip() must say strict= or not. An except that only passes or continues (S110, S112) is the
+        # suite rules' silent-except (job below); scripts/tests/test_silent_failure_guard.py checks both
+        # across the repo, tests included, and the reason on each "# noqa: S110 <reason>".
+        run: ruff check . --select B905 --extend-exclude "**/tests/fixtures/**"
       - name: ruff (debug-print and blocking-I/O-in-async guards, services' code)
         # print() in a service bypasses logging; a blocking call in an async def stalls the loop.
         # A deliberate one takes "# noqa: <code> <reason>" (scripts/tests/test_*_guard.py check
@@ -32,6 +33,13 @@ jobs:
           ruff check rag-chat/app rag-ingest/app modernbert/app infinity-manager
           --select T201,ASYNC210,ASYNC220,ASYNC221,ASYNC222,ASYNC230,ASYNC240,ASYNC250,ASYNC251
           --extend-exclude "**/tests/**"
+
+  suite-rules:
+    # argus-ci's suite rule catalogue, as in every argus-* repo (ai-code-auditor#771; argus-cortex ADR-0007).
+    # A hit not in .suite-rules-baseline.json fails, and on a PR the baseline may only shrink against the base
+    # branch's. The workflow and its catalogue are read at the pinned commit (argus-ci ADR-0011). Silence one
+    # hit with a reasoned `# nosemgrep: <id>` or `# noqa: <code>` on its line, never by growing the baseline.
+    uses: smk762/argus-ci/.github/workflows/suite-rules.yml@9e68932e22d7dcaba7c0536e2385d20e6abcfdc0 # v1.0.0
 
   tests:
     # Unit tests per service, with the service's own pinned requirements on the same Python as its

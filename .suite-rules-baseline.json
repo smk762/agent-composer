@@ -1,0 +1,188 @@
+{
+ "version": 1,
+ "tools": {
+  "ruff": "0.15.16",
+  "semgrep": "1.180.0"
+ },
+ "rules": [
+  "agpl-import",
+  "blocking-in-async",
+  "cortex-copy",
+  "handler-scans-all",
+  "handrolled-health",
+  "missing-timeout",
+  "model-call-bypass",
+  "peer-url-fallback",
+  "predictable-tmp",
+  "request-path-to-fs",
+  "request-url-outbound",
+  "service-peer-label",
+  "sibling-checkout-read",
+  "silent-except",
+  "token-compare"
+ ],
+ "entries": [
+  {
+   "rule": "handrolled-health",
+   "path": "infinity-manager/manager.py",
+   "text": "@app.get(\"/health\")",
+   "count": 1
+  },
+  {
+   "rule": "handrolled-health",
+   "path": "modernbert/app/main.py",
+   "text": "@app.get(\"/health\")",
+   "count": 1
+  },
+  {
+   "rule": "handrolled-health",
+   "path": "rag-chat/app/routers/chat.py",
+   "text": "@router.get(\"/health\")",
+   "count": 1
+  },
+  {
+   "rule": "handrolled-health",
+   "path": "rag-chat/app/routers/voice.py",
+   "text": "@router.get(\"/health\")",
+   "count": 1
+  },
+  {
+   "rule": "handrolled-health",
+   "path": "rag-ingest/app/main.py",
+   "text": "@app.get(\"/health\")",
+   "count": 1
+  },
+  {
+   "rule": "model-call-bypass",
+   "path": "rag-chat/app/repair/multi_model.py",
+   "text": "r = await client.post(f\"{base_url}/api/generate\", json=payload)",
+   "count": 1
+  },
+  {
+   "rule": "model-call-bypass",
+   "path": "rag-chat/app/routers/chat.py",
+   "text": "return await client.post(f\"{base_url}/api/chat\", json={**payload, \"model\": model_name})",
+   "count": 1
+  },
+  {
+   "rule": "model-call-bypass",
+   "path": "rag-chat/app/routers/pipeline.py",
+   "text": "r = await client.post(f\"{base_url}/api/generate\", json=payload)",
+   "count": 1
+  },
+  {
+   "rule": "model-call-bypass",
+   "path": "scripts/eval_retrieval.py",
+   "text": "r = await client.post(f\"{OLLAMA_URL}/api/chat\", json={",
+   "count": 1
+  },
+  {
+   "rule": "peer-url-fallback",
+   "path": "rag-chat/app/config.py",
+   "text": "MISO_TTS_URL = _clean_url(os.getenv(\"MISO_TTS_URL\", \"\"))",
+   "count": 1
+  },
+  {
+   "rule": "peer-url-fallback",
+   "path": "rag-chat/app/config.py",
+   "text": "OLLAMA_URL = os.getenv(\"OLLAMA_URL\", \"http://ollama:11434\")",
+   "count": 1
+  },
+  {
+   "rule": "peer-url-fallback",
+   "path": "rag-chat/app/config.py",
+   "text": "WHISPER_URL = os.getenv(\"WHISPER_URL\", \"\").rstrip(\"/\")",
+   "count": 1
+  },
+  {
+   "rule": "peer-url-fallback",
+   "path": "rag-chat/app/config.py",
+   "text": "XTTS_TTS_URL = _clean_url(os.getenv(\"XTTS_TTS_URL\", \"\"))",
+   "count": 1
+  },
+  {
+   "rule": "peer-url-fallback",
+   "path": "rag-chat/app/config.py",
+   "text": "_LEGACY_TTS_URL = _clean_url(os.getenv(\"TTS_URL\", \"\"))",
+   "count": 1
+  },
+  {
+   "rule": "peer-url-fallback",
+   "path": "rag-chat/app/gpu_lease.py",
+   "text": "OLLAMA_URL = os.getenv(\"OLLAMA_URL\", \"http://ollama:11434\").rstrip(\"/\")",
+   "count": 1
+  },
+  {
+   "rule": "peer-url-fallback",
+   "path": "rag-chat/app/providers/comfyui.py",
+   "text": "_COMFYUI_URL = os.getenv(\"COMFYUI_URL\", \"http://comfyui:8188\")",
+   "count": 1
+  },
+  {
+   "rule": "peer-url-fallback",
+   "path": "rag-ingest/app/embeddings.py",
+   "text": "OLLAMA_URL = os.getenv(\"OLLAMA_URL\", \"http://ollama:11434\").rstrip(\"/\")",
+   "count": 1
+  },
+  {
+   "rule": "peer-url-fallback",
+   "path": "rag-ingest/app/gpu_lease.py",
+   "text": "OLLAMA_URL = os.getenv(\"OLLAMA_URL\", \"http://ollama:11434\").rstrip(\"/\")",
+   "count": 1
+  },
+  {
+   "rule": "peer-url-fallback",
+   "path": "scripts/eval_retrieval.py",
+   "text": "OLLAMA_URL = os.getenv(\"OLLAMA_URL\", \"http://ollama:11434\").rstrip(\"/\")",
+   "count": 1
+  },
+  {
+   "rule": "service-peer-label",
+   "path": "docker-compose.yml",
+   "text": "cloudflared:",
+   "count": 1
+  },
+  {
+   "rule": "service-peer-label",
+   "path": "docker-compose.yml",
+   "text": "infinity:",
+   "count": 1
+  },
+  {
+   "rule": "service-peer-label",
+   "path": "docker-compose.yml",
+   "text": "minio-setup:",
+   "count": 1
+  },
+  {
+   "rule": "service-peer-label",
+   "path": "docker-compose.yml",
+   "text": "modernbert:",
+   "count": 1
+  },
+  {
+   "rule": "service-peer-label",
+   "path": "docker-compose.yml",
+   "text": "ollama:",
+   "count": 1
+  },
+  {
+   "rule": "service-peer-label",
+   "path": "docker-compose.yml",
+   "text": "rag-chat:",
+   "count": 1
+  },
+  {
+   "rule": "service-peer-label",
+   "path": "docker-compose.yml",
+   "text": "rag-ingest:",
+   "count": 1
+  },
+  {
+   "rule": "service-peer-label",
+   "path": "docker-compose.yml",
+   "text": "volume-perms:",
+   "count": 1
+  }
+ ]
+}
