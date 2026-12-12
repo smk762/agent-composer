@@ -183,7 +183,12 @@ def verify_signature(ts: str, nonce: str, signature: str, body_bytes: bytes, max
     if abs(now - ts_i) > max_skew_s:
         raise HTTPException(401, "Request timestamp outside allowed window")
 
-    expected = sign_body(ts, nonce, body_bytes)
+    try:
+        expected = sign_body(ts, nonce, body_bytes)
+    except UnicodeEncodeError:
+        # Headers arrive latin-1 decoded, and int() reads a timestamp with a non-ASCII space around it.
+        # Only ASCII is ever signed, so such an X-Timestamp or X-Nonce has no valid signature: a 401, not a 500.
+        raise HTTPException(401, "Invalid signature")
     # Compare bytes: compare_digest raises TypeError on a str with non-ASCII characters, and
     # headers arrive latin-1 decoded, so a crafted X-Signature would be a 500 instead of a 401.
     if not hmac.compare_digest(expected.encode("ascii"), signature.encode("utf-8", "surrogateescape")):
@@ -227,7 +232,8 @@ def _open_envelope(token: Any) -> Any:
     try:
         plaintext = fernet.decrypt(token.encode("utf-8"), ttl=MAX_SKEW_S)
         return json.loads(plaintext.decode("utf-8"))
-    except (InvalidToken, ValueError):  # ValueError covers JSON and UTF-8 decode errors
+    # ValueError covers JSON and UTF-8 decode errors; RecursionError is JSON nested too deep to read.
+    except (InvalidToken, ValueError, RecursionError):
         raise HTTPException(400, "Invalid encrypted envelope")
 
 class IngestDoc(BaseModel):
