@@ -1,4 +1,7 @@
-fastapi==0.115.6
+# CVE-2025-54121: FastAPI 0.115.x pins starlette<0.42 (resolved as 0.41.3), whose
+# multipart parser blocks the event loop on large uploads. 0.116.1 accepts 0.47.2.
+fastapi==0.116.1
+starlette==0.47.2
 uvicorn[standard]==0.34.0
 pydantic==2.10.4
 httpx==0.28.1
@@ -12,8 +15,9 @@ prometheus-client>=0.20.0
 # aggressively, so pin the 0.x line until we've validated upgrades.
 tree-sitter>=0.25.2,<0.26
 tree-sitter-language-pack==0.13.0
-# BM25 sparse vectors for hybrid retrieval (HYBRID_SPARSE=1).
-fastembed==0.4.2
+# BM25 sparse vectors for hybrid retrieval (HYBRID_SPARSE=1). 0.5.x is the first line with
+# Python 3.13 wheels; its Qdrant/bm25 vectors match 0.4.2's.
+fastembed==0.5.1
 # argus-iris GPU leases around Ollama calls (app/gpu_lease.py): the broker client
 # (argus_cortex.gpu_broker, httpx) and gpu-tenant.yaml loading (PyYAML).
 argus-cortex[remote,yaml]>=0.20,<0.21
