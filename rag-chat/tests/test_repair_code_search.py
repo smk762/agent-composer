@@ -145,6 +145,16 @@ class FetchTests(unittest.TestCase):
         self.assertTrue(CODE_QUERY_PREFIX.startswith("Represent this query"))
 
 
+class ClientConstructionTests(unittest.TestCase):
+    def test_client_construction_failure_returns_empty(self):
+        def boom(**_kw):
+            raise ValueError("malformed QDRANT_URL")
+
+        with patch.object(code_search, "AsyncQdrantClient", boom):
+            out = asyncio.run(code_search.fetch_code_snippets("retry helper"))
+        self.assertEqual(out.snippets, [])
+
+
 class FormatTests(unittest.TestCase):
     """Indexed code is repo content: it can't close its fence or code span (9060417720)."""
 

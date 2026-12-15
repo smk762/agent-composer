@@ -120,8 +120,10 @@ async def fetch_code_snippets(query: str, *, repo: Optional[str] = None, top_k: 
     """Up to ``top_k`` related-code snippets for ``query`` (only from ``repo`` when given)."""
     if not query.strip():
         return CodeSnippets([])
-    qc = client or AsyncQdrantClient(url=QDRANT_URL)
+    qc = client
     try:
+        if qc is None:
+            qc = AsyncQdrantClient(url=QDRANT_URL)
         status = await retrieval.embedder_status(collection=collection, client=qc, expected=CODE_EMBEDDER)
         if status["ok"] is None:  # no collection / Qdrant down: the normal state before code is ingested
             log.debug("code search skipped: %s", status.get("error"))
@@ -141,5 +143,8 @@ async def fetch_code_snippets(query: str, *, repo: Optional[str] = None, top_k: 
         log.debug("code search skipped: %s", exc)
         return CodeSnippets([])
     finally:
-        if client is None:
-            await qc.close()
+        if client is None and qc is not None:
+            try:
+                await qc.close()
+            except Exception as exc:
+                log.debug("code search client close failed: %s", exc)
