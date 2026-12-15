@@ -1,4 +1,7 @@
-fastapi==0.115.6
+# CVE-2025-54121: FastAPI 0.115.x pins starlette<0.42 (resolved as 0.41.3), whose
+# multipart parser blocks the event loop on large uploads. 0.116.1 accepts 0.47.2.
+fastapi==0.116.1
+starlette==0.47.2
 uvicorn[standard]==0.34.0
 pydantic==2.10.4
 httpx==0.28.1
