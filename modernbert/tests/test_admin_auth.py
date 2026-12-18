@@ -1,4 +1,4 @@
-"""/admin/* auth fails closed: no ARGUS_ADMIN_TOKEN means 503; there is no opt-out.
+"""/admin/* auth fails closed: no ARGUS_ADMIN_TOKEN means 503, with no hand-written opt-out.
 
 Run from modernbert/: python -m pytest tests/test_admin_auth.py -v
 """
@@ -29,9 +29,10 @@ class AdminAuthTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(resp.status_code, 503, env)
             self.assertIn("ARGUS_ADMIN_TOKEN", resp.json()["detail"])
 
-    async def test_open_flag_does_not_open_admin(self):
-        # A hand-written opt-out is the admin-fail-open defect: ARGUS_ADMIN_OPEN no longer opens anything.
-        for path in ("/admin/unload", "/model/unload"):
+    async def test_admin_open_does_not_bypass_an_unset_token(self):
+        # ARGUS_ADMIN_OPEN was a hand-written dev opt-out (suite rule admin-fail-open):
+        # with no token every admin and lifecycle POST stays closed, whatever it says.
+        for path in ("/admin/unload", "/admin/evict", "/admin/wake", "/model/unload"):
             resp = await self._post(path, {"ARGUS_ADMIN_OPEN": "1"})
             self.assertEqual(resp.status_code, 503, path)
 
