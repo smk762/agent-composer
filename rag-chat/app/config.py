@@ -352,7 +352,7 @@ def tts_engine_chain(engine: Optional[str] = None) -> list:
 # ── Agentic repair pipeline ────────────────────────────────────────────────────
 # URL of the ai-code-auditor audit API — used for diff-audit validation between
 # repair iterations.  Leave empty to disable validation.
-AUDIT_API_URL = os.getenv("AUDIT_API_URL", "http://127.0.0.1:8765")
+AUDIT_API_URL = os.getenv("AUDIT_API_URL", "http://127.0.0.1:8765").strip().rstrip("/")
 # Path to the ai-code-auditor ecosystem.yaml — used to resolve repo paths for
 # apply-in-place and compare-branch operations.  No default: the file lives in an
 # ai-code-auditor checkout on the host and must be mounted into the container.
@@ -364,7 +364,7 @@ AUDIT_PACK_BASE_URL = (
     os.getenv("AI_AUDIT_PUBLIC_BASE_URL")
     or os.getenv("AUDIT_API_URL")
     or "http://127.0.0.1:8765"
-)
+).strip().rstrip("/")
 AUDIT_PACK_TIMEOUT_S = float(os.getenv("AUDIT_PACK_TIMEOUT_S", "10"))
 # Extra origins a repair request's audit_api_url / audit_api_base may name, comma-separated
 # ``host`` (any port) or ``host:port``; ``*`` allows any. The configured AUDIT_API_URL and
@@ -375,7 +375,7 @@ AUDIT_API_ALLOWED_HOSTS = os.getenv("AUDIT_API_ALLOWED_HOSTS", "")
 # Fails soft (404/405 from older audit APIs is ignored).  Set to 0 to disable.
 REPAIR_PACK_STATUS_CALLBACK = os.getenv("REPAIR_PACK_STATUS_CALLBACK", "1").lower() in ("1", "true", "yes")
 # Sent as X-API-Token when the audit API gates mutating routes (AI_AUDIT_API_TOKEN there).
-AUDIT_API_TOKEN = os.getenv("AI_AUDIT_API_TOKEN", "")
+AUDIT_API_TOKEN = os.getenv("AI_AUDIT_API_TOKEN", "").strip()
 
 UTC = timezone.utc
 
