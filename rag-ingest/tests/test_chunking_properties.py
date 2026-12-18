@@ -157,6 +157,67 @@ def _line_span(text: str, start_line: int, end_line: int) -> tuple[int, int]:
     return start, end
 
 
+def _located(text: str, chunk) -> list[int]:
+    """Offsets where ``chunk`` sits on the lines it names, and not a later copy.
+
+    The span of those lines is wider than the chunk when it starts mid-line, and it can hold
+    the same text again (a repeated ``return 1``, a run of one character). A match counts only
+    if it starts on ``start_line`` and its last character is on ``end_line``. A chunk that ends
+    on a newline may be numbered on the following line: tree-sitter's end point is exclusive.
+    """
+    span_start, span_end = _line_span(text, chunk.start_line, chunk.end_line)
+    _, start_limit = _line_span(text, chunk.start_line, chunk.start_line)
+    length = len(chunk.text)
+    found = []
+    at = text.find(chunk.text, span_start, span_end)
+    while at != -1:
+        last = at + length - 1
+        line = text.count("\n", 0, last) + 1
+        on_end = line == chunk.end_line or (text[last] == "\n" and line + 1 == chunk.end_line)
+        if at < start_limit and on_end:
+            found.append(at)
+        at = text.find(chunk.text, at + 1, span_end)
+    return found
+
+
+def _uncovered_code(text: str, chunks) -> list[int]:
+    """Positions of the non-blank characters that no chunk covers at its own location.
+
+    Each chunk covers one offset from ``_located`` — never every copy of its text inside the
+    span. Chunks whose text matches only once on those lines are placed there. When a line
+    still has several matches, the rest are taken in order and each continues from the first
+    character still waiting, the same rule as ``_uncovered``.
+    """
+    covered = [False] * len(text)
+    used: set[int] = set()
+    located = [(chunk, _located(text, chunk)) for chunk in chunks]
+
+    def mark(at: int, length: int) -> None:
+        covered[at:at + length] = [True] * length
+        used.add(at)
+
+    for chunk, found in located:
+        if len(found) == 1:
+            mark(found[0], len(chunk.text))
+    for chunk, found in located:
+        if len(found) < 2:
+            continue  # unique ones are already placed; a missing location covers nothing
+        length = len(chunk.text)
+        waiting = 0
+        while waiting < len(text) and (covered[waiting] or text[waiting].isspace()):
+            waiting += 1
+        fresh = [at for at in found if at not in used]
+        pool = fresh or found
+        covering = [at for at in pool if at <= waiting < at + length]
+        if covering:
+            at = max(covering)  # the copy that covers the next uncovered character, not every copy
+        else:
+            earlier = [at for at in pool if at + length <= waiting]
+            at = max(earlier) if earlier else min(pool)
+        mark(at, length)
+    return [i for i, c in enumerate(text) if not c.isspace() and not covered[i]]
+
+
 class ChunkCode(unittest.TestCase):
     def setUp(self) -> None:
         for name, value in (("CODE_CHUNK_MAX_CHARS", MAX), ("CODE_CHUNK_MIN_CHARS", MIN)):
@@ -166,7 +227,6 @@ class ChunkCode(unittest.TestCase):
 
     def _check(self, text: str, language: str) -> None:
         chunks = chunk_code(text, language)
-        covered = [False] * len(text)
         line_count = text.count("\n") + 1
         for chunk in chunks:
             self.assertTrue(chunk.text)
@@ -174,14 +234,13 @@ class ChunkCode(unittest.TestCase):
             self.assertLessEqual(1, chunk.start_line, chunk)
             self.assertLessEqual(chunk.start_line, chunk.end_line, chunk)
             self.assertLessEqual(chunk.end_line, line_count, chunk)
-            # The chunk's text is found in the lines it says it spans, and counts as covering them there.
-            start, end = _line_span(text, chunk.start_line, chunk.end_line)
-            at = text.find(chunk.text, start, end)
-            self.assertNotEqual(at, -1, f"{chunk!r} is not in lines {chunk.start_line}-{chunk.end_line}")
-            while at != -1:
-                covered[at:at + len(chunk.text)] = [True] * len(chunk.text)
-                at = text.find(chunk.text, at + 1, end)
-        lost = [i for i, c in enumerate(text) if not c.isspace() and not covered[i]]
+            # One occurrence: the copy that actually sits on the lines the chunk names.
+            # Marking every find() hit in that span would let a repeated line cover a dropped copy.
+            self.assertTrue(
+                _located(text, chunk),
+                f"{chunk!r} is not in lines {chunk.start_line}-{chunk.end_line}",
+            )
+        lost = _uncovered_code(text, chunks)
         self.assertEqual(lost, [], f"lost {[text[i] for i in lost[:20]]!r}")
         if not text:
             self.assertEqual(chunks, [])
@@ -204,6 +263,27 @@ class ChunkCode(unittest.TestCase):
     @example(text="\n\n  \n", language="python")
     def test_any_text_in_any_language_is_chunked_without_losing_a_character(self, text, language) -> None:
         self._check(text, language)
+
+    def test_one_chunk_does_not_cover_every_copy_of_its_text(self) -> None:
+        """A chunk covers the copy at its own location, not every repeat in the span.
+
+        The loss check used to mark each ``find`` hit inside the claimed lines, so one ``aa``
+        standing in for ``aaaa`` — or one ``return 1`` whose span took in a second copy — looked
+        lossless. A chunker result that keeps one copy and drops the other must fail.
+        """
+        cases = (
+            ("aaaa", "aa", 1, 1),
+            ("    return 1\n    return 1\n", "    return 1", 1, 2),
+            ("}\n}\n", "}", 1, 2),
+        )
+        for text, piece, start, end in cases:
+            dropped = code_chunker.CodeChunk(
+                text=piece, language="text", node_type="window", symbol=None,
+                start_line=start, end_line=end,
+            )
+            with mock.patch(f"{__name__}.chunk_code", return_value=[dropped]):
+                with self.assertRaises(AssertionError):
+                    self._check(text, "text")
 
 
 if __name__ == "__main__":
