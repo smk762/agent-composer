@@ -41,7 +41,8 @@ _SAFE_EXT = re.compile(r"^\.[A-Za-z0-9]{1,16}$")
 
 def _safe_ext(filename: str) -> str:
     ext = Path(_safe_filename(filename)).suffix
-    return ext if _SAFE_EXT.match(ext) else ""
+    # fullmatch: with match(), "$" also accepts a newline at the end, and the suffix kept it.
+    return ext if _SAFE_EXT.fullmatch(ext) else ""
 
 
 def _confine(rel_path: str, *, user_id: Optional[str] = None) -> Optional[str]:
@@ -73,6 +74,26 @@ def _rel_path(*, user_id: str, generation_id: str, name: str) -> str:
     return rel
 
 
+_RESOLVE_PASSES = 8
+
+
+def _resolved(path: Path) -> Optional[Path]:
+    """``path`` with every symlink followed, or None when it can't be resolved.
+
+    The path is resolved until it stops changing (``_RESOLVE_PASSES`` passes at most), so the path
+    that gets checked is the one the file system will open.
+    """
+    for _ in range(_RESOLVE_PASSES):
+        try:
+            resolved = path.resolve()
+        except (OSError, RuntimeError):  # links that loop: which of the two depends on the Python version
+            return None
+        if resolved == path:
+            return path
+        path = resolved
+    return None
+
+
 class LocalMediaStore:
     def __init__(self, media_dir: str):
         self._media_dir = Path(media_dir)
@@ -81,11 +102,14 @@ class LocalMediaStore:
         self._media_dir.mkdir(parents=True, exist_ok=True)
 
     def _full_path(self, rel_path: str, *, user_id: Optional[str] = None) -> Optional[Path]:
-        """``rel_path`` under the media dir, or None if it is malformed or escapes it (symlinks resolved)."""
+        """``rel_path`` under the media dir, or None if it is malformed, lies outside it or can't be resolved
+        (symlinks resolved until the path stops changing)."""
         if _confine(rel_path, user_id=user_id) is None:
             return None
-        root = self._media_dir.resolve()
-        p = (root / rel_path).resolve()
+        root = _resolved(self._media_dir)
+        p = None if root is None else _resolved(root / rel_path)
+        if p is None:
+            return None
         try:
             p.relative_to(root)
         except ValueError:

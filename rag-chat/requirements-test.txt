@@ -1,0 +1,4 @@
+# Test-only packages for rag-chat, installed on top of requirements.txt (CI and ai-code-auditor's
+# validate_patch install both). Nothing here goes into the image.
+hypothesis==6.170.33  # property tests (tests/test_*_properties.py); profiles are in tests/conftest.py
+markdown-it-py==4.3.0  # the CommonMark parser test_pack_block_properties reads the prompt blocks with

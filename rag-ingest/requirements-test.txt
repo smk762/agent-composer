@@ -1,0 +1,3 @@
+# Test-only packages for rag-ingest, installed on top of requirements.txt (CI and ai-code-auditor's
+# validate_patch install both). Nothing here goes into the image.
+hypothesis==6.170.33  # property tests and the nonce-store model; profiles are in tests/conftest.py
