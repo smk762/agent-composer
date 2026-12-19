@@ -75,8 +75,11 @@ def diffs(draw) -> str:
 
 def _prose(lines: st.SearchStrategy[str]) -> st.SearchStrategy[str]:
     """Lines of prose, none of them a fence line of its own."""
-    return st.lists(lines.filter(lambda line: not line.startswith("```")), max_size=5).map(
-        lambda ls: "".join(line + "\n" for line in ls)
+    # Join first, then reject a physical line that is a fence, including one with leading
+    # whitespace. Filtering the raw element misses a newline or other splitlines break inside it.
+    joined = st.lists(lines, max_size=5).map(lambda ls: "".join(line + "\n" for line in ls))
+    return joined.filter(
+        lambda text: not any(line.lstrip().startswith("```") for line in text.splitlines())
     )
 
 
