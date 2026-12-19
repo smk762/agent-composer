@@ -115,7 +115,7 @@ class OneLine(unittest.TestCase):
     def test_the_result_is_one_printable_line_that_keeps_the_printable_characters(self, value) -> None:
         line = _one_line(value)
         self.assertTrue(all(c.isprintable() for c in line), repr(line))
-        self.assertEqual(line, " ".join(line.split(" ")))  # no space at either end, none doubled
+        self.assertFalse(line.startswith(" ") or line.endswith(" "))
         self.assertNotIn("  ", line)
         self.assertEqual(_one_line(line), line)
         kept = [c for c in str(value) if c.isprintable() and c != " "]
