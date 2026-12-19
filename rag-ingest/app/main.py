@@ -147,8 +147,8 @@ def _build_nonce_store():
         if NONCE_ALLOW_SQLITE_FALLBACK:
             try:
                 store.close()  # dropped for sqlite: don't keep its client and pool for the process's life
-            except Exception:
-                pass
+            except Exception as close_err:
+                log.debug("ignored redis store close failure during sqlite fallback: %s", close_err)
             log.error(
                 "nonce store: redis initialization/ping failed (%s); INGEST_NONCE_ALLOW_SQLITE_FALLBACK=1, so replay "
                 "protection is DOWNGRADED to this node's sqlite at %s (not shared between replicas) "
