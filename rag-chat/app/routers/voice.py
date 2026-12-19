@@ -166,10 +166,19 @@ class _TooLarge(Exception):
 async def _read_capped(r: httpx.Response, cap: int, *, truncate: bool = False) -> bytes:
     """Read a streamed body up to *cap* bytes: past it, stop (``truncate``) or raise :class:`_TooLarge`.
 
-    A declared Content-Length over the cap is refused before any of the body is read."""
+    A declared Content-Length over the cap is refused before any of the body is read. Content-Length
+    counts wire bytes, so that pre-check only holds for an identity-encoded body; a compressed one is
+    measured by the streaming cap below, on the decoded bytes the cap is enforced on."""
+    encoding = (r.headers.get("content-encoding") or "").strip().lower()
     declared = (r.headers.get("content-length") or "").strip()
     # ASCII digits only: str.isdigit() also takes "²", which int() then refuses (36323b6b17).
-    if not truncate and declared.isascii() and declared.isdigit() and int(declared) > cap:
+    if (
+        not truncate
+        and encoding in ("", "identity")
+        and declared.isascii()
+        and declared.isdigit()
+        and int(declared) > cap
+    ):
         raise _TooLarge()
     buf = bytearray()
     async for chunk in r.aiter_bytes():
