@@ -24,6 +24,32 @@ class UndecodableStoredKeyTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"PROVIDER_ENCRYPTION_KEY": ""}):
             self.assertIsNone(decrypt_value("gAAAAABexampletoken=="))
 
+    def test_corrupted_value_with_stray_punctuation_is_none(self) -> None:
+        with mock.patch.dict(os.environ, {"PROVIDER_ENCRYPTION_KEY": ""}):
+            self.assertIsNone(decrypt_value("plain:c2st!@#$NDU2Nzg5MA=="))
+            self.assertIsNone(decrypt_value("c2st!@#$NDU2Nzg5MA=="))
+
+    def test_value_with_whitespace_is_none(self) -> None:
+        with mock.patch.dict(os.environ, {"PROVIDER_ENCRYPTION_KEY": ""}):
+            self.assertIsNone(decrypt_value("plain:c2steXNl Y3JldA=="))
+            self.assertIsNone(decrypt_value("c2steXNl Y3JldA=="))
+            self.assertIsNone(decrypt_value("plain:c2steXNl\nY3JldA=="))
+            self.assertIsNone(decrypt_value("plain:c2steXNlY3JldA== "))
+
+    def test_value_with_standard_base64_chars_is_none(self) -> None:
+        with mock.patch.dict(os.environ, {"PROVIDER_ENCRYPTION_KEY": ""}):
+            self.assertIsNone(decrypt_value("plain:4L+A"))
+            self.assertIsNone(decrypt_value("plain:4YC/"))
+            self.assertIsNone(decrypt_value("4L+A"))
+            self.assertIsNone(decrypt_value("4YC/"))
+
+    def test_valid_urlsafe_base64_with_dash_and_underscore(self) -> None:
+        with mock.patch.dict(os.environ, {"PROVIDER_ENCRYPTION_KEY": ""}):
+            self.assertEqual(decrypt_value("plain:4L-A"), "\u0fc0")
+            self.assertEqual(decrypt_value("plain:4YC_"), "\u103f")
+            self.assertEqual(decrypt_value("4L-A"), "\u0fc0")
+            self.assertEqual(decrypt_value("4YC_"), "\u103f")
+
 
 if __name__ == "__main__":
     unittest.main()
