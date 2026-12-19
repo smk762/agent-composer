@@ -81,7 +81,7 @@ _DEFAULT_CODE_QUERY_PREFIX = (
 CODE_QUERY_PREFIX = os.getenv("EMBED_CODE_QUERY_PREFIX", _DEFAULT_CODE_QUERY_PREFIX)
 # Strict: unlabelled points (written before labels existed) count as a mismatch too.
 EMBEDDER_STRICT = os.getenv("EMBEDDER_STRICT", "0").strip().lower() in ("1", "true", "yes")
-RAG_ENABLED = os.getenv("RAG_ENABLED", "1") == "1"
+RAG_ENABLED = os.getenv("RAG_ENABLED", "1").strip().lower() in ("1", "true", "yes", "on")
 RAG_TOP_K = int(os.getenv("RAG_TOP_K", "5"))
 RAG_MAX_CONTEXT_CHARS = int(os.getenv("RAG_MAX_CONTEXT_CHARS", "4000"))
 DEV_DEFAULT_USER = os.getenv("DEV_DEFAULT_USER", "dev@example.com")
