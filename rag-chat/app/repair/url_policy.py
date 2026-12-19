@@ -88,7 +88,15 @@ def parse_allowlist(raw: str) -> frozenset:
             port = parts.port
         except ValueError:
             parts, port = None, None
-        if parts is None or not parts.hostname or parts.path or parts.username:
+        if (
+            parts is None
+            or not parts.hostname
+            or parts.path
+            or parts.username
+            or parts.query
+            or parts.fragment
+            or parts.netloc.endswith(":")
+        ):
             log.warning("AUDIT_API_ALLOWED_HOSTS: ignoring %r (expected host or host:port)", item)
             continue
         entries.add((parts.hostname, port))

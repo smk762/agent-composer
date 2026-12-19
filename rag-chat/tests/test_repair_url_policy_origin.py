@@ -8,6 +8,12 @@ from app.repair import url_policy
 
 
 class OriginTests(unittest.TestCase):
+    def test_parse_allowlist_rejects_query_fragment_and_empty_port(self) -> None:
+        self.assertEqual(url_policy.parse_allowlist("api.example.com?x"), frozenset())
+        self.assertEqual(url_policy.parse_allowlist("api.example.com#frag"), frozenset())
+        self.assertEqual(url_policy.parse_allowlist("api.example.com:"), frozenset())
+        self.assertEqual(url_policy.parse_allowlist("api.example.com:80"), frozenset([("api.example.com", 80)]))
+
     def test_port_zero_is_not_the_default_port(self) -> None:
         self.assertIsNone(url_policy._origin("http://audit.example:0/"))
         self.assertIsNone(url_policy._origin("https://audit.example:0"))
