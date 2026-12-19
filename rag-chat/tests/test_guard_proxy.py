@@ -319,7 +319,7 @@ class GuardThinkingConfigTests(unittest.TestCase):
             out = subprocess.run([sys.executable, "-c", "import app.config as c; print(c.GUARD_THINKING)"],
                                  env=env, capture_output=True, text=True, check=True)
             self.assertEqual(out.stdout.strip().splitlines()[-1], used, raw)
-            self.assertEqual("GUARD_THINKING='fast_slow'" in out.stderr, warned, out.stderr)
+            self.assertEqual(f"GUARD_THINKING={raw!r}" in out.stderr, warned, out.stderr)
 
 
 if __name__ == "__main__":
