@@ -67,9 +67,15 @@ class CodeQueryTests(unittest.TestCase):
     def test_an_unclosed_location_backtick_does_not_run_into_the_next_line(self):
         # pack-agent-composer-94e66aedae: an unmatched backtick must not capture the lines after it.
         block = "## Agent work pack\n- **location:** `cortex/retry.py:42\n- **id:** `pack-x`\n"
-        q = code_search.code_query("", block, "Extract shared retry helper")
+        q = code_search.code_query("", block, "")
         self.assertNotIn("id:", q)
         self.assertNotIn("pack-x", q)
+
+    def test_empty_title_does_not_capture_next_line(self):
+        # pack-agent-composer-23a9f9cd19: empty title with **title:** followed by next line content.
+        block = "## Agent work pack\n- **title:**\nNext line content\n- **location:** `cortex/retry.py:42`\n"
+        q = code_search.code_query("", block, "")
+        self.assertNotIn("Next line content", q)
 
 
 class FetchTests(unittest.TestCase):
