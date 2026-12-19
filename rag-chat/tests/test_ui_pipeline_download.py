@@ -25,6 +25,7 @@ function resetDownstream() { _runData.stage1 = null; }
 const _stageGen = [0, 0, 0, 0, 0];  // the page's per-stage reset counters (resetDownstream is stubbed)
 function setStageState() {}
 function startTimer() {} function stopTimer() {}
+function beginRun() {} function endRun() {}  // the page's run counter, stubbed like the timer
 function showErr() {} function renderStage1() {} function loadStatus() {}
 function apiHeaders() { return {}; }
 function stageTopK() { return 5; }
