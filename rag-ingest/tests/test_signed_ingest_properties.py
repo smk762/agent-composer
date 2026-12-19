@@ -189,7 +189,9 @@ def _post(route: str, body: bytes, ts, nonce, signature, *, require_encryption: 
                (b"Content-Type", b"application/json")]
     with mock.patch.object(main, "REQUIRE_ENCRYPTION", require_encryption), \
             mock.patch.object(main, "ingest_docs") as ingest, mock.patch.object(main, "delete_docs") as delete:
-        response = TestClient(main.app, raise_server_exceptions=False).post(route, content=body, headers=headers)
+        # Default is raise_server_exceptions=True: an unhandled fault must fail the test, not
+        # come back as a 500 that a rejection assertion could mistake for a deliberate refusal.
+        response = TestClient(main.app, raise_server_exceptions=True).post(route, content=body, headers=headers)
     ingest.assert_not_called()
     delete.assert_not_called()
     return response
@@ -237,6 +239,18 @@ class SignedRoutes(unittest.TestCase):
         # 400: not JSON, not an object, or a bad envelope. 422: an object that is not this route's request.
         self.assertIn(response.status_code, (400,) if require_encryption else (400, 422), response.text)
         self.assertEqual(self.store.claimed, {nonce: int(ts)})  # it was signed: its nonce is spent
+
+    def test_a_handler_crash_is_raised_not_hidden_as_a_response(self) -> None:
+        # A fault before verification must not look like a rejection. With
+        # raise_server_exceptions=False, TestClient turns this into HTTP 500 and _post returns it.
+        ts = str(int(main.time.time()))
+        nonce = "crash-before-verify"
+        body = b"{}"
+        signature = main.sign_body(ts, nonce, body)
+        with mock.patch.object(main, "verify_signature", side_effect=RuntimeError("handler crashed")):
+            with self.assertRaises(RuntimeError) as caught:
+                _post("/ingest", body, ts.encode(), nonce.encode(), signature.encode())
+        self.assertEqual(str(caught.exception), "handler crashed")
 
 
 if __name__ == "__main__":
