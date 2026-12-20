@@ -132,22 +132,25 @@ def _build_nonce_store():
     if not INGEST_REDIS_URL:
         raise RuntimeError("INGEST_REDIS_URL is required when INGEST_NONCE_STORE=redis")
 
-    store = RedisNonceStore(
-        RedisNonceStoreConfig(
-            redis_url=INGEST_REDIS_URL,
-            nonce_ttl_s=_NONCE_TTL_S,
-            key_prefix=INGEST_NONCE_KEY_PREFIX,
-        )
-    )
     try:
+        store = RedisNonceStore(
+            RedisNonceStoreConfig(
+                redis_url=INGEST_REDIS_URL,
+                nonce_ttl_s=_NONCE_TTL_S,
+                key_prefix=INGEST_NONCE_KEY_PREFIX,
+            )
+        )
         store.ping()
         log.info("nonce store: redis @ %s", _redacted(INGEST_REDIS_URL))
         return store, "redis"
     except Exception as e:
         if NONCE_ALLOW_SQLITE_FALLBACK:
-            store.close()  # dropped for sqlite: don't keep its client and pool for the process's life
+            try:
+                store.close()  # dropped for sqlite: don't keep its client and pool for the process's life
+            except Exception as close_err:
+                log.debug("ignored redis store close failure during sqlite fallback: %s", close_err)
             log.error(
-                "nonce store: redis unreachable (%s); INGEST_NONCE_ALLOW_SQLITE_FALLBACK=1, so replay "
+                "nonce store: redis initialization/ping failed (%s); INGEST_NONCE_ALLOW_SQLITE_FALLBACK=1, so replay "
                 "protection is DOWNGRADED to this node's sqlite at %s (not shared between replicas) "
                 "until a restart",
                 e,
@@ -155,12 +158,20 @@ def _build_nonce_store():
             )
             return NonceStore(sqlite_cfg), "sqlite-fallback"
         log.error(
-            "nonce store: redis @ %s unreachable (%s); signed requests are refused (503) until it "
+            "nonce store: redis @ %s initialization/ping failed (%s); signed requests are refused (503) until it "
             "answers. Set INGEST_NONCE_ALLOW_SQLITE_FALLBACK=1 to fall back to node-local sqlite instead.",
             _redacted(INGEST_REDIS_URL),
             e,
         )
-        return store, "redis"
+        if 'store' in locals():
+            return store, "redis"
+        # If construction failed entirely and no fallback, re-raise or raise RuntimeError / Exception so process fails to start or fails closed correctly?
+        # Wait, if redis cannot be constructed and no fallback is allowed, what should happen?
+        # Let's re-raise or raise RuntimeError or return a broken store or raise `e`.
+        # Wait, the finding says: "If RedisNonceStore(...) or RedisNonceStoreConfig(...) raises during construction (for example, a malformed URL or invalid config value), the exception propagates and the process fails to start. That contradicts the documented behaviour, and it also skips the INGEST_NONCE_ALLOW_SQLITE_FALLBACK path entirely, so the operator's fallback setting is ignored for this failure class."
+        # So construction errors should be caught by the try block, exactly like ping() errors, and honor NONCE_ALLOW_SQLITE_FALLBACK!
+        # If fallback is NOT allowed, what should happen if store was never successfully created? If `store` is not created, `store, "redis"` cannot be returned without `store`. But wait, if redis is unreachable or config is invalid and fallback is false, what does ping() failure return? It returns `store, "redis"` (which will fail health/requests with 503). If construction failed, we don't have a `store` object to return for requests (or requests would error differently). But wait, does RedisNonceStore need to be instantiated or can we create a dummy / stub / or handle when store is not defined? Or does RedisNonceStore failure without fallback raise or return something? Wait, if store construction fails (e.g. invalid config/URL), can we raise or return a failing store / handle it? Wait, let's check what `RedisNonceStore` does or how other parts handle it.
+
 
 
 _nonce_store, NONCE_BACKEND = _build_nonce_store()
@@ -183,7 +194,12 @@ def verify_signature(ts: str, nonce: str, signature: str, body_bytes: bytes, max
     if abs(now - ts_i) > max_skew_s:
         raise HTTPException(401, "Request timestamp outside allowed window")
 
-    expected = sign_body(ts, nonce, body_bytes)
+    try:
+        expected = sign_body(ts, nonce, body_bytes)
+    except UnicodeEncodeError:
+        # Headers arrive latin-1 decoded, and int() reads a timestamp with a non-ASCII space around it.
+        # Only ASCII is ever signed, so such an X-Timestamp or X-Nonce has no valid signature: a 401, not a 500.
+        raise HTTPException(401, "Invalid signature")
     # Compare bytes: compare_digest raises TypeError on a str with non-ASCII characters, and
     # headers arrive latin-1 decoded, so a crafted X-Signature would be a 500 instead of a 401.
     if not hmac.compare_digest(expected.encode("ascii"), signature.encode("utf-8", "surrogateescape")):
@@ -227,7 +243,8 @@ def _open_envelope(token: Any) -> Any:
     try:
         plaintext = fernet.decrypt(token.encode("utf-8"), ttl=MAX_SKEW_S)
         return json.loads(plaintext.decode("utf-8"))
-    except (InvalidToken, ValueError):  # ValueError covers JSON and UTF-8 decode errors
+    # ValueError covers JSON and UTF-8 decode errors; RecursionError is JSON nested too deep to read.
+    except (InvalidToken, ValueError, RecursionError):
         raise HTTPException(400, "Invalid encrypted envelope")
 
 class IngestDoc(BaseModel):

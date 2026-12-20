@@ -29,9 +29,12 @@ docker compose logs -f rag-chat rag-ingest
 # Individual service (faster rebuild)
 docker compose up -d --build rag-chat
 
-# Run tests (inside service dir, no container needed)
+# Run tests (inside service dir, no container needed; test-only packages are in requirements-test.txt)
 cd rag-ingest && python -m pytest tests/ -v
 cd rag-chat   && python -m pytest tests/ -v
+# Property tests (hypothesis; tests/test_*_properties.py, test_nonce_store_model.py): CI runs a fixed example
+# set, a local run explores new ones, and this hunts with thousands per test after changing a function they cover
+HYPOTHESIS_PROFILE=deep python -m pytest tests/test_storage_properties.py
 python -m unittest discover -s scripts/tests -v   # from the repo root; stdlib only (CI runs it too)
 # GPU sidecars, CPU only (CI sidecar-tests): install requirements.txt (if any) + requirements-test.txt
 cd infinity-manager && pip install -r requirements-test.txt && python -m pytest tests   # also modernbert
