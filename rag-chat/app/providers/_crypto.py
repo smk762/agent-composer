@@ -27,6 +27,7 @@ import base64
 import binascii
 import logging
 import os
+import re
 import secrets
 import threading
 from collections import OrderedDict
@@ -43,6 +44,7 @@ _V2_CACHE_MAX = 64
 # Every Fernet token starts with version byte 0x80, i.e. "gAAAAA" in urlsafe base64. The old
 # format was base64 of ASCII text, which can never start with "g" (a byte >= 0x80).
 _FERNET_PREFIX = "gAAAAA"
+_URLSAFE_B64_RE = re.compile(r"^(?:[A-Za-z0-9_-]{4})*(?:[A-Za-z0-9_-]{2}==|[A-Za-z0-9_-]{3}=)?\Z")
 
 _FERNET = None  # the legacy (static-salt) Fernet, cached for _FERNET_FOR
 _FERNET_FOR: Optional[str] = None
@@ -169,6 +171,9 @@ def _decrypt_v2(token: str) -> Optional[str]:
 def _b64_text(value: str) -> Optional[str]:
     """Decode a ``plain:``/legacy base64 value; None when it doesn't decode (never the raw
     stored value, which would be sent upstream as if it were the key)."""
+    if not value or not _URLSAFE_B64_RE.fullmatch(value):
+        log.error("A stored provider API key could not be decoded; re-save it")
+        return None
     try:
         text = base64.urlsafe_b64decode(value.encode()).decode()
     except (binascii.Error, UnicodeDecodeError, ValueError):
