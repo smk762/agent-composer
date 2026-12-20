@@ -36,6 +36,41 @@ class StreamErrorTextTests(unittest.TestCase):
         self.assertNotIn("ollama.internal", str(cm.exception))
         self.assertIn("ollama.internal", "\n".join(logs.output))
 
+    def test_non_dict_json_lines_do_not_abort_stream(self) -> None:
+        body = "\n".join([
+            '{"message": {"content": "hello "}, "done": false}',
+            '"keepalive"',
+            '123',
+            'null',
+            '["array", "chunk"]',
+            '{"message": {"content": "world"}, "done": false}',
+            '{"message": {}, "done": true}',
+        ]) + "\n"
+        chunks = _collect(lambda req: httpx.Response(200, text=body))
+        contents = [
+            c.choices[0].delta.content
+            for c in chunks
+            if c.choices and c.choices[0].delta.content
+        ]
+        self.assertEqual(contents, ["hello ", "world"])
+        self.assertEqual(chunks[-1].choices[0].finish_reason, "stop")
+
+    def test_null_message_does_not_abort_stream(self) -> None:
+        body = "\n".join([
+            '{"message": {"content": "part1"}, "done": false}',
+            '{"message": null, "done": false}',
+            '{"message": {"content": " part2"}, "done": false}',
+            '{"message": null, "done": true}',
+        ]) + "\n"
+        chunks = _collect(lambda req: httpx.Response(200, text=body))
+        contents = [
+            c.choices[0].delta.content
+            for c in chunks
+            if c.choices and c.choices[0].delta.content
+        ]
+        self.assertEqual(contents, ["part1", " part2"])
+        self.assertEqual(chunks[-1].choices[0].finish_reason, "stop")
+
 
 if __name__ == "__main__":
     unittest.main()
