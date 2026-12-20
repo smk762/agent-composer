@@ -11,9 +11,24 @@ from urllib.parse import urlsplit
 
 from argus_cortex.settings import get_int
 
-LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
+_RAW_LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO")
+_UPPER_LOG_LEVEL = _RAW_LOG_LEVEL.strip().upper()
+_VALID_LOG_LEVELS = (
+    logging.getLevelNamesMapping()
+    if hasattr(logging, "getLevelNamesMapping")
+    else getattr(logging, "_nameToLevel", {})
+)
+if _UPPER_LOG_LEVEL in _VALID_LOG_LEVELS:
+    LOG_LEVEL = _UPPER_LOG_LEVEL
+    _LOG_LEVEL_INVALID = False
+else:
+    LOG_LEVEL = "INFO"
+    _LOG_LEVEL_INVALID = True
+
 logging.basicConfig(level=LOG_LEVEL, format="%(asctime)s %(levelname)-5s [%(name)s] %(message)s")
 log = logging.getLogger("rag-chat")
+if _LOG_LEVEL_INVALID:
+    log.warning("LOG_LEVEL=%r is not a valid log level; falling back to INFO", _RAW_LOG_LEVEL)
 for _quiet in ("aiosqlite", "sqlalchemy.engine", "httpcore", "httpx", "hpack"):
     logging.getLogger(_quiet).setLevel(logging.WARNING)
 
