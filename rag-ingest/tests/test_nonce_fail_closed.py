@@ -62,6 +62,15 @@ class UnreachableRedisTests(unittest.TestCase):
             self.main._build_nonce_store()
         close.assert_called_once()
 
+    def test_redis_construction_error_triggers_fallback_or_fail_closed(self) -> None:
+        with mock.patch("app.main.RedisNonceStore", side_effect=ValueError("bad config")), \
+                mock.patch.object(self.main, "NONCE_ALLOW_SQLITE_FALLBACK", True, create=True):
+            store, backend = self.main._build_nonce_store()
+            self.assertIsInstance(store, NonceStore)
+            self.assertEqual(backend, "sqlite-fallback")
+
+
+
 
 if __name__ == "__main__":
     unittest.main()
