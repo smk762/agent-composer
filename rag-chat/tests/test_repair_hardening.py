@@ -4,7 +4,9 @@ patch extraction, in-place apply and the audit URL policy. No network, no model.
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -281,6 +283,68 @@ class ApplyInplaceTests(unittest.TestCase):
 
         self.assertEqual(victim.read_text(), "precious\n")
         self.assertEqual((repo / "x.py").read_text(), "b\n")
+
+
+class ApplyInplaceTimeoutTests(unittest.TestCase):
+    """A hung ``git apply`` must not block the caller (subprocess-timeout)."""
+
+    def test_hung_git_apply_cannot_block_the_caller(self) -> None:
+        # The repair route reaches this via asyncio.to_thread(apply_inplace, ...). A child
+        # that never exits, and a grandchild that keeps the pipes open after the kill,
+        # used to hang that wait forever.
+        from app.repair import patch_applier
+
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        repo = root / "repo"
+        repo.mkdir()
+        (repo / "x.py").write_text("a\n")
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        pgid_file = root / "pgid"
+        git = bin_dir / "git"
+        git.write_text(
+            f"#!{sys.executable}\n"
+            "import os, signal, time\n"
+            "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+            "os.setpgrp()\n"
+            f"open({str(pgid_file)!r}, 'w').write(str(os.getpgrp()))\n"
+            "if os.fork() == 0:\n"
+            "    time.sleep(30)\n"
+            "    os._exit(0)\n"
+            "time.sleep(30)\n"
+        )
+        git.chmod(0o755)
+
+        def kill_leftovers() -> None:
+            if not pgid_file.exists():
+                return
+            try:
+                os.killpg(int(pgid_file.read_text().strip()), 9)
+            except OSError:
+                pass
+
+        self.addCleanup(kill_leftovers)
+
+        errors: list[BaseException] = []
+
+        def run() -> None:
+            try:
+                path = str(bin_dir) + os.pathsep + os.environ.get("PATH", "")
+                with patch.dict(os.environ, {"PATH": path}), patch.object(
+                    patch_applier, "_GIT_APPLY_TIMEOUT_S", 0.4, create=True
+                ):
+                    apply_inplace(repo, DIFF + "\n")
+            except BaseException as exc:  # captured for the asserting thread
+                errors.append(exc)
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        thread.join(5)
+        self.assertFalse(thread.is_alive(), "apply_inplace waited on a hung git apply with no bound")
+        self.assertTrue(errors, "a hung git apply should fail the apply")
+        self.assertIsInstance(errors[0], RuntimeError)
+        self.assertIn("timed out", str(errors[0]).lower())
 
 
 # ── audit URL policy (5ef6904310, 169d3e6421) ───────────────────────────────────
