@@ -114,6 +114,26 @@ def _redacted(url: str) -> str:
     return url
 
 
+class _UnavailableNonceStore:
+    """Stand-in when Redis was chosen but the client could not be constructed.
+
+    ``ping`` and ``claim_or_reject`` raise, so /health and signed requests fail closed
+    with 503 instead of the process dying at import.
+    """
+
+    def __init__(self, reason: BaseException):
+        self._reason = reason
+
+    def ping(self) -> None:
+        raise RuntimeError(f"nonce store unavailable: {self._reason}")
+
+    def claim_or_reject(self, nonce: str, ts: int) -> None:
+        raise RuntimeError(f"nonce store unavailable: {self._reason}")
+
+    def close(self) -> None:
+        return None
+
+
 def _build_nonce_store():
     """Select the nonce backend.
 
@@ -132,6 +152,7 @@ def _build_nonce_store():
     if not INGEST_REDIS_URL:
         raise RuntimeError("INGEST_REDIS_URL is required when INGEST_NONCE_STORE=redis")
 
+    store = None
     try:
         store = RedisNonceStore(
             RedisNonceStoreConfig(
@@ -145,10 +166,11 @@ def _build_nonce_store():
         return store, "redis"
     except Exception as e:
         if NONCE_ALLOW_SQLITE_FALLBACK:
-            try:
-                store.close()  # dropped for sqlite: don't keep its client and pool for the process's life
-            except Exception as close_err:
-                log.debug("ignored redis store close failure during sqlite fallback: %s", close_err)
+            if store is not None:
+                try:
+                    store.close()  # dropped for sqlite: don't keep its client and pool for the process's life
+                except Exception as close_err:
+                    log.debug("ignored redis store close failure during sqlite fallback: %s", close_err)
             log.error(
                 "nonce store: redis initialization/ping failed (%s); INGEST_NONCE_ALLOW_SQLITE_FALLBACK=1, so replay "
                 "protection is DOWNGRADED to this node's sqlite at %s (not shared between replicas) "
@@ -163,15 +185,9 @@ def _build_nonce_store():
             _redacted(INGEST_REDIS_URL),
             e,
         )
-        if 'store' in locals():
+        if store is not None:
             return store, "redis"
-        # If construction failed entirely and no fallback, re-raise or raise RuntimeError / Exception so process fails to start or fails closed correctly?
-        # Wait, if redis cannot be constructed and no fallback is allowed, what should happen?
-        # Let's re-raise or raise RuntimeError or return a broken store or raise `e`.
-        # Wait, the finding says: "If RedisNonceStore(...) or RedisNonceStoreConfig(...) raises during construction (for example, a malformed URL or invalid config value), the exception propagates and the process fails to start. That contradicts the documented behaviour, and it also skips the INGEST_NONCE_ALLOW_SQLITE_FALLBACK path entirely, so the operator's fallback setting is ignored for this failure class."
-        # So construction errors should be caught by the try block, exactly like ping() errors, and honor NONCE_ALLOW_SQLITE_FALLBACK!
-        # If fallback is NOT allowed, what should happen if store was never successfully created? If `store` is not created, `store, "redis"` cannot be returned without `store`. But wait, if redis is unreachable or config is invalid and fallback is false, what does ping() failure return? It returns `store, "redis"` (which will fail health/requests with 503). If construction failed, we don't have a `store` object to return for requests (or requests would error differently). But wait, does RedisNonceStore need to be instantiated or can we create a dummy / stub / or handle when store is not defined? Or does RedisNonceStore failure without fallback raise or return something? Wait, if store construction fails (e.g. invalid config/URL), can we raise or return a failing store / handle it? Wait, let's check what `RedisNonceStore` does or how other parts handle it.
-
+        return _UnavailableNonceStore(e), "redis-unavailable"
 
 
 _nonce_store, NONCE_BACKEND = _build_nonce_store()
@@ -276,9 +292,10 @@ class IngestDoc(BaseModel):
 @app.get("/health")
 def health():
     body: Dict[str, Any] = {"ok": True, "nonce_store": NONCE_BACKEND}
-    if isinstance(_nonce_store, RedisNonceStore):
+    ping = getattr(_nonce_store, "ping", None)
+    if callable(ping):
         try:
-            _nonce_store.ping()
+            ping()
         except Exception:
             # Not ready: every signed request would be refused, so keep it out of rotation.
             return JSONResponse({**body, "ok": False, "nonce_store_reachable": False}, status_code=503)
