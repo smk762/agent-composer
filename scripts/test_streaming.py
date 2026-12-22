@@ -98,6 +98,7 @@ def check_basic_streaming() -> bool:
             print("Streaming response:")
             accumulated = ""
             chunks_received = 0
+            done_seen = False
             
             for line in response:
                 line_str = line.decode('utf-8').strip()
@@ -109,6 +110,7 @@ def check_basic_streaming() -> bool:
                     
                     if data_str == '[DONE]':
                         print("\n[Stream complete]")
+                        done_seen = True
                         break
                     
                     try:
@@ -128,6 +130,9 @@ def check_basic_streaming() -> bool:
             print(f"\n✓ Received {chunks_received} content chunks")
             print(f"✓ Accumulated content: {len(accumulated)} chars")
             
+            if not done_seen:
+                print("FAIL: stream ended without [DONE]")
+                return False
             if chunks_received > 0:
                 print("OK: Streaming works!")
                 return True
