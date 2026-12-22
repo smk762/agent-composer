@@ -9,6 +9,7 @@ import logging
 import os
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
 from pathlib import Path
@@ -167,6 +168,7 @@ def _run_bounded(
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        start_new_session=True,
     )
     try:
         try:
@@ -188,11 +190,14 @@ def _run_bounded(
 
 
 def _kill_and_reap(proc: subprocess.Popen[str], timeout: float) -> None:
-    """SIGKILL *proc*, then wait — with a timeout — so the reap itself cannot hang."""
+    """SIGKILL *proc* and its process group, then wait — with a timeout — so the reap cannot hang."""
     try:
-        proc.kill()
+        os.killpg(proc.pid, signal.SIGKILL)
     except OSError:
-        pass
+        try:
+            proc.kill()
+        except OSError:
+            pass
     try:
         # Retry is safe after TimeoutExpired and drains pipes a grandchild may hold.
         proc.communicate(timeout=timeout)
@@ -200,7 +205,14 @@ def _kill_and_reap(proc: subprocess.Popen[str], timeout: float) -> None:
         try:
             proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
-            pass
+            log.error("git apply pid %s did not exit after kill; pipes will still be closed", proc.pid)
+    finally:
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
 
 
 def _check_writable(path: Path) -> None:
