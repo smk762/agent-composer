@@ -2684,7 +2684,7 @@ def pipeline_ui():
           }};
           while (true) {{
             const {{done, value}} = await reader.read();
-            if (stale()) {{ reader.cancel && reader.cancel(); return; }}
+            if (stale()) {{ if (reader.cancel) Promise.resolve(reader.cancel()).catch(() => {{}}); return; }}
             if (done) break;
             buf += dec.decode(value, {{stream:true}});
             const lines = buf.split("\\n"); buf = lines.pop();
@@ -3100,8 +3100,7 @@ def guard_ui():
           categories: data.categories || [],
           thinking: data.thinking || "",
           model: data.model,
-          elapsed_ms: data.elapsed_ms,
-          raw: data.raw
+          elapsed_ms: data.elapsed_ms
         });
         if (history.length > 20) history = history.slice(0, 20);
         saveHistory();
@@ -3110,9 +3109,12 @@ def guard_ui():
 
       // A full localStorage must not turn a finished check into "Request failed" (5efa8a3148): drop
       // the oldest entries until the list fits, so the list shown is the list stored.
+      // Strip sensitive raw/policy text before persisting to localStorage (7c0eb73b8a); in-memory
+      // recall during the current session still keeps the full entry.
       function saveHistory() {
         for (;;) {
-          try { localStorage.setItem("guard_history", JSON.stringify(history)); return; }
+          const persisted = history.map(({ raw, policy, ...rest }) => rest);
+          try { localStorage.setItem("guard_history", JSON.stringify(persisted)); return; }
           catch (e) {
             if (history.length <= 1) {
               try { localStorage.removeItem("guard_history"); } catch (_) {}
