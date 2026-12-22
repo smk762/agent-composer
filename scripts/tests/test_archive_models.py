@@ -32,13 +32,16 @@ class CatalogTests(unittest.TestCase):
 
     def test_vram_filter_keeps_a_24gb_card_and_names_unknowns(self) -> None:
         models = archive_models.load_catalog()
-        kept, unknown = archive_models.partition_vram(models, 24)
+        kept, unknown, over_budget = archive_models.partition_vram(models, 24)
         repos = {model["repo"] for model in kept}
         self.assertIn("Wan-AI/Wan2.2-TI2V-5B", repos)
         self.assertIn("openai/whisper-large-v3", repos)
         self.assertNotIn("Qwen/Qwen4-35B-A3B", repos)
         self.assertNotIn("moonshotai/Kimi-K3.1-Pro", repos)
         self.assertIn("tencent/Hy4", {model["repo"] for model in unknown})
+        # pack-agent-composer-1efa33bb72: over-budget models used to vanish from both lists.
+        self.assertEqual(len(kept) + len(unknown) + len(over_budget), len(models))
+        self.assertIn("Qwen/Qwen4-35B-A3B", {model["repo"] for model in over_budget})
 
     def test_measured_disk_is_multiple_terabytes(self) -> None:
         total, missing = archive_models.disk_gib(archive_models.load_catalog())
@@ -135,6 +138,60 @@ class GuardTests(unittest.TestCase):
 
     def test_vram_rejects_zero(self) -> None:
         self.assertEqual(archive_models.main(["--vram", "0"]), 2)
+
+    def test_record_rebuilds_index_when_it_is_not_an_object(self) -> None:
+        # pack-agent-composer-9dc865cda7: a JSON list or undecodable index used to crash _record.
+        import tempfile
+
+        model = {
+            "repo": "org/name",
+            "category": "text",
+            "tier": "practical",
+            "license": "Apache-2.0",
+            "why": "test",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp)
+            (dest / "index.json").write_text("[]\n", encoding="utf-8")
+            archive_models._record(dest, model, "huggingface_hub", "abc123")
+            loaded = __import__("json").loads((dest / "index.json").read_text(encoding="utf-8"))
+            self.assertEqual(loaded["models"][0]["repo"], "org/name")
+            (dest / "index.json").write_bytes(b"\xff\xfe not utf-8")
+            archive_models._record(dest, model, "huggingface_hub", "abc123")
+            loaded = __import__("json").loads((dest / "index.json").read_text(encoding="utf-8"))
+            self.assertEqual(loaded["models"][0]["revision"], "abc123")
+
+    def test_download_pins_the_revision_that_gets_recorded(self) -> None:
+        # pack-agent-composer-a1c4adc2ae: revision was resolved after the download.
+        import tempfile
+        from unittest import mock
+
+        model = {
+            "repo": "org/name",
+            "category": "text",
+            "tier": "practical",
+            "license": "Apache-2.0",
+            "why": "test",
+        }
+        seen: dict = {}
+
+        def fake_download(repo, folder, revision=None):
+            seen["revision"] = revision
+            folder.mkdir(parents=True, exist_ok=True)
+            return "huggingface_hub"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp)
+            with mock.patch.object(archive_models, "downloader", return_value="huggingface_hub"), \
+                    mock.patch.object(archive_models, "_revision", return_value="deadbeef"), \
+                    mock.patch.object(archive_models, "_download", side_effect=fake_download):
+                code = archive_models.archive_models([model], dest, dry_run=False)
+            self.assertEqual(code, 0)
+            self.assertEqual(seen["revision"], "deadbeef")
+            recorded = __import__("json").loads(
+                (archive_models.model_dir(dest, model) / "ARCHIVE.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(recorded["revision"], "deadbeef")
 
     def test_dotenv_does_not_override_or_return_the_secret(self) -> None:
         import os
