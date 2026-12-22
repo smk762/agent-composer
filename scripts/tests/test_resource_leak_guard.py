@@ -144,15 +144,42 @@ def _closes_on_every_path(fn: ast.AST, close: ast.Call, opened: ast.AST) -> bool
 _SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
 
 
+def _scope_headers(node: ast.AST) -> list[ast.AST]:
+    """Expressions on a nested def/lambda/class header evaluated in the enclosing scope."""
+    parts: list[ast.AST] = []
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        parts.extend(node.decorator_list)
+        if node.returns is not None:
+            parts.append(node.returns)
+        parts.extend(node.args.defaults)
+        parts.extend(d for d in node.args.kw_defaults if d is not None)
+        all_args = [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs]
+        if node.args.vararg is not None:
+            all_args.append(node.args.vararg)
+        if node.args.kwarg is not None:
+            all_args.append(node.args.kwarg)
+        parts.extend(a.annotation for a in all_args if a.annotation is not None)
+    elif isinstance(node, ast.Lambda):
+        parts.extend(node.args.defaults)
+        parts.extend(d for d in node.args.kw_defaults if d is not None)
+    elif isinstance(node, ast.ClassDef):
+        parts.extend(node.decorator_list)
+        parts.extend(node.bases)
+        parts.extend(kw.value for kw in node.keywords)
+    return parts
+
+
 def _own_nodes(fn: ast.AST):
-    """Every node in *fn*'s own scope: nested functions, lambdas and classes are theirs, not its.
-    Walking into them would check a closure's client once per enclosing function, and let a
-    ``return c`` inside a closure count as the outer function handing its client on."""
+    """Every node in *fn*'s own scope: nested function, lambda and class bodies are theirs, not
+    its, while their header expressions (decorators, defaults, bases, annotations) execute in
+    *fn*'s scope at definition time."""
     todo = list(ast.iter_child_nodes(fn))
     while todo:
         node = todo.pop()
         yield node
-        if not isinstance(node, _SCOPES):
+        if isinstance(node, _SCOPES):
+            todo.extend(_scope_headers(node))
+        else:
             todo.extend(ast.iter_child_nodes(node))
 
 
@@ -277,6 +304,25 @@ class ResourceLeakGuardTests(unittest.TestCase):
         found = violations(handed)
         self.assertEqual(len(found), 1, found)
         self.assertIn("in outer()", found[0])
+
+    def test_nested_scope_headers_belong_to_enclosing_scope(self) -> None:
+        # pack-agent-composer-a6e73ad3a1: decorators, defaults, and class bases run when the outer
+        # function defines the inner scope, so _own_nodes must visit them while skipping the inner body.
+        src = (
+            "def outer():\n"
+            "    @dec(in_dec)\n"
+            "    def inner(x=in_default, *, y=in_kwdefault) -> in_ret:\n"
+            "        in_body()\n"
+            "    class Local(in_base, k=in_kw):\n"
+            "        in_class_body()\n"
+            "    f = lambda a=in_lambda_default: in_lambda_body()\n"
+        )
+        fn = ast.parse(src).body[0]
+        names = {n.id for n in _own_nodes(fn) if isinstance(n, ast.Name)}
+        for expected in ("in_dec", "in_default", "in_kwdefault", "in_ret", "in_base", "in_kw", "in_lambda_default"):
+            self.assertIn(expected, names)
+        for excluded in ("in_body", "in_class_body", "in_lambda_body"):
+            self.assertNotIn(excluded, names)
 
     def test_services_close_their_clients(self) -> None:
         files = list(python_files(*SERVICE_DIRS))

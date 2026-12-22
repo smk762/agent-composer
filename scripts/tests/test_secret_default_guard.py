@@ -25,7 +25,10 @@ import unittest
 
 from _guard_scan import FIXTURES, MIN_REASON, REPO, compose_files, python_files
 
-_SECRET = re.compile(r"SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|CREDENTIAL", re.I)
+_SECRET = re.compile(
+    r"SECRET|TOKEN|PASSWORD|PASSWD|(?:API|ACCESS|PRIVATE|SIGNING|HMAC|WEBHOOK|ENCRYPTION|PEPPER|SALT)_?KEY|CREDENTIAL",
+    re.I,
+)
 _NOT_SECRET = re.compile(r"_(TTL|TTL_S|PREFIX|LEN|LENGTH|FILE|PATH|URL|HEADER|NAME|ID|BYTES|TIMEOUT|EXPIRY|EXPIRES)(_S)?$", re.I)
 _ENV_GET = {"os.getenv", "os.environ.get", "getenv", "environ.get"}
 _COMPOSE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*):?-([^}]*)\}")
@@ -87,6 +90,13 @@ class SecretDefaultGuardTests(unittest.TestCase):
             with self.subTest(read=read):
                 self.assertEqual(len(py_violations(f"import os\nX = {read}\n")), 1)
         self.assertEqual(py_violations('import os\nX = os.getenv("API_SECRET", default="")\n'), [])
+
+    def test_signing_hmac_and_encryption_key_names_are_flagged(self) -> None:
+        # pack-agent-composer-8fa2116f82: signing/HMAC/encryption/pepper key names must not default to literals.
+        for var in ("INGEST_HMAC_KEY", "SIGNING_KEY", "WEBHOOK_KEY", "ENCRYPTION_KEY", "PEPPER_KEY"):
+            with self.subTest(var=var):
+                self.assertEqual(len(py_violations(f'import os\nX = os.getenv("{var}", "dev-key")\n')), 1)
+                self.assertEqual(len(compose_violations(f"  - {var}=${{{var}:-dev-key}}\n")), 1)
 
     def test_the_marker_counts_on_any_line_of_the_call(self) -> None:
         # pack-agent-composer-5e7cd340f2: only the call's first line was searched.

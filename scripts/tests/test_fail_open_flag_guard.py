@@ -64,10 +64,35 @@ def _key(node: ast.AST, names: dict[str, str]) -> str | None:
 
 def _env_read(call: ast.Call) -> tuple[ast.AST, ast.AST] | None:
     """``(key, default)`` of an ``os.getenv``/``os.environ.get`` call that has a default."""
-    if not (ast.unparse(call.func) in _ENV_GET and call.args):
+    if ast.unparse(call.func) not in _ENV_GET:
         return None
-    defaults = call.args[1:2] + [kw.value for kw in call.keywords if kw.arg == "default"]
-    return (call.args[0], defaults[0]) if defaults else None
+    key: ast.AST | None = None
+    if call.args and not isinstance(call.args[0], ast.Starred):
+        key = call.args[0]
+    else:
+        key = next((kw.value for kw in call.keywords if kw.arg == "key"), None)
+    if key is None:
+        return None
+    defaults = [a for a in call.args[1:2] if not isinstance(a, ast.Starred)] + [
+        kw.value for kw in call.keywords if kw.arg == "default"
+    ]
+    return (key, defaults[0]) if defaults else None
+
+
+_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
+
+
+def _own_calls(fn: ast.AST):
+    """Yield ``ast.Call`` nodes belonging to *fn*'s own scope, without descending into nested
+    function, lambda, or class bodies."""
+    todo = list(ast.iter_child_nodes(fn))
+    while todo:
+        node = todo.pop()
+        if isinstance(node, _SCOPES):
+            continue
+        if isinstance(node, ast.Call):
+            yield node
+        todo.extend(ast.iter_child_nodes(node))
 
 
 _Spec = tuple[int, int | None, ast.AST | None, list[str], int]
@@ -90,8 +115,8 @@ def _wrappers(tree: ast.Module) -> tuple[dict[str, _Spec], set[int]]:
         kwonly = [a.arg for a in fn.args.kwonlyargs]
         defaults.update(zip(kwonly, fn.args.kw_defaults, strict=True))
         params += kwonly
-        for call in ast.walk(fn):
-            read = isinstance(call, ast.Call) and _env_read(call)
+        for call in _own_calls(fn):
+            read = _env_read(call)
             if not (read and isinstance(read[0], ast.Name) and read[0].id in params):
                 continue
             key, default = read
@@ -207,6 +232,31 @@ class FailOpenFlagGuardTests(unittest.TestCase):
         mixed = ('import os\n\ndef flag(name, *rest, default="1"):\n    return os.getenv(name, default)\n\n'
                  'X = flag("NO_AUTH", "0")\n')
         self.assertEqual(len(py_violations(mixed)), 1, py_violations(mixed))
+
+    def test_keyword_form_env_key_is_detected(self) -> None:
+        # pack-agent-composer-beda8d2778: os.getenv(key=..., default=...) was skipped when call.args was empty.
+        for src in (
+            'import os\nX = os.getenv(key="DEV_AUTH_BYPASS", default="1")\n',
+            'import os\nX = os.environ.get(key="SKIP_TLS", default="true")\n',
+        ):
+            with self.subTest(src=src):
+                self.assertEqual(len(py_violations(src)), 1, py_violations(src))
+        # Starred positional args must not crash or misread the key.
+        self.assertEqual(py_violations('import os\ndef f(args):\n    return os.getenv(*args, default="0")\n'), [])
+
+    def test_nested_function_env_read_is_not_attributed_to_enclosing_function(self) -> None:
+        # pack-agent-composer-954f261e7e: a read inside an inner def must not turn the outer def into a wrapper.
+        src = (
+            'import os\n\n'
+            'def outer(name):\n'
+            '    def inner(name):\n'
+            '        return os.getenv(name, "1")\n'
+            '    return inner\n\n'
+            'X = outer("DEV_AUTH_BYPASS")\n'
+        )
+        wrappers, _ = _wrappers(ast.parse(src))
+        self.assertNotIn("outer", wrappers)
+        self.assertIn("inner", wrappers)
 
     def test_repo_switches_default_off(self) -> None:
         found = []
