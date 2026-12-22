@@ -189,12 +189,23 @@ class ReplaceOnResendTests(unittest.TestCase):
         self.assertIn("infinity:some-other-model", str(cm.exception))
         self.assertEqual(self.points("b"), [])  # nothing was written
 
-    def test_unlabelled_legacy_points_are_accepted(self):
+    def test_unlabelled_legacy_points_are_accepted_when_lenient(self):
         self.ingest([{"id": "a", "text": "legacy"}])
         asyncio.run(self.q.delete_payload(COLL, keys=["embedder"], points=ip.qm.Filter()))
         ip._EMBEDDER_OK.clear()
-        self.ingest([{"id": "b", "text": "new"}])
+        with mock.patch.object(ip, "EMBEDDER_STRICT", False):
+            self.ingest([{"id": "b", "text": "new"}])
         self.assertEqual(len(self.points("b")), 1)
+
+    def test_unlabelled_legacy_points_are_refused_by_default(self):
+        # pack-agent-composer-2c82cd8914
+        self.ingest([{"id": "a", "text": "legacy"}])
+        asyncio.run(self.q.delete_payload(COLL, keys=["embedder"], points=ip.qm.Filter()))
+        ip._EMBEDDER_OK.clear()
+        with self.assertRaises(ip.EmbedderMismatchError) as cm:
+            self.ingest([{"id": "b", "text": "new"}])
+        self.assertIn("(unlabelled)", str(cm.exception))
+        self.assertEqual(self.points("b"), [])
 
     def test_delete_docs(self):
         self.ingest([{"id": "a", "text": "A" * 150}, {"id": "b", "text": "b"}])
