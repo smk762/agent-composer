@@ -26,6 +26,34 @@ SERVICES = {
 UID = "10001"
 
 
+_FROM_ARG = re.compile(r"^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?$")
+
+
+def _from_image_ref(args: str) -> str:
+    """The image token of a FROM argument list, skipping flags such as --platform."""
+    tokens = args.split()
+    while tokens and tokens[0].startswith("--"):
+        tokens.pop(0)
+    if len(tokens) >= 2 and tokens[-2].upper() == "AS":
+        tokens = tokens[:-2]
+    return tokens[0] if tokens else ""
+
+
+def _arg_defaults(text: str) -> dict[str, str]:
+    defaults: dict[str, str] = {}
+    for match in re.finditer(r"^ARG\s+([A-Za-z_][A-Za-z0-9_]*)=(\S+)", text, re.M | re.I):
+        defaults[match.group(1)] = match.group(2).strip("\"'")
+    return defaults
+
+
+def _resolve_from_image(image: str, defaults: dict[str, str]) -> str:
+    """ARG-substituted names are pinned only when the ARG default itself is pinned."""
+    match = _FROM_ARG.fullmatch(image)
+    if not match:
+        return image
+    return defaults.get(match.group(1), image)
+
+
 def _instructions(dockerfile: Path) -> list[tuple[str, str]]:
     """(INSTRUCTION, args) of the final build stage (after the last FROM: each FROM resets the
     user to root), with comments dropped and continuation lines joined. Comments go first, as
@@ -154,11 +182,14 @@ class DockerfileUserTests(unittest.TestCase):
         for context in SERVICES.values():
             with self.subTest(dockerfile=f"{context}/Dockerfile"):
                 text = (ROOT / context / "Dockerfile").read_text()
-                for image in re.findall(r"^FROM\s+(\S+)", text, re.M | re.I):
+                defaults = _arg_defaults(text)
+                for raw in re.findall(r"^FROM\s+(.+)$", text, re.M | re.I):
+                    image = _resolve_from_image(_from_image_ref(raw), defaults)
                     name, _, digest = image.partition("@")
                     tag = name.rsplit("/", 1)[-1].partition(":")[2]
                     with self.subTest(image=image):
                         # A digest is the strongest pin; without one, a tag other than latest.
+                        # A bare ARG with no default stays unpinned.
                         self.assertTrue(digest.startswith("sha256:") or (tag and tag != "latest"),
                                         "pin a version tag (or digest)")
 
@@ -171,6 +202,25 @@ class DockerfileUserTests(unittest.TestCase):
             with self.subTest(image=image), tempfile.TemporaryDirectory() as tmp:
                 (Path(tmp) / "ctx").mkdir()
                 (Path(tmp) / "ctx" / "Dockerfile").write_text(f"FROM {image}\nUSER app\nCMD x\n")
+                result = unittest.TestResult()
+                with mock.patch.dict(self.test_base_images_are_pinned.__func__.__globals__,
+                                     ROOT=Path(tmp), SERVICES={"svc": "ctx"}):
+                    DockerfileUserTests("test_base_images_are_pinned").run(result)
+                self.assertEqual(len(result.failures), failures, result.failures)
+
+    def test_pin_check_skips_from_flags_and_reads_arg_defaults(self) -> None:
+        # pack-agent-composer-e7847938ce: FROM --platform=... used to capture the flag as the image.
+        import tempfile
+        cases = {
+            "FROM --platform=$BUILDPLATFORM python:3.11-slim\nUSER app\nCMD x\n": 0,
+            "FROM --platform=linux/amd64 python:latest\nUSER app\nCMD x\n": 1,
+            "ARG BASE=python:3.12-slim\nFROM ${BASE}\nUSER app\nCMD x\n": 0,
+            "ARG BASE\nFROM ${BASE}\nUSER app\nCMD x\n": 1,
+        }
+        for dockerfile, failures in cases.items():
+            with self.subTest(dockerfile=dockerfile), tempfile.TemporaryDirectory() as tmp:
+                (Path(tmp) / "ctx").mkdir()
+                (Path(tmp) / "ctx" / "Dockerfile").write_text(dockerfile)
                 result = unittest.TestResult()
                 with mock.patch.dict(self.test_base_images_are_pinned.__func__.__globals__,
                                      ROOT=Path(tmp), SERVICES={"svc": "ctx"}):
