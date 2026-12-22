@@ -340,6 +340,32 @@ class GuardTests(unittest.TestCase):
             else:
                 os.environ["MODEL_ARCHIVE_DIR"] = previous_dest
 
+    def test_dotenv_strips_inline_comments_on_unquoted_values(self) -> None:
+        # pack-agent-composer-facf1229a0: KEY=secret # rotated kept the comment in the value.
+        import os
+        import tempfile
+
+        previous = {key: os.environ.get(key) for key in ("HF_TOKEN", "MODEL_ARCHIVE_DIR")}
+        os.environ.pop("HF_TOKEN", None)
+        os.environ.pop("MODEL_ARCHIVE_DIR", None)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / ".env"
+                path.write_text(
+                    'HF_TOKEN=secret # rotated 2024\nMODEL_ARCHIVE_DIR="/tmp/archive # keep"\n',
+                    encoding="utf-8",
+                )
+                applied = archive_models.load_dotenv(path)
+            self.assertEqual(applied, ["HF_TOKEN", "MODEL_ARCHIVE_DIR"])
+            self.assertEqual(os.environ["HF_TOKEN"], "secret")
+            self.assertEqual(os.environ["MODEL_ARCHIVE_DIR"], "/tmp/archive # keep")
+        finally:
+            for key, value in previous.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+
     def test_the_dotenv_test_passes_with_model_archive_dir_already_set(self) -> None:
         # pack-agent-composer-678aed5d47
         import os

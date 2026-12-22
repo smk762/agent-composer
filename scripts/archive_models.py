@@ -222,8 +222,15 @@ def load_dotenv(path: Path) -> list[str]:
         if key not in _DOTENV_KEYS or key in os.environ:
             continue
         value = value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in {'"', "'"}:
+        quoted = len(value) >= 2 and value[0] == value[-1] and value[0] in {'"', "'"}
+        if quoted:
             value = value[1:-1]
+        else:
+            # Unquoted values treat whitespace + '#' as an inline comment; '#' inside
+            # quotes stays part of the value (pack-agent-composer-facf1229a0).
+            comment = re.search(r"\s+#", value)
+            if comment:
+                value = value[: comment.start()].rstrip()
         if not value:
             continue
         os.environ[key] = value
