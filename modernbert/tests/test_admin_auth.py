@@ -13,7 +13,7 @@ from test_modernbert_packs import _import_main  # noqa: E402  (stubs torch when 
 
 
 class AdminAuthTests(unittest.IsolatedAsyncioTestCase):
-    async def _post(self, path: str, env: dict, headers: dict | None = None):
+    async def _request(self, method: str, path: str, env: dict, headers: dict | None = None, json=None):
         import httpx
 
         main = _import_main()
@@ -21,7 +21,13 @@ class AdminAuthTests(unittest.IsolatedAsyncioTestCase):
         with mock.patch.dict(os.environ, {**clean, **env}, clear=True):
             transport = httpx.ASGITransport(app=main.app)
             async with httpx.AsyncClient(transport=transport, base_url="http://mb") as client:
-                return await client.post(path, headers=headers or {})
+                return await client.request(method, path, headers=headers or {}, json=json)
+
+    async def _post(self, path: str, env: dict, headers: dict | None = None):
+        return await self._request("POST", path, env, headers=headers)
+
+    async def _put(self, path: str, env: dict, json=None, headers: dict | None = None):
+        return await self._request("PUT", path, env, headers=headers, json=json)
 
     async def test_unset_token_refuses_admin_posts(self):
         for env in ({}, {"ARGUS_ADMIN_TOKEN": ""}, {"ARGUS_ADMIN_TOKEN": "  "}):
@@ -50,6 +56,20 @@ class AdminAuthTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self._post(path, {})).status_code, 503, path)
             self.assertEqual((await self._post(path, env)).status_code, 401, path)
         ok = await self._post("/model/unload", env, {"Authorization": "Bearer s3cret"})
+        self.assertEqual(ok.status_code, 200)
+
+    async def test_put_labels_needs_the_admin_token(self):
+        main = _import_main()
+        payload = {"labels": ["joy", "sad"]}
+        self.assertEqual((await self._put("/labels", {}, json=payload)).status_code, 503)
+        env = {"ARGUS_ADMIN_TOKEN": "s3cret"}
+        self.assertEqual((await self._put("/labels", env, json=payload)).status_code, 401)
+        self.assertEqual(
+            (await self._put("/labels", env, json=payload, headers={"Authorization": "Bearer wrong"})).status_code,
+            401,
+        )
+        with mock.patch.object(main.classifier, "update_labels", new=mock.AsyncMock()):
+            ok = await self._put("/labels", env, json=payload, headers={"Authorization": "Bearer s3cret"})
         self.assertEqual(ok.status_code, 200)
 
 

@@ -33,7 +33,7 @@ def _env_flag(name: str, default: str = "0") -> bool:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     if not os.environ.get("ARGUS_ADMIN_TOKEN", "").strip():
-        logger.warning("ARGUS_ADMIN_TOKEN is unset: /admin/* and /model/{load,evict,unload} answer 503")
+        logger.warning("ARGUS_ADMIN_TOKEN is unset: /admin/*, /model/{load,evict,unload} and PUT /labels answer 503")
     if _env_flag("MODERNBERT_PRELOAD"):
         try:
             async with manager.use():
@@ -49,9 +49,9 @@ app = FastAPI(title="ModernBERT Classifier", lifespan=lifespan)
 
 
 def _require_admin(authorization: Optional[str] = Header(default=None)) -> None:
-    """``Authorization: Bearer <ARGUS_ADMIN_TOKEN>`` on /admin/* and /model/{load,evict,unload}
-    (rag-chat's pipeline proxy sends it). Fails closed: with no token set they answer 503,
-    with no opt-out (suite rule admin-fail-open); local dev sets a token."""
+    """``Authorization: Bearer <ARGUS_ADMIN_TOKEN>`` on /admin/*, /model/{load,evict,unload}, and
+    PUT /labels (rag-chat's pipeline proxy sends it). Fails closed: with no token set they answer
+    503, with no opt-out (suite rule admin-fail-open); local dev sets a token."""
     token = os.environ.get("ARGUS_ADMIN_TOKEN", "").strip()
     if not token:
         raise HTTPException(status_code=503, detail="ARGUS_ADMIN_TOKEN is unset; admin routes are disabled")
@@ -166,7 +166,7 @@ async def get_labels():
     return {"labels": classifier.labels}
 
 
-@app.put("/labels")
+@app.put("/labels", dependencies=[Depends(_require_admin)])
 async def update_labels(body: LabelUpdate):
     """Hot-swap the label set; re-embeds prototypes if model is resident."""
     await classifier.update_labels(body.labels)

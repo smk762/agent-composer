@@ -177,9 +177,10 @@ class LabelUpdate(BaseModel):
 
 @router.put("/labels", dependencies=[Depends(require_user)])
 async def update_labels(body: LabelUpdate):
+    headers = {"Authorization": f"Bearer {ARGUS_ADMIN_TOKEN}"} if ARGUS_ADMIN_TOKEN else {}
     try:
         async with httpx.AsyncClient(timeout=_TIMEOUT_INFER) as client:
-            r = await client.put(f"{MODERNBERT_URL}/labels", json=body.model_dump())
+            r = await client.put(f"{MODERNBERT_URL}/labels", json=body.model_dump(), headers=headers)
             r.raise_for_status()
             return r.json()
     except httpx.HTTPError as exc:
