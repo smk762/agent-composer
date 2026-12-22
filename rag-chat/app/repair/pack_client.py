@@ -19,7 +19,7 @@ from urllib.parse import quote, urlparse
 
 import httpx
 
-from app.repair.url_policy import audit_client
+from app.repair.url_policy import audit_auth_headers, audit_client
 
 log = logging.getLogger("rag-chat.repair")
 
@@ -313,7 +313,7 @@ async def report_pack_status(
     base = normalize_base_url(audit_api_base)
     if not base or not validate_pack_id(pack_id):
         return "invalid pack id or audit_api_base"
-    headers = {"X-API-Token": api_token} if api_token else {}
+    headers = audit_auth_headers(base, api_token)
     try:
         async with audit_client(timeout=httpx.Timeout(timeout_s)) as client:
             r = await client.post(
