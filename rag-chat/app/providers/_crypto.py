@@ -171,6 +171,8 @@ def _decrypt_v2(token: str) -> Optional[str]:
 def _b64_text(value: str) -> Optional[str]:
     """Decode a ``plain:``/legacy base64 value; None when it doesn't decode (never the raw
     stored value, which would be sent upstream as if it were the key)."""
+    if value.startswith(PLAIN_PREFIX):
+        value = value[len(PLAIN_PREFIX):]
     if not value or not _URLSAFE_B64_RE.fullmatch(value):
         log.error("A stored provider API key could not be decoded; re-save it")
         return None
