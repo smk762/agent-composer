@@ -365,6 +365,11 @@ def _revision(repo: str) -> str | None:
         return None
 
 
+# Ends a CLI download that hangs. The largest catalog repo is about 1.5 TB, which takes some 35 hours
+# at 100 Mbit/s, and a re-run resumes, so this is generous rather than tight.
+DOWNLOAD_TIMEOUT_S = 3 * 24 * 3600
+
+
 def _download(repo: str, folder: Path, revision: str | None = None) -> str:
     tool = downloader()
     if not tool:
@@ -384,7 +389,7 @@ def _download(repo: str, folder: Path, revision: str | None = None) -> str:
     cmd = [tool, "download", repo, "--local-dir", str(folder)]
     if revision:
         cmd.extend(["--revision", revision])
-    subprocess.run(cmd, check=True)
+    subprocess.run(cmd, check=True, timeout=DOWNLOAD_TIMEOUT_S)
     return tool
 
 
