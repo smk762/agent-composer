@@ -69,6 +69,8 @@ class CrossOriginRedirectTests(unittest.TestCase):
         return f"http://127.0.0.1:{server.server_address[1]}"
 
     def test_the_authorization_header_never_reaches_another_origin(self) -> None:
+        # pack-agent-composer-848f4996ff: follow the redirect so the other origin is actually
+        # reached; asserting a raw 302 never exercised the header check.
         _Recorder.seen = []
         other = self._serve(_Recorder)
 
@@ -85,8 +87,8 @@ class CrossOriginRedirectTests(unittest.TestCase):
         base = self._serve(_Away)
         with unittest.mock.patch.dict(os.environ, {"no_proxy": "*", "NO_PROXY": "*"}):
             status, _ = _load()._request(f"{base}/health", headers={"Authorization": "Bearer k"})
-        self.assertEqual(_Recorder.seen, [])
-        self.assertEqual(status, 302)
+        self.assertEqual(status, 200)
+        self.assertEqual(_Recorder.seen, [None])
 
 
 

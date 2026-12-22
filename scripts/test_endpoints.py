@@ -27,20 +27,27 @@ def _http_url(url: str) -> str:
 
 
 class _SameOriginRedirect(urllib.request.HTTPRedirectHandler):
-    """Follows a redirect only to the same scheme, host and port: urllib would otherwise send this
-    request's headers (Authorization) to whatever host the Location names (6c23642fb3). Anything
-    else is not followed, so the caller sees the 3xx itself."""
+    """Follows http(s) redirects. A redirect that leaves the request's scheme, host or port
+    drops Authorization (and any other credential header urllib would copy), so the API key
+    never reaches another origin (6c23642fb3, pack-agent-composer-848f4996ff)."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        old, new = urllib.parse.urlsplit(req.full_url), urllib.parse.urlsplit(newurl)
-        if (old.scheme, old.hostname, old.port) != (new.scheme, new.hostname, new.port):
+        dest = urllib.parse.urlsplit(newurl)
+        if dest.scheme not in ("http", "https"):
             return None
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is None:
+            return None
+        old = urllib.parse.urlsplit(req.full_url)
+        if (old.scheme, old.hostname, old.port) != (dest.scheme, dest.hostname, dest.port):
+            new.headers.pop("Authorization", None)
+            new.unredirected_hdrs.pop("Authorization", None)
+        return new
 
 
 def _http_opener() -> urllib.request.OpenerDirector:
     """urlopen's opener without the file:, ftp: and data: handlers, so a redirect can't leave http(s);
-    redirects stay on the request's own origin."""
+    a cross-origin redirect is followed only after Authorization is stripped."""
     opener = urllib.request.OpenerDirector()
     proxies = {k: v for k, v in urllib.request.getproxies().items() if k in ("http", "https")}
     for handler in (
