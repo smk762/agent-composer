@@ -90,6 +90,49 @@ class CrossOriginRedirectTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(_Recorder.seen, [None])
 
+    def test_all_credential_headers_are_stripped_on_cross_origin_redirect(self) -> None:
+        recorded: list[dict[str, str]] = []
+
+        class _HeaderRecorder(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                recorded.append({k.lower(): v for k, v in self.headers.items()})
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *args) -> None:
+                pass
+
+        other = self._serve(_HeaderRecorder)
+
+        class _Away(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                self.send_response(302)
+                self.send_header("Location", f"{other}/collect")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *args) -> None:
+                pass
+
+        base = self._serve(_Away)
+        sent = {
+            "Authorization": "Bearer k",
+            "X-API-Key": "secret-1",
+            "Api-Key": "secret-2",
+            "Cookie": "session=secret-3",
+            "X-API-Token": "secret-4",
+            "Accept": "application/json",
+        }
+        with unittest.mock.patch.dict(os.environ, {"no_proxy": "*", "NO_PROXY": "*"}):
+            status, _ = _load()._request(f"{base}/health", headers=sent)
+        self.assertEqual(status, 200)
+        self.assertEqual(len(recorded), 1)
+        seen = recorded[0]
+        for leaked in ("authorization", "x-api-key", "api-key", "cookie", "x-api-token"):
+            self.assertNotIn(leaked, seen)
+        self.assertEqual(seen.get("accept"), "application/json")
+
 
 
 if __name__ == "__main__":

@@ -222,9 +222,21 @@ def load_dotenv(path: Path) -> list[str]:
         if key not in _DOTENV_KEYS or key in os.environ:
             continue
         value = value.strip()
-        quoted = len(value) >= 2 and value[0] == value[-1] and value[0] in {'"', "'"}
-        if quoted:
-            value = value[1:-1]
+        if len(value) >= 2 and value[0] in {'"', "'"}:
+            quote = value[0]
+            close = value.find(quote, 1)
+            if close != -1:
+                trailing = value[close + 1 :].strip()
+                if not trailing or trailing.startswith("#"):
+                    value = value[1:close]
+                else:
+                    comment = re.search(r"\s+#", value)
+                    if comment:
+                        value = value[: comment.start()].rstrip()
+            else:
+                comment = re.search(r"\s+#", value)
+                if comment:
+                    value = value[: comment.start()].rstrip()
         else:
             # Unquoted values treat whitespace + '#' as an inline comment; '#' inside
             # quotes stays part of the value (pack-agent-composer-facf1229a0).
@@ -333,15 +345,23 @@ def _write_json(path: Path, payload: dict) -> None:
 
 def _load_index(dest: Path) -> dict:
     """index.json, or, when it can't be used, one rebuilt from the ARCHIVE.json files (the bad
-    file is kept as index.json.corrupt), so earlier archives never drop out of the index."""
+    file is kept as index.json.corrupt or index.json.corrupt.<n> without overwriting earlier
+    backups), so earlier archives never drop out of the index."""
     path = dest / "index.json"
     if not path.is_file():
         return {"models": []}
     loaded = _read_json(path)
     if isinstance(loaded, dict) and isinstance(loaded.get("models"), list):
         return loaded
-    backup = path.with_name("index.json.corrupt")
-    path.replace(backup)
+    n = 0
+    while True:
+        backup = path.with_name("index.json.corrupt" if n == 0 else f"index.json.corrupt.{n}")
+        try:
+            os.link(path, backup)
+            break
+        except FileExistsError:
+            n += 1
+    path.unlink()
     print(f"  {path} was unusable: kept as {backup.name}, rebuilt from the ARCHIVE.json files", file=sys.stderr)
     rows = [_read_json(sidecar) for sidecar in sorted(dest.glob("*/*/*/ARCHIVE.json"))]
     return {"models": [row for row in rows if isinstance(row, dict)]}

@@ -225,7 +225,20 @@ def _assignment_bindings(node: ast.AST) -> list[tuple[str, ast.AST]]:
     out: list[tuple[str, ast.AST]] = []
     for target in node.targets:
         if isinstance(target, (ast.Tuple, ast.List)) and isinstance(node.value, (ast.Tuple, ast.List)):
-            for elt, value in zip(target.elts, node.value.elts, strict=True):
+            t_elts, v_elts = target.elts, node.value.elts
+            t_starred = [i for i, e in enumerate(t_elts) if isinstance(e, ast.Starred)]
+            v_has_starred = any(isinstance(e, ast.Starred) for e in v_elts)
+            if not t_starred and not v_has_starred and len(t_elts) == len(v_elts):
+                pairs = list(zip(t_elts, v_elts, strict=True))
+            elif len(t_starred) == 1 and not v_has_starred and len(v_elts) >= len(t_elts) - 1:
+                idx = t_starred[0]
+                tail = len(t_elts) - idx - 1
+                pairs = list(zip(t_elts[:idx], v_elts[:idx], strict=True))
+                if tail > 0:
+                    pairs.extend(zip(t_elts[idx + 1 :], v_elts[len(v_elts) - tail :], strict=True))
+            else:
+                pairs = []
+            for elt, value in pairs:
                 name = _bound_name(elt)
                 if name:
                     out.append((name, value))
@@ -408,6 +421,24 @@ class ResourceLeakGuardTests(unittest.TestCase):
             result = unittest.TestResult()
             inner.run(result)
         self.assertEqual(len(result.failures), 1, result.failures or result.errors)
+
+    def test_starred_tuple_unpacking_does_not_crash(self) -> None:
+        lead = "import httpx\n\ndef f():\n    client, *rest = httpx.Client(), 1, 2\n    return client.get('u'), rest\n"
+        found = violations(lead)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("'client'", found[0])
+
+        trail = "import httpx\n\ndef f():\n    *head, client = 1, 2, httpx.Client()\n    return head, client.get('u')\n"
+        found = violations(trail)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("'client'", found[0])
+
+        for src in (
+            "def f(more):\n    a, b = 1, *more\n    return a, b\n",
+            "def f():\n    a, b = 1, 2, 3\n    return a, b\n",
+        ):
+            with self.subTest(src=src):
+                self.assertEqual(violations(src), [])
 
 
 if __name__ == "__main__":
