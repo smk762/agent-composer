@@ -33,6 +33,13 @@ jobs:
           --select T201,ASYNC210,ASYNC220,ASYNC221,ASYNC222,ASYNC230,ASYNC240,ASYNC250,ASYNC251
           --extend-exclude "**/tests/**"
 
+  suite-rules:
+    # argus-ci's suite rule catalogue. A hit not in .suite-rules-baseline.json fails, and on a PR
+    # the baseline may only shrink against the base branch's. The workflow and its catalogue are
+    # read at the pinned commit. Silence one hit with a reasoned `# nosemgrep: <id>` or
+    # `# noqa: <code>` on its line, never by growing the baseline.
+    uses: smk762/argus-ci/.github/workflows/suite-rules.yml@02cc7ae59c58c1136a4e460f4baca9957fd49ff2 # v1.4.0
+
   tests:
     # Unit tests per service, with the service's own pinned requirements on the same Python as its
     # image (python:3.12-slim), and on 3.13 ahead of it (validate_patch runs patches on 3.13).
