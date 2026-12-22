@@ -129,7 +129,7 @@ Composer runs no voice engines (#81, `voice.md`): argus-echo runs them from its 
 | `EMBED_MODEL` | `nomic-embed-text` | Text-path embedding model, always served by Ollama. rag-chat embeds queries with the same Ollama model, so set it identically in both services. (`EMBED_BACKEND` is retired: it is ignored, with a warning, if set to anything but `ollama`.) |
 | `EMBEDDER_CHECK_TTL_S` | `60` | rag-chat: how often the RAG collection's `embedder` labels are re-checked. rag-ingest: how long a passed check of a collection it writes to is trusted (a missing collection is never cached) |
 | `EMBED_TASK_PREFIXES` | `none` | Both services: `nomic` embeds chunks as `search_document: …` and queries as `search_query: …`. Changes the vector space, so migrate with `python -m app.reembed` rather than flipping it on a populated collection (see docs/api.md). |
-| `EMBEDDER_STRICT` | `0` | Both services: `1` treats points without an `embedder` label as a mismatch |
+| `EMBEDDER_STRICT` | `1` | Both services: `1` treats points without an `embedder` label as a mismatch. Set `0` only while migrating a collection written before labels existed |
 | `EMBED_MODEL_CODE` | `nomic-ai/CodeRankEmbed` | Code-path embedding model (also preloaded by the `infinity` service). rag-chat embeds repair code-search queries with it, so both services share it |
 | `EMBED_CODE_QUERY_PREFIX` | CodeRankEmbed's `Represent this query for searching relevant code: ` (empty for other models) | rag-chat: instruction prepended to code-search queries; stored code is unprefixed |
 | `HYBRID_SPARSE` | `0` | `1` adds a `bm25` sparse vector to code points |
