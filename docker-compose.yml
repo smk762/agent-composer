@@ -268,6 +268,9 @@ services:
       - DATABASE_URL=${DATABASE_URL:?set DATABASE_URL in .env (see .env.example)}
       - CHAT_HISTORY_MAX_MSGS=${CHAT_HISTORY_MAX_MSGS:-100}
       - DEV_AUTH_BYPASS=${DEV_AUTH_BYPASS:-0}
+      # The published bind, so startup can refuse DEV_AUTH_BYPASS on a LAN address.
+      - RAG_CHAT_BIND_IP=${RAG_CHAT_BIND_IP:-${BIND_ADDR:-127.0.0.1}}
+      - BIND_ADDR=${BIND_ADDR:-127.0.0.1}
       - DEV_DEFAULT_USER=${DEV_DEFAULT_USER:-dev@example.com}
       - DEV_AUTH_USERS=${DEV_AUTH_USERS:-}
       - CF_ACCESS_TEAM_DOMAIN=${CF_ACCESS_TEAM_DOMAIN:-}

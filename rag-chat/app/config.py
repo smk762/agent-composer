@@ -138,6 +138,30 @@ def _resolve_dev_bypass(requested: bool, team_domain: str, audience: str) -> boo
 DEV_AUTH_BYPASS = _resolve_dev_bypass(
     os.getenv("DEV_AUTH_BYPASS", "0") == "1", CF_ACCESS_TEAM_DOMAIN, CF_ACCESS_AUD
 )
+
+
+def _bind_is_loopback(host: str) -> bool:
+    value = (host or "").strip().lower().strip("[]")
+    return value in {"", "localhost", "::1"} or value.startswith("127.")
+
+
+def refuse_dev_bypass_on_lan_bind(
+    bypass: bool = DEV_AUTH_BYPASS,
+    bind: str | None = None,
+) -> None:
+    """DEV_AUTH_BYPASS authenticates anyone who can reach the port, so a published
+    non-loopback bind with the bypass on is refused at startup (pack-agent-composer-7cc2b4a4ac)."""
+    published = bind if bind is not None else (
+        os.getenv("RAG_CHAT_BIND_IP") or os.getenv("BIND_ADDR") or "127.0.0.1"
+    )
+    if bypass and not _bind_is_loopback(published):
+        raise RuntimeError(
+            "DEV_AUTH_BYPASS=1 is refused when rag-chat is published on "
+            f"{published!r}: bind loopback (RAG_CHAT_BIND_IP/BIND_ADDR) or turn the bypass off"
+        )
+
+
+
 CHAT_HISTORY_MAX_MSGS = int(os.getenv("CHAT_HISTORY_MAX_MSGS", "100"))
 OLLAMA_TIMEOUT = int(os.getenv("OLLAMA_TIMEOUT", "300"))
 OOM_WAIT_MAX_SECONDS = get_int("OOM_WAIT_MAX_SECONDS", 180)
