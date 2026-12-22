@@ -106,17 +106,22 @@ def _optional_number(value: object) -> float | None:
     return number
 
 
-def partition_vram(models: list[dict], max_vram: float) -> tuple[list[dict], list[dict]]:
-    """Split into models that fit, and models with no vram_gb."""
+def partition_vram(
+    models: list[dict], max_vram: float
+) -> tuple[list[dict], list[dict], list[dict]]:
+    """Split into models that fit, models with no vram_gb, and models over max_vram."""
     kept: list[dict] = []
     unknown: list[dict] = []
+    over_budget: list[dict] = []
     for model in models:
         vram = _optional_number(model.get("vram_gb"))
         if vram is None:
             unknown.append(model)
         elif vram <= max_vram:
             kept.append(model)
-    return kept, unknown
+        else:
+            over_budget.append(model)
+    return kept, unknown, over_budget
 
 
 def disk_gib(models: list[dict]) -> tuple[float, list[str]]:
@@ -315,10 +320,10 @@ def _record(dest: Path, model: dict, tool: str, revision: str | None) -> None:
     if index_path.is_file():
         try:
             loaded = json.loads(index_path.read_text(encoding="utf-8"))
-            if isinstance(loaded.get("models"), list):
-                index = loaded
-        except json.JSONDecodeError:
-            index = {"models": []}
+        except (OSError, UnicodeDecodeError, ValueError):
+            loaded = None
+        if isinstance(loaded, dict) and isinstance(loaded.get("models"), list):
+            index = loaded
     others = [row for row in index["models"] if row.get("repo") != model["repo"]]
     others.append(entry)
     index["models"] = others
@@ -338,7 +343,7 @@ def _revision(repo: str) -> str | None:
         return None
 
 
-def _download(repo: str, folder: Path) -> str:
+def _download(repo: str, folder: Path, revision: str | None = None) -> str:
     tool = downloader()
     if not tool:
         raise RuntimeError(
@@ -349,9 +354,14 @@ def _download(repo: str, folder: Path) -> str:
     if tool == "huggingface_hub":
         from huggingface_hub import snapshot_download
 
-        snapshot_download(repo_id=repo, local_dir=str(folder))
+        kwargs = {"repo_id": repo, "local_dir": str(folder)}
+        if revision:
+            kwargs["revision"] = revision
+        snapshot_download(**kwargs)
         return tool
     cmd = [tool, "download", repo, "--local-dir", str(folder)]
+    if revision:
+        cmd.extend(["--revision", revision])
     subprocess.run(cmd, check=True)
     return tool
 
@@ -374,8 +384,9 @@ def archive_models(models: list[dict], dest: Path, *, dry_run: bool) -> int:
             continue
         print(f"downloading {model['repo']} -> {folder}")
         try:
-            used = _download(model["repo"], folder)
-            _record(dest, model, used, _revision(model["repo"]))
+            revision = _revision(model["repo"])
+            used = _download(model["repo"], folder, revision)
+            _record(dest, model, used, revision)
         except Exception as exc:
             failures += 1
             print(f"  failed {model['repo']}: {exc}", file=sys.stderr)
@@ -459,7 +470,7 @@ def main(argv: list[str] | None = None) -> int:
 
     unknown_vram: list[dict] = []
     if max_vram is not None:
-        models, unknown_vram = partition_vram(models, max_vram)
+        models, unknown_vram, _over_budget = partition_vram(models, max_vram)
 
     if not args.download:
         print(f"Open-weight archive catalog ({CATALOG_PATH.name}), list only.")
@@ -484,7 +495,7 @@ def main(argv: list[str] | None = None) -> int:
         tiers = {"practical"}
     models = select_models(load_catalog(), tiers=tiers, categories=categories, repos=repos)
     if max_vram is not None:
-        models, unknown_vram = partition_vram(models, max_vram)
+        models, unknown_vram, _over_budget = partition_vram(models, max_vram)
         if unknown_vram:
             names = ", ".join(model["repo"] for model in unknown_vram)
             print(f"No vram_gb, left out: {names}", file=sys.stderr)
