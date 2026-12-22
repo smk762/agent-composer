@@ -17,3 +17,11 @@ class DevBypassLanBindTests(unittest.TestCase):
         self.assertIn("DEV_AUTH_BYPASS", str(cm.exception))
         with self.assertRaises(RuntimeError):
             refuse_dev_bypass_on_lan_bind(bypass=True, bind="192.168.1.10")
+
+    def test_empty_and_non_ip_127_binds_refuse_bypass(self) -> None:
+        for ok in ("::1", "[::1]", "127.0.0.2", "localhost"):
+            with self.subTest(ok=ok):
+                refuse_dev_bypass_on_lan_bind(bypass=True, bind=ok)
+        for bad in ("", "   ", "127.evil.com", "127.999.0.1"):
+            with self.subTest(bad=bad), self.assertRaises(RuntimeError):
+                refuse_dev_bypass_on_lan_bind(bypass=True, bind=bad)

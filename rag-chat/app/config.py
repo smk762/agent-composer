@@ -3,6 +3,7 @@ auth, media storage, ModernBERT/Infinity/Whisper URLs, audit API, and the TTS en
 registry (TTS_ENGINES, tts_engine_url(), tts_engine_chain()) with default/fallback engines.
 """
 
+import ipaddress
 import logging
 import os
 from datetime import timezone
@@ -142,7 +143,14 @@ DEV_AUTH_BYPASS = _resolve_dev_bypass(
 
 def _bind_is_loopback(host: str) -> bool:
     value = (host or "").strip().lower().strip("[]")
-    return value in {"", "localhost", "::1"} or value.startswith("127.")
+    if not value:
+        return False
+    if value == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(value).is_loopback
+    except ValueError:
+        return False
 
 
 def refuse_dev_bypass_on_lan_bind(
