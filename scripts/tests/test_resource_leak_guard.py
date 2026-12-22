@@ -205,6 +205,37 @@ def _released(fn: ast.AST, var: str, opened: ast.AST | None = None) -> bool:
     return False
 
 
+def _bound_name(target: ast.AST) -> str | None:
+    if isinstance(target, ast.Name):
+        return target.id
+    if isinstance(target, ast.Attribute):
+        return ast.unparse(target)
+    return None
+
+
+def _assignment_bindings(node: ast.AST) -> list[tuple[str, ast.AST]]:
+    """Local, annotated and attribute bindings of a client, including tuple unpacking."""
+    if isinstance(node, ast.AnnAssign):
+        if node.value is None:
+            return []
+        name = _bound_name(node.target)
+        return [(name, node.value)] if name else []
+    if not isinstance(node, ast.Assign):
+        return []
+    out: list[tuple[str, ast.AST]] = []
+    for target in node.targets:
+        if isinstance(target, (ast.Tuple, ast.List)) and isinstance(node.value, (ast.Tuple, ast.List)):
+            for elt, value in zip(target.elts, node.value.elts, strict=True):
+                name = _bound_name(elt)
+                if name:
+                    out.append((name, value))
+        else:
+            name = _bound_name(target)
+            if name:
+                out.append((name, node.value))
+    return out
+
+
 def violations(source: str, name: str = "<src>") -> list[str]:
     lines = source.splitlines()
     out = []
@@ -212,10 +243,15 @@ def violations(source: str, name: str = "<src>") -> list[str]:
         if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
         for node in _own_nodes(fn):
-            if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
-                cls = _client_class(node.value)
-                var = node.targets[0].id
-                if cls and not _released(fn, var, node) and not _MARK.search(lines[node.lineno - 1]):
+            for var, value in _assignment_bindings(node):
+                cls = _client_class(value)
+                if not cls:
+                    continue
+                # Storing the client on an object hands it on: the owner closes it later
+                # (guarded fixture Store.__init__). Locals and annotated locals still need a close.
+                if "." in var:
+                    continue
+                if not _released(fn, var, node) and not _MARK.search(lines[node.lineno - 1]):
                     out.append(f"{name}:{node.lineno}: {cls} bound to {var!r} in {fn.name}() is never closed")
     return out
 
@@ -226,6 +262,39 @@ class ResourceLeakGuardTests(unittest.TestCase):
 
     def test_silent_on_the_guarded_fixture(self) -> None:
         self.assertEqual(violations((FIXTURES / "resource_leak_guard" / "guarded.py").read_text(encoding="utf-8")), [])
+
+    def test_annotated_attribute_and_tuple_bindings_are_checked(self) -> None:
+        # pack-agent-composer-d30713970d: AnnAssign, attribute and tuple targets used to be skipped.
+        annotated = (
+            "import httpx\n\ndef f(u):\n"
+            "    c: httpx.Client = httpx.Client()\n"
+            "    return c.get(u)\n"
+        )
+        unpacked = (
+            "import httpx\n\ndef f(u):\n"
+            "    c, n = httpx.Client(), 1\n"
+            "    return c.get(u)\n"
+        )
+        for source in (annotated, unpacked):
+            with self.subTest(source=source):
+                found = violations(source)
+                self.assertEqual(len(found), 1, found)
+        # Attribute store hands the client to the object, same as the guarded fixture.
+        handed = (
+            "import httpx\n\ndef f(self, u):\n"
+            "    self._client = httpx.Client()\n"
+            "    return self._client.get(u)\n"
+        )
+        self.assertEqual(violations(handed), [])
+        closed = (
+            "import httpx\n\ndef f(u):\n"
+            "    c: httpx.Client = httpx.Client()\n"
+            "    try:\n"
+            "        return c.get(u)\n"
+            "    finally:\n"
+            "        c.close()\n"
+        )
+        self.assertEqual(violations(closed), [])
 
     # pack-agent-composer-57f194042d
     def test_a_close_on_only_some_paths_does_not_count(self) -> None:
