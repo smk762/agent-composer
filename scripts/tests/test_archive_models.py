@@ -271,6 +271,7 @@ class GuardTests(unittest.TestCase):
         previous = os.environ.get("HF_TOKEN")
         previous_dest = os.environ.get("MODEL_ARCHIVE_DIR")
         os.environ["HF_TOKEN"] = "already-set"
+        os.environ.pop("MODEL_ARCHIVE_DIR", None)  # set in the caller's shell, it would win over the file
         try:
             with tempfile.TemporaryDirectory() as tmp:
                 path = Path(tmp) / ".env"
@@ -288,6 +289,41 @@ class GuardTests(unittest.TestCase):
                 os.environ.pop("MODEL_ARCHIVE_DIR", None)
             else:
                 os.environ["MODEL_ARCHIVE_DIR"] = previous_dest
+
+    def test_the_dotenv_test_passes_with_model_archive_dir_already_set(self) -> None:
+        # pack-agent-composer-678aed5d47
+        import os
+        from unittest import mock
+
+        inner = GuardTests("test_dotenv_does_not_override_or_return_the_secret")
+        result = unittest.TestResult()
+        with mock.patch.dict(os.environ, {"MODEL_ARCHIVE_DIR": "/already/set"}):
+            inner.run(result)
+            self.assertEqual(os.environ["MODEL_ARCHIVE_DIR"], "/already/set")
+        self.assertTrue(result.wasSuccessful(), result.failures or result.errors)
+
+    def test_a_cli_download_that_hangs_is_ended(self) -> None:
+        # pack-agent-composer-66663063be: the CLI was waited on with no timeout.
+        import subprocess
+        import tempfile
+        from contextlib import redirect_stderr, redirect_stdout
+        from io import StringIO
+        from unittest import mock
+
+        def hangs(cmd, timeout=None, **kwargs):
+            if timeout is None:
+                self.fail("waited on with no timeout")
+            raise subprocess.TimeoutExpired(cmd, timeout)
+
+        model = archive_models.load_catalog()[0]
+        err = StringIO()
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(archive_models, "downloader", lambda: "hf"), \
+                mock.patch.object(archive_models.subprocess, "run", hangs), \
+                redirect_stdout(StringIO()), redirect_stderr(err):
+            code = archive_models.archive_models([model], Path(tmp), dry_run=False)
+            self.assertFalse((Path(tmp) / "index.json").exists())
+        self.assertEqual(code, 1)
+        self.assertIn("timed out", err.getvalue())
 
 
 if __name__ == "__main__":
