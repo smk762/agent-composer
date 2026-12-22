@@ -31,7 +31,8 @@ def _instructions(dockerfile: Path) -> list[tuple[str, str]]:
     user to root), with comments dropped and continuation lines joined. Comments go first, as
     Docker drops them: a comment's trailing backslash continues nothing."""
     lines = [line for line in dockerfile.read_text().splitlines() if not line.lstrip().startswith("#")]
-    text = re.sub(r"\\\n", " ", "\n".join(lines))
+    # Docker skips blank lines that follow a continuation backslash.
+    text = re.sub(r"\\\n(?:[ \t]*\n)*", " ", "\n".join(lines))
     out = []
     for line in text.splitlines():
         line = line.strip()
@@ -90,6 +91,7 @@ def _volume_entries(block: str) -> list[str | dict[str, str]]:
             raise AssertionError(f"unsupported volumes syntax: {line.strip()!r}")
         return [item.strip().strip("\"'") for item in flow.group(1).split(",") if item.strip()]
     indent, items = len(head.group(1)), []
+    item_depth: int | None = None
     for line in lines[i + 1:]:
         text = line.strip()
         if not text or text.startswith("#"):
@@ -98,7 +100,13 @@ def _volume_entries(block: str) -> list[str | dict[str, str]]:
         if depth < indent or (depth == indent and not text.startswith("-")):
             break  # the next key of the service
         if text.startswith("-"):
+            if item_depth is None:
+                item_depth = depth
+            if depth != item_depth:
+                continue  # nested sequence inside the current long-syntax entry
             text = text[1:].strip()
+            if text.startswith(("{", "[")):
+                raise AssertionError(f"unsupported volumes syntax: {line.strip()!r}")
             if re.match(r"^[A-Za-z_][\w-]*:(\s|$)", text):
                 items.append({})
             else:
@@ -176,6 +184,16 @@ class DockerfileUserTests(unittest.TestCase):
             path.write_text("FROM a AS build\nUSER app\nFROM b\n# note \\\nUSER root\nCMD x\n")
             self.assertEqual(_instructions(path), [("USER", "root"), ("CMD", "x")])
 
+    def test_blank_lines_inside_a_continuation_are_joined(self) -> None:
+        # pack-agent-composer-b6a784aa19: Docker skips empty lines after a trailing backslash.
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "Dockerfile"
+            path.write_text("FROM b\nRUN echo hi \\\n\nUSER app\nCMD x\n")
+            instructions = _instructions(path)
+            self.assertEqual([word for word, _ in instructions], ["RUN", "CMD"])
+            self.assertIn("USER app", instructions[0][1])
+
     def test_service_lookup_reads_only_the_services_section(self) -> None:
         # pack-agent-composer-0afa67b19f: a top-level volume named like a service shadowed it.
         compose = ("volumes:\n  rag-chat:\n    driver: local\n"
@@ -201,6 +219,30 @@ class DockerfileUserTests(unittest.TestCase):
         block = ('    volumes:\n      - rag-data:/data\n      - "q.store:/q"\n      - ./x:/x\n'
                  '      - type: volume\n        source: long_vol\n        target: /l\n')
         self.assertEqual(_named_volumes(block), {"rag-data", "q.store", "long_vol"})
+
+    def test_nested_sequence_inside_a_long_syntax_entry_is_not_a_volume(self) -> None:
+        # pack-agent-composer-894a4256c1: a nested `- rw` used to become its own volume item.
+        block = (
+            "    volumes:\n"
+            "      - type: bind\n"
+            "        source: ./data\n"
+            "        target: /data\n"
+            "        bind:\n"
+            "          options:\n"
+            "            - rw\n"
+        )
+        items = _volume_entries(block)
+        self.assertEqual(len(items), 1)
+        self.assertIsInstance(items[0], dict)
+        self.assertEqual(items[0]["type"], "bind")
+        self.assertEqual(items[0]["source"], "./data")
+        self.assertEqual(items[0]["target"], "/data")
+        self.assertNotIn("rw", items)
+
+    def test_flow_mapping_volume_item_fails_rather_than_read_as_a_path(self) -> None:
+        # pack-agent-composer-3e9d3640ae: `- {type: bind, ...}` used to be stored as a string.
+        with self.assertRaises(AssertionError):
+            _volume_entries("    volumes:\n      - {type: volume, source: v, target: /v}\n")
 
     def test_trailing_inline_comments_are_stripped_from_volume_entries(self) -> None:
         # pack-agent-composer-6a62a0eeda: inline comments must not pollute short- or long-syntax entries.
