@@ -14,9 +14,10 @@ import asyncio
 import hashlib
 import logging
 import secrets
+import time
 from datetime import datetime, timedelta
 from functools import lru_cache
-from typing import Optional
+from typing import Any, Optional
 
 import jwt
 from fastapi import Depends, HTTPException, Request
@@ -98,10 +99,38 @@ def _get_header(request: Request, name: str) -> Optional[str]:
 
 log = logging.getLogger("rag-chat.auth")
 
+_CERTS_TIMEOUT_S = 5
+_CERTS_RETRY_AFTER_S = 10
+
+
+class _AccessCertsClient(jwt.PyJWKClient):
+    """PyJWKClient that also waits ``_CERTS_RETRY_AFTER_S`` after a failed certs fetch.
+
+    PyJWT fetches while holding one lock per client, and its own cooldown starts only after a
+    successful fetch. With the endpoint down, every token with an unknown kid would wait out its
+    own timeout, one after another, holding up logins and the shared ``asyncio.to_thread`` pool.
+    """
+
+    _failed_at: Optional[float] = None
+
+    def fetch_data(self) -> Any:
+        if self._failed_at is not None and time.monotonic() - self._failed_at < _CERTS_RETRY_AFTER_S:
+            raise jwt.PyJWKClientConnectionError("the last Access certs fetch failed; not retrying yet")
+        try:
+            data = super().fetch_data()
+        except Exception:
+            self._failed_at = time.monotonic()
+            raise
+        self._failed_at = None
+        return data
+
+
 @lru_cache(maxsize=4)
 def _jwks_client(team_domain: str) -> jwt.PyJWKClient:
     # Caches the signing keys and refetches on an unknown kid (key rotation).
-    return jwt.PyJWKClient(f"https://{team_domain}/cdn-cgi/access/certs", cache_keys=True, lifespan=3600)
+    return _AccessCertsClient(
+        f"https://{team_domain}/cdn-cgi/access/certs", cache_keys=True, lifespan=3600, timeout=_CERTS_TIMEOUT_S
+    )
 
 
 def verify_access_jwt(token: str, *, team_domain: str, audience: str) -> str:
