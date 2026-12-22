@@ -1,5 +1,7 @@
 """Cloudflare Access identity comes only from a verified Access JWT. No network."""
 
+import io
+import json
 import time
 import unittest
 from unittest.mock import patch
@@ -134,6 +136,47 @@ class AccessAuthTest(unittest.TestCase):
                 client = TestClient(self.client.app, raise_server_exceptions=False)
                 r = client.get("/me", headers={"Cf-Access-Jwt-Assertion": _token()})
                 self.assertEqual(r.status_code, 401)
+
+
+class JwksFetchTest(unittest.TestCase):
+    """The real PyJWKClient behind the route; only its HTTP fetch is faked."""
+
+    def test_unknown_kids_do_not_each_fetch_the_certs(self) -> None:
+        # pack-agent-composer-fc5b3f1cde (CVE-2026-101917): anyone can send a token with a made-up
+        # kid, and each one used to cost a fetch of the team's certs.
+        certs = {"keys": [{**json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(_KEY.public_key())),
+                           "kid": "k1", "use": "sig", "alg": "RS256"}]}
+        fetched = []
+
+        def fake_open(opener, request, *args, **kwargs):
+            fetched.append(request.full_url)
+            return io.BytesIO(json.dumps(certs).encode())
+
+        async def no_db():
+            yield None
+
+        app = FastAPI()
+
+        @app.get("/me")
+        async def me(ctx=Depends(auth.require_user)):
+            return {"user": ctx.user_id}
+
+        app.dependency_overrides[get_db] = no_db
+        client = TestClient(app)
+        auth._jwks_client.cache_clear()
+        self.addCleanup(auth._jwks_client.cache_clear)
+        now = int(time.time())
+        claims = {"email": "alice@example.com", "aud": [AUD], "iss": f"https://{TEAM}", "iat": now, "exp": now + 300}
+        with patch.object(auth, "DEV_AUTH_BYPASS", False), patch.object(auth, "CF_ACCESS_TEAM_DOMAIN", TEAM), \
+                patch.object(auth, "CF_ACCESS_AUD", AUD), \
+                patch("urllib.request.OpenerDirector.open", fake_open):
+            for i in range(10):
+                token = jwt.encode(claims, _OTHER_KEY, algorithm="RS256", headers={"kid": f"made-up-{i}"})
+                self.assertEqual(client.get("/me", headers={"Cf-Access-Jwt-Assertion": token}).status_code, 401)
+            self.assertLessEqual(len(fetched), 2, f"{len(fetched)} fetches for 10 unknown kids")
+            # A token signed with a published key still gets in.
+            self.assertEqual(client.get("/me", headers={"Cf-Access-Jwt-Assertion": _token()}).json(),
+                             {"user": "alice@example.com"})
 
 
 class DevBypassWithAccessTest(unittest.TestCase):
