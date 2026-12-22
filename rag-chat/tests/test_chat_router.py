@@ -76,6 +76,13 @@ class FakeDB:
     async def merge(self, obj):
         return obj
 
+    async def get(self, model, ident):
+        if getattr(self, "missing", False):
+            return None
+        if self.conv is None:
+            self.conv = Conversation(id=ident, user_id="u1")
+        return self.conv
+
     async def __aenter__(self):
         return self
 
@@ -174,6 +181,17 @@ class StreamingChatTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events[-1], "data: [DONE]\n\n")
         self.assertIn("could not be saved", events[-2])
         self.assertNotIn("connection dropped", "".join(events))
+
+    async def test_a_deleted_conversation_is_not_reinserted_by_the_stream_save(self) -> None:
+        # pack-agent-composer-98f624fe2a: merge() of a detached row whose PK is gone INSERTs it.
+        self.save_db.missing = True
+        db = FakeDB()
+        resp = await self._start(db)
+        async for _ in resp.body_iterator:
+            pass
+        await self._settle()
+        self.assertEqual(self.save_db.messages(), [])
+        self.assertEqual(self.save_db.commits, 0)
 
     # pack-agent-composer-88b3b0aa73
     async def test_a_stream_that_fails_before_output_stores_no_empty_reply(self) -> None:

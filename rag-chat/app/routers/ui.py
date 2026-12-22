@@ -3028,7 +3028,7 @@ def guard_ui():
           const conv = getConversation();
           if (conv) body.conversation = conv;
           const policy = policyEl.value.trim();
-          if (policy) body.policy = policy;
+          if (policy && policy !== defaultPolicy.trim()) body.policy = policy;
 
           const r = await fetch("/api/guard/check", {
             method: "POST",
@@ -3186,13 +3186,13 @@ def guard_ui():
       });
 
       document.getElementById("resetPolicyBtn").addEventListener("click", () => {
-        policyEl.value = defaultPolicy;
+        policyEl.value = "";
       });
 
       fetch("/api/guard/policy").then(r => r.ok ? r.json() : null).then(data => {
         if (!data) return;
         defaultPolicy = data.policy || "";
-        if (!policyEl.value) policyEl.value = defaultPolicy;
+        if (!policyEl.value) policyEl.placeholder = defaultPolicy;
         if (data.thinking && thinkingEl.querySelector(`option[value="${data.thinking}"]`)) {
           thinkingEl.value = data.thinking;
         }

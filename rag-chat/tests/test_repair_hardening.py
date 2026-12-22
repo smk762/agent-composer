@@ -307,7 +307,13 @@ class ApplyInplaceTimeoutTests(unittest.TestCase):
             f"#!{sys.executable}\n"
             "import os, signal, time\n"
             "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
-            "os.setpgrp()\n"
+            # apply starts git in a new session, so this process is already a
+            # session leader and setpgrp() is EPERM; the recorded pgid is still
+            # the group the timeout kill must reach.
+            "try:\n"
+            "    os.setpgrp()\n"
+            "except OSError:\n"
+            "    pass\n"
             f"open({str(pgid_file)!r}, 'w').write(str(os.getpgrp()))\n"
             "if os.fork() == 0:\n"
             "    time.sleep(30)\n"

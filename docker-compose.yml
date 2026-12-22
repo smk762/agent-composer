@@ -174,7 +174,7 @@ services:
       - EMBED_MODEL=${EMBED_MODEL:-nomic-embed-text}
       # One setting for both services: rag-ingest prefixes chunks, rag-chat prefixes queries (#32).
       - EMBED_TASK_PREFIXES=${EMBED_TASK_PREFIXES:-none}
-      - EMBEDDER_STRICT=${EMBEDDER_STRICT:-0}
+      - EMBEDDER_STRICT=${EMBEDDER_STRICT:-1}
       - INGEST_CHUNK_SIZE=${INGEST_CHUNK_SIZE:-1000}
       - INGEST_CHUNK_OVERLAP=${INGEST_CHUNK_OVERLAP:-120}
       - INGEST_UPSERT_BATCH_SIZE=${INGEST_UPSERT_BATCH_SIZE:-64}
@@ -260,7 +260,7 @@ services:
       - EMBED_MODEL=${EMBED_MODEL:-nomic-embed-text}
       # One setting for both services: rag-ingest prefixes chunks, rag-chat prefixes queries (#32).
       - EMBED_TASK_PREFIXES=${EMBED_TASK_PREFIXES:-none}
-      - EMBEDDER_STRICT=${EMBEDDER_STRICT:-0}
+      - EMBEDDER_STRICT=${EMBEDDER_STRICT:-1}
       - RAG_ENABLED=${RAG_ENABLED:-1}
       - RAG_TOP_K=${RAG_TOP_K:-5}
       - RAG_MAX_CONTEXT_CHARS=${RAG_MAX_CONTEXT_CHARS:-4000}
@@ -268,6 +268,9 @@ services:
       - DATABASE_URL=${DATABASE_URL:?set DATABASE_URL in .env (see .env.example)}
       - CHAT_HISTORY_MAX_MSGS=${CHAT_HISTORY_MAX_MSGS:-100}
       - DEV_AUTH_BYPASS=${DEV_AUTH_BYPASS:-0}
+      # The published bind, so startup can refuse DEV_AUTH_BYPASS on a LAN address.
+      - RAG_CHAT_BIND_IP=${RAG_CHAT_BIND_IP:-${BIND_ADDR:-127.0.0.1}}
+      - BIND_ADDR=${BIND_ADDR:-127.0.0.1}
       - DEV_DEFAULT_USER=${DEV_DEFAULT_USER:-dev@example.com}
       - DEV_AUTH_USERS=${DEV_AUTH_USERS:-}
       - CF_ACCESS_TEAM_DOMAIN=${CF_ACCESS_TEAM_DOMAIN:-}

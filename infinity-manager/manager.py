@@ -59,6 +59,7 @@ app = FastAPI(title="Infinity Idle Manager")
 
 _lock = asyncio.Lock()
 _process: Optional[asyncio.subprocess.Process] = None
+_ready = False
 _last_used = 0.0
 _active_requests = 0
 # The loop holds tasks only weakly: keep the reaper referenced so it can't be collected.
@@ -88,26 +89,38 @@ async def _is_ready() -> bool:
 
 
 async def _start_locked() -> None:
-    global _process
-    if _process and _process.returncode is None:
+    global _process, _ready
+    if _running() and _ready:
         return
 
-    command = _base_command()
-    _process = await asyncio.create_subprocess_exec(
-        *command,
-        start_new_session=True,
-    )
+    if not _running():
+        _ready = False
+        command = _base_command()
+        _process = await asyncio.create_subprocess_exec(
+            *command,
+            start_new_session=True,
+        )
 
-    deadline = time.monotonic() + STARTUP_TIMEOUT_S
-    while time.monotonic() < deadline:
-        if _process.returncode is not None:
-            raise RuntimeError(f"Infinity exited during startup with code {_process.returncode}")
-        if await _is_ready():
-            return
-        await asyncio.sleep(1)
+    try:
+        deadline = time.monotonic() + STARTUP_TIMEOUT_S
+        while time.monotonic() < deadline:
+            if _process is None or _process.returncode is not None:
+                code = None if _process is None else _process.returncode
+                raise RuntimeError(f"Infinity exited during startup with code {code}")
+            if await _is_ready():
+                _ready = True
+                return
+            await asyncio.sleep(1)
 
-    await _stop_locked()
-    raise RuntimeError("Infinity did not become healthy before startup timeout")
+        await _stop_locked()
+        raise RuntimeError("Infinity did not become healthy before startup timeout")
+    except BaseException:
+        # A cancelled wait (client disconnect, shutdown) must not leave a live child
+        # that the next _start_locked treats as ready.
+        _ready = False
+        if _running():
+            await _stop_locked()
+        raise
 
 
 async def _ensure_started() -> None:
@@ -118,7 +131,8 @@ async def _ensure_started() -> None:
 
 
 async def _stop_locked() -> bool:
-    global _process
+    global _process, _ready
+    _ready = False
     if not _process or _process.returncode is not None:
         _process = None
         return False

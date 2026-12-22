@@ -417,13 +417,21 @@ async def _save_stream_turn_detached(conv: Conversation, user_msg: str,
 
     The save runs as a task that can outlive the request (a client disconnect cancels the
     generator, then FastAPI closes the request's ``get_db`` session), so it must not use
-    that session. ``merge`` loads the conversation into the new session and carries over
-    the fields this request changed on it (``model``).
+    that session. Load the live row rather than ``merge``: merge of a detached instance
+    whose primary key was deleted INSERTs it again (pack-agent-composer-98f624fe2a).
     """
     try:
         async with SessionLocal() as db:
-            return await _save_stream_turn(db, await db.merge(conv), user_msg, content, tool_calls)
-    except Exception as e:  # opening the session or the merge: logged like any persist error
+            live = conv
+            if conv.id is not None:
+                live = await db.get(Conversation, conv.id)
+                if live is None:
+                    log.info("chat: conversation %s was deleted; dropping stream save", conv.id)
+                    return False
+                if conv.model:
+                    live.model = conv.model
+            return await _save_stream_turn(db, live, user_msg, content, tool_calls)
+    except Exception as e:  # opening the session or the lookup: logged like any persist error
         log.error("chat: stream persist error: %s", e, exc_info=True)
         return False
 

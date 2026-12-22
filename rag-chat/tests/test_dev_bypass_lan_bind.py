@@ -1,0 +1,19 @@
+"""DEV_AUTH_BYPASS must not start when rag-chat is published off loopback."""
+
+import unittest
+
+from app.config import refuse_dev_bypass_on_lan_bind
+
+
+class DevBypassLanBindTests(unittest.TestCase):
+    def test_loopback_keeps_the_bypass(self) -> None:
+        refuse_dev_bypass_on_lan_bind(bypass=True, bind="127.0.0.1")
+        refuse_dev_bypass_on_lan_bind(bypass=True, bind="localhost")
+        refuse_dev_bypass_on_lan_bind(bypass=False, bind="0.0.0.0")
+
+    def test_a_lan_bind_refuses_the_bypass(self) -> None:
+        with self.assertRaises(RuntimeError) as cm:
+            refuse_dev_bypass_on_lan_bind(bypass=True, bind="0.0.0.0")
+        self.assertIn("DEV_AUTH_BYPASS", str(cm.exception))
+        with self.assertRaises(RuntimeError):
+            refuse_dev_bypass_on_lan_bind(bypass=True, bind="192.168.1.10")
