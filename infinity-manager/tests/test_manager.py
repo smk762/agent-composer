@@ -107,6 +107,25 @@ class ProxyEncodingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.upstream_seen, [])
         self.assertEqual(statuses, {raw: 404 for raw in spellings})
 
+    async def test_percent_encoded_admin_and_dot_segments_are_not_proxied(self):
+        spellings = (
+            b"/%61dmin",
+            b"/%61dmin/status",
+            b"/a/%2e%2e/admin",
+            b"/a/%2e%2e/admin/status",
+            b"/%2e/admin",
+            b"/%2561dmin",
+            b"/a/%252e%252e/admin",
+            b"/Admin/status",
+            b"/admin%2fstatus",
+        )
+        statuses = {raw: await self._raw_get(raw) for raw in spellings}
+        self.assertEqual(self.upstream_seen, [])
+        self.assertEqual(statuses, {raw: 404 for raw in spellings})
+        self.assertIsNone(manager._upstream_path("%61dmin"))
+        self.assertIsNone(manager._upstream_path("a/%2e%2e/admin"))
+        self.assertEqual(manager._upstream_path("v1/embeddings"), "v1/embeddings")
+
     async def test_catch_all_upstream_records_forwarded_requests(self):
         # The check above is only as good as the recorder: a proxied path must land in it.
         self.assertEqual(await self._raw_get(b"/models"), 200)
