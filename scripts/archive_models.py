@@ -28,13 +28,16 @@ repos and is never printed.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import importlib.util
 import json
+import math
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -104,7 +107,7 @@ def _optional_number(value: object) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     number = float(value)
-    if number < 0:
+    if not math.isfinite(number) or number < 0:
         return None
     return number
 
@@ -157,9 +160,11 @@ def detect_vram_gb() -> float | None:
         if not piece:
             continue
         try:
-            totals.append(float(piece))
+            val = float(piece)
         except ValueError:
             continue
+        if math.isfinite(val) and val > 0:
+            totals.append(val)
     if not totals:
         return None
     return max(totals) / 1024.0
@@ -305,7 +310,18 @@ def _print_disk(models: list[dict]) -> None:
 
 def _write_json(path: Path, payload: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    data = json.dumps(payload, indent=2) + "\n"
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(data)
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 
 def _load_index(dest: Path) -> dict:
@@ -345,12 +361,19 @@ def _record(dest: Path, model: dict, tool: str, revision: str | None) -> None:
     folder = model_dir(dest, model)
     _write_json(folder / "ARCHIVE.json", entry)
     index_path = dest / "index.json"
-    index = _load_index(dest)
-    others = [row for row in index["models"] if row.get("repo") != model["repo"]]
-    others.append(entry)
-    index["models"] = others
-    index["updated_at"] = entry["archived_at"]
-    _write_json(index_path, index)
+    dest.mkdir(parents=True, exist_ok=True)
+    lock_path = dest / ".index.lock"
+    with open(lock_path, "a+", encoding="utf-8") as lock_file:
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
+        try:
+            index = _load_index(dest)
+            others = [row for row in index["models"] if isinstance(row, dict) and row.get("repo") != model["repo"]]
+            others.append(entry)
+            index["models"] = others
+            index["updated_at"] = entry["archived_at"]
+            _write_json(index_path, index)
+        finally:
+            fcntl.flock(lock_file, fcntl.LOCK_UN)
 
 
 def _revision(repo: str) -> str | None:
@@ -478,7 +501,7 @@ def main(argv: list[str] | None = None) -> int:
             except ValueError:
                 print("--vram must be a number of GB above 0, or auto", file=sys.stderr)
                 return 2
-            if max_vram <= 0:
+            if not math.isfinite(max_vram) or max_vram <= 0:
                 print("--vram must be a number of GB above 0, or auto", file=sys.stderr)
                 return 2
     try:

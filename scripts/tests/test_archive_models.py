@@ -192,6 +192,56 @@ class GuardTests(unittest.TestCase):
     def test_vram_rejects_zero(self) -> None:
         self.assertEqual(archive_models.main(["--vram", "0"]), 2)
 
+    def test_optional_number_rejects_non_finite(self) -> None:
+        # pack-agent-composer-c731c6ac36: NaN and inf are not valid non-negative numbers.
+        for bad in (float("nan"), float("inf"), float("-inf")):
+            with self.subTest(value=bad):
+                self.assertIsNone(archive_models._optional_number(bad))
+
+    def test_vram_rejects_non_finite(self) -> None:
+        # pack-agent-composer-b73bf05840: --vram must reject nan/inf instead of silently breaking filter.
+        for bad in ("nan", "inf", "-inf", "NaN", "Infinity"):
+            with self.subTest(vram=bad):
+                self.assertEqual(archive_models.main([f"--vram={bad}"]), 2)
+
+    def test_record_serialises_concurrent_index_updates(self) -> None:
+        # pack-agent-composer-a04ae0e975: concurrent _record calls must not drop each other's entries.
+        import json
+        import tempfile
+        import threading
+        import time
+        from unittest import mock
+
+        first, second = archive_models.load_catalog()[:2]
+        orig_load = archive_models._load_index
+
+        def slow_load(dest: Path) -> dict:
+            data = orig_load(dest)
+            time.sleep(0.05)
+            return data
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp)
+            errors: list[BaseException] = []
+
+            def worker(model: dict) -> None:
+                try:
+                    archive_models._record(dest, model, "hf", None)
+                except BaseException as exc:
+                    errors.append(exc)
+
+            with mock.patch.object(archive_models, "_load_index", side_effect=slow_load):
+                t1 = threading.Thread(target=worker, args=(first,))
+                t2 = threading.Thread(target=worker, args=(second,))
+                t1.start()
+                t2.start()
+                t1.join()
+                t2.join()
+
+            self.assertEqual(errors, [])
+            index = json.loads((dest / "index.json").read_text(encoding="utf-8"))
+            self.assertEqual({row["repo"] for row in index["models"]}, {first["repo"], second["repo"]})
+
     def test_record_rebuilds_index_when_it_is_not_an_object(self) -> None:
         # pack-agent-composer-9dc865cda7: a JSON list or undecodable index used to crash _record.
         import tempfile
