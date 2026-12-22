@@ -2,6 +2,7 @@
 
 import importlib.util
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -65,14 +66,26 @@ class CatalogTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             archive_models.repo_parts("../secrets")
 
+    def test_repo_that_reads_as_a_cli_option_is_refused(self) -> None:
+        # pack-agent-composer-222f5fafb1: the id is a positional argument of the hf CLI.
+        for repo in ("--token=x/y", "-h/name", "org/na me", "org/name\n"):
+            with self.subTest(repo=repo), self.assertRaises(ValueError):
+                archive_models.repo_parts(repo)
+        self.assertEqual(archive_models.repo_parts("Wan-AI/Wan2.2-TI2V-5B"), ("Wan-AI", "Wan2.2-TI2V-5B"))
+
 
 class GuardTests(unittest.TestCase):
+    def _dest(self) -> Path:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        return Path(tmp.name) / "model-archive"
+
     def test_list_does_not_need_a_dest(self) -> None:
         self.assertEqual(archive_models.main([]), 0)
 
     def test_flagship_download_needs_allow_large(self) -> None:
         code = archive_models.main(
-            ["--download", "--tier", "flagship", "--dest", "/tmp/model-archive-test"]
+            ["--download", "--tier", "flagship", "--dest", str(self._dest())]
         )
         self.assertEqual(code, 2)
 
@@ -81,6 +94,7 @@ class GuardTests(unittest.TestCase):
         from contextlib import redirect_stdout
 
         buf = StringIO()
+        dest = self._dest()
         with redirect_stdout(buf):
             code = archive_models.main(
                 [
@@ -91,12 +105,12 @@ class GuardTests(unittest.TestCase):
                     "--repo",
                     "moonshotai/Kimi-K3.1-Pro",
                     "--dest",
-                    "/tmp/model-archive-test",
+                    str(dest),
                 ]
             )
         self.assertEqual(code, 0)
         self.assertIn("moonshotai/Kimi-K3.1-Pro", buf.getvalue())
-        self.assertFalse(Path("/tmp/model-archive-test/index.json").exists())
+        self.assertFalse((dest / "index.json").exists())
 
     def test_dest_inside_the_repo_is_refused(self) -> None:
         root = Path(__file__).resolve().parents[2]
@@ -110,7 +124,7 @@ class GuardTests(unittest.TestCase):
         from contextlib import redirect_stdout
 
         buf = StringIO()
-        dest = Path("/tmp/model-archive-test")
+        dest = self._dest()
         with redirect_stdout(buf):
             code = archive_models.main(
                 ["--download", "--dry-run", "--tier", "practical", "--dest", str(dest)]
@@ -120,6 +134,45 @@ class GuardTests(unittest.TestCase):
         self.assertIn("Qwen/Qwen3-ASR-1.7B", text)
         self.assertNotIn("moonshotai/Kimi-K3.1-Pro", text)
         self.assertFalse((dest / "index.json").exists())
+
+    def test_download_with_vram_and_no_tier_stays_practical(self) -> None:
+        # pack-agent-composer-d5f339f502: --vram used to switch the practical-only default off.
+        from io import StringIO
+        from contextlib import redirect_stderr, redirect_stdout
+
+        buf = StringIO()
+        with redirect_stdout(buf), redirect_stderr(StringIO()):
+            code = archive_models.main(
+                ["--download", "--dry-run", "--vram", "100000", "--dest", str(self._dest())]
+            )
+        self.assertEqual(code, 0)
+        self.assertIn("Qwen/Qwen3-ASR-1.7B", buf.getvalue())
+        self.assertNotIn("moonshotai/Kimi-K3.1-Pro", buf.getvalue())
+
+    def test_a_blank_filter_is_refused_not_ignored(self) -> None:
+        # pack-agent-composer-fd389fb298: a filter naming nothing used to select everything.
+        from io import StringIO
+        from contextlib import redirect_stderr, redirect_stdout
+
+        for args in (["--tier", ","], ["--category", " "], ["--vram", ""]):
+            err = StringIO()
+            with self.subTest(args=args), redirect_stdout(StringIO()), redirect_stderr(err):
+                self.assertEqual(archive_models.main(args), 2)
+            self.assertIn(args[0], err.getvalue())
+
+    def test_git_root_from_a_relative_path_below_the_root(self) -> None:
+        # pack-agent-composer-2d221dada3: Path(".").parents is empty.
+        import os
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root / ".git").mkdir()
+            (root / "a" / "b").mkdir(parents=True)
+            self.addCleanup(os.chdir, os.getcwd())
+            os.chdir(root / "a" / "b")
+            found = archive_models.git_root(Path("."))
+            os.chdir(root)
+        self.assertEqual(found, root)
 
     def test_vram_list_hides_models_that_do_not_fit(self) -> None:
         from io import StringIO
@@ -160,6 +213,24 @@ class GuardTests(unittest.TestCase):
             archive_models._record(dest, model, "huggingface_hub", "abc123")
             loaded = __import__("json").loads((dest / "index.json").read_text(encoding="utf-8"))
             self.assertEqual(loaded["models"][0]["revision"], "abc123")
+
+    def test_a_corrupt_index_keeps_the_earlier_entries(self) -> None:
+        # pack-agent-composer-56d52dde8b: an unparsable index was overwritten with one entry.
+        import json
+        from contextlib import redirect_stderr
+        from io import StringIO
+
+        dest = self._dest()
+        first, second = archive_models.load_catalog()[:2]
+        archive_models._record(dest, first, "hf", None)
+        (dest / "index.json").write_text('{"models": [', encoding="utf-8")
+        err = StringIO()
+        with redirect_stderr(err):
+            archive_models._record(dest, second, "hf", None)
+        index = json.loads((dest / "index.json").read_text(encoding="utf-8"))
+        self.assertEqual({row["repo"] for row in index["models"]}, {first["repo"], second["repo"]})
+        self.assertEqual((dest / "index.json.corrupt").read_text(encoding="utf-8"), '{"models": [')
+        self.assertIn("index.json.corrupt", err.getvalue())
 
     def test_download_pins_the_revision_that_gets_recorded(self) -> None:
         # pack-agent-composer-a1c4adc2ae: revision was resolved after the download.
