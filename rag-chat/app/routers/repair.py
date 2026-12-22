@@ -37,7 +37,7 @@ from app.repair.multi_model import repair_loop
 from app.repair.pack_client import fetch_pack_context, report_pack_status, resolve_repo
 from app.repair.patch_applier import apply_inplace, apply_to_temp
 from app.repair.code_search import code_query, fetch_code_snippets
-from app.repair.url_policy import audit_client, check_audit_url, check_resolved
+from app.repair.url_policy import audit_auth_headers, audit_client, check_audit_url, check_resolved
 
 log = logging.getLogger("rag-chat.repair")
 router = APIRouter(prefix="/api/repair", tags=["repair"])
@@ -422,7 +422,7 @@ async def _fetch_diff_from_branch(
             r = await client.post(
                 f"{audit_api_url.rstrip('/')}/audit/git/diff",
                 json={"repo": repo, "compare_branch": compare_branch},
-                headers={"X-API-Token": AUDIT_API_TOKEN} if AUDIT_API_TOKEN else {},
+                headers=audit_auth_headers(audit_api_url, AUDIT_API_TOKEN),
             )
     except httpx.ConnectError:
         return "", f"Audit API unreachable at {audit_api_url}."
@@ -523,7 +523,11 @@ async def _run_git_ops(
     error_parts: list[str] = []
     if not AUDIT_API_TOKEN:  # run_repair refuses this first; never call /audit/git/* unauthenticated
         return branch, commit_sha, push_url, "git ops skipped: AI_AUDIT_API_TOKEN is not set"
-    auth_headers = {"X-API-Token": AUDIT_API_TOKEN}
+    auth_headers = audit_auth_headers(audit_api_url, AUDIT_API_TOKEN)
+    if not auth_headers:
+        return branch, commit_sha, push_url, (
+            "git ops skipped: AI_AUDIT_API_TOKEN is not sent over plain HTTP to an unlisted host"
+        )
 
     try:
         async with audit_client(timeout=60) as client:

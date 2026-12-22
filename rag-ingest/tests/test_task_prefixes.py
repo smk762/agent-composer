@@ -164,8 +164,9 @@ class ReembedSyncTests(unittest.TestCase):
     def test_strict_ingest_refuses_unlabelled_points(self):
         asyncio.run(self.q.delete_payload(ip.QDRANT_COLLECTION, keys=["embedder"], points=ip.qm.Filter()))
         ip._EMBEDDER_OK.clear()
-        self.ingest([{"id": "d", "text": "lenient by default"}])
-        with mock.patch.object(ip, "EMBEDDER_STRICT", True), self.assertRaises(ip.EmbedderMismatchError) as cm:
+        with mock.patch.object(ip, "EMBEDDER_STRICT", False):
+            self.ingest([{"id": "d", "text": "lenient when strict is off"}])
+        with self.assertRaises(ip.EmbedderMismatchError) as cm:
             self.ingest([{"id": "e", "text": "strict"}])
         self.assertIn("(unlabelled)", str(cm.exception))
 

@@ -62,6 +62,44 @@ class UnreachableRedisTests(unittest.TestCase):
             self.main._build_nonce_store()
         close.assert_called_once()
 
+    def test_redis_construction_error_triggers_fallback_or_fail_closed(self) -> None:
+        with mock.patch("app.main.RedisNonceStore", side_effect=ValueError("bad config")), \
+                mock.patch.object(self.main, "NONCE_ALLOW_SQLITE_FALLBACK", True, create=True):
+            store, backend = self.main._build_nonce_store()
+            self.assertIsInstance(store, NonceStore)
+            self.assertEqual(backend, "sqlite-fallback")
+
+    def test_constructor_failure_without_fallback_fails_closed(self) -> None:
+        # pack-agent-composer-87e95858e6: RedisNonceStore() raising used to leave
+        # _build_nonce_store returning None, so startup unpacked a TypeError.
+        self._assert_constructor_failure_fails_closed("ctor-fail")
+
+    def test_redis_construction_error_without_fallback_fails_closed(self) -> None:
+        self._assert_constructor_failure_fails_closed("abc-ctor-fail")
+
+    def _assert_constructor_failure_fails_closed(self, nonce: str) -> None:
+        from fastapi import HTTPException
+        from fastapi.testclient import TestClient
+
+        with mock.patch("app.main.RedisNonceStore", side_effect=ValueError("bad redis url")), \
+                mock.patch.object(self.main, "NONCE_ALLOW_SQLITE_FALLBACK", False, create=True):
+            store, backend = self.main._build_nonce_store()
+        self.assertIsNotNone(store)
+        self.assertIsInstance(store, self.main._UnavailableNonceStore)
+        # Not a recoverable Redis client (that path stays "redis") and not a sqlite downgrade.
+        self.assertEqual(backend, "redis-unavailable")
+        ts, body = str(int(time.time())), b"{}"
+        with mock.patch.object(self.main, "_nonce_store", store), \
+                mock.patch.object(self.main, "NONCE_BACKEND", backend):
+            with self.assertRaises(HTTPException) as ctx:
+                self.main.verify_signature(ts, nonce, self.main.sign_body(ts, nonce, body), body)
+            self.assertEqual(ctx.exception.status_code, 503)
+            r = TestClient(self.main.app).get("/health")
+        self.assertEqual(r.status_code, 503)
+        self.assertFalse(r.json()["ok"])
+
+
+
 
 if __name__ == "__main__":
     unittest.main()

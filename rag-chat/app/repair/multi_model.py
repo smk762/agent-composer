@@ -16,15 +16,15 @@ from app.gpu_lease import OllamaLeaseUnavailable, ollama_lease
 from app.repair.context_builder import build_repair_context
 from app.repair.models import RepairIteration, RepairRequest
 from app.repair.patch_applier import extract_patch
-from app.repair.url_policy import audit_client
+from app.repair.url_policy import audit_auth_headers, audit_client
 
 # The audit API gates every non-GET route on this token. Without it each call got a 401, which
 # the "degrade gracefully" branches below counted as a pass.
 _AUTH_REFUSED = (401, 403)
 
 
-def _audit_headers() -> dict[str, str]:
-    return {"X-API-Token": AUDIT_API_TOKEN} if AUDIT_API_TOKEN else {}
+def _audit_headers(url: str) -> dict[str, str]:
+    return audit_auth_headers(url, AUDIT_API_TOKEN)
 
 
 def _refused(status: int) -> list[str]:
@@ -172,7 +172,7 @@ async def _validate_via_api(
             r = await client.post(
                 f"{audit_api_url.rstrip('/')}/audit/diff",
                 json={"repo": repo, "diff": patch},
-                headers=_audit_headers(),
+                headers=_audit_headers(audit_api_url),
             )
         if r.status_code in _AUTH_REFUSED:
             return False, _refused(r.status_code)
@@ -251,7 +251,7 @@ async def _validate_via_tests(
             r = await client.post(
                 f"{audit_api_url.rstrip('/')}/audit/validate_patch",
                 json={"repo": repo, "patch": patch, "timeout_s": timeout},
-                headers=_audit_headers(),
+                headers=_audit_headers(audit_api_url),
             )
         if r.status_code in _AUTH_REFUSED:
             return False, _refused(r.status_code)

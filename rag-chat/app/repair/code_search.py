@@ -44,7 +44,7 @@ _DEF_RE = re.compile(r"^[+-][ \t]*(?:export[ \t]+)?(?:async[ \t]+)?(?:def|class|
 _PATH_RE = re.compile(r"^(?:\+\+\+ b/|--- a/)(\S+)", re.M)
 _HUNK_CTX_RE = re.compile(r"^@@[^@\n]*@@[ \t]*(\S[^\n]*)$", re.M)
 _PACK_LOCATION_RE = re.compile(r"\*\*location:\*\*[ \t]*`([^`\n]+)`")
-_PACK_TITLE_RE = re.compile(r"^#+\s*Agent work pack[^\n]*?:\s*(.+)$|\*\*title:\*\*\s*(.+)$", re.M)
+_PACK_TITLE_RE = re.compile(r"^#+\s*Agent work pack[^\n]*?:[ \t]*(.+)$|\*\*title:\*\*[ \t]*(.+)$", re.M)
 
 
 @dataclass

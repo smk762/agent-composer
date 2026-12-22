@@ -88,7 +88,15 @@ def parse_allowlist(raw: str) -> frozenset:
             port = parts.port
         except ValueError:
             parts, port = None, None
-        if parts is None or not parts.hostname or parts.path or parts.username:
+        if (
+            parts is None
+            or not parts.hostname
+            or parts.path
+            or parts.username
+            or parts.query
+            or parts.fragment
+            or parts.netloc.endswith(":")
+        ):
             log.warning("AUDIT_API_ALLOWED_HOSTS: ignoring %r (expected host or host:port)", item)
             continue
         entries.add((parts.hostname, port))
@@ -279,3 +287,24 @@ def check_audit_url(url: str, field: str, *, allowlist: str, configured: Iterabl
         f"{field} host {host}:{port} is not allowed: use the configured audit API or add it to "
         f"AUDIT_API_ALLOWED_HOSTS on rag-chat"
     )
+
+
+def audit_auth_headers(url: str, token: str) -> dict[str, str]:
+    """``X-API-Token`` for *url*, or empty when the token must not travel in cleartext.
+
+    pack-agent-composer-328f04ad4f: the default audit URL is plain HTTP. The token is sent
+    only over HTTPS, to loopback, or to a host listed in ARGUS_PLAIN_HTTP_KEY_HOSTS.
+    """
+    if not token:
+        return {}
+    from argus_cortex.net import plaintext_credential_host
+
+    refused = plaintext_credential_host(url)
+    if refused is not None:
+        log.error(
+            "audit API token not sent to plain-http host %s; use https or list the host in "
+            "ARGUS_PLAIN_HTTP_KEY_HOSTS",
+            refused,
+        )
+        return {}
+    return {"X-API-Token": token}

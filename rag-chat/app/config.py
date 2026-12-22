@@ -11,9 +11,24 @@ from urllib.parse import urlsplit
 
 from argus_cortex.settings import get_int
 
-LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
+_RAW_LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO")
+_UPPER_LOG_LEVEL = _RAW_LOG_LEVEL.strip().upper()
+_VALID_LOG_LEVELS = (
+    logging.getLevelNamesMapping()
+    if hasattr(logging, "getLevelNamesMapping")
+    else getattr(logging, "_nameToLevel", {})
+)
+if _UPPER_LOG_LEVEL in _VALID_LOG_LEVELS:
+    LOG_LEVEL = _UPPER_LOG_LEVEL
+    _LOG_LEVEL_INVALID = False
+else:
+    LOG_LEVEL = "INFO"
+    _LOG_LEVEL_INVALID = True
+
 logging.basicConfig(level=LOG_LEVEL, format="%(asctime)s %(levelname)-5s [%(name)s] %(message)s")
 log = logging.getLogger("rag-chat")
+if _LOG_LEVEL_INVALID:
+    log.warning("LOG_LEVEL=%r is not a valid log level; falling back to INFO", _RAW_LOG_LEVEL)
 for _quiet in ("aiosqlite", "sqlalchemy.engine", "httpcore", "httpx", "hpack"):
     logging.getLogger(_quiet).setLevel(logging.WARNING)
 
@@ -80,7 +95,7 @@ _DEFAULT_CODE_QUERY_PREFIX = (
 )
 CODE_QUERY_PREFIX = os.getenv("EMBED_CODE_QUERY_PREFIX", _DEFAULT_CODE_QUERY_PREFIX)
 # Strict: unlabelled points (written before labels existed) count as a mismatch too.
-EMBEDDER_STRICT = os.getenv("EMBEDDER_STRICT", "0").strip().lower() in ("1", "true", "yes")
+EMBEDDER_STRICT = os.getenv("EMBEDDER_STRICT", "1").strip().lower() in ("1", "true", "yes")
 RAG_ENABLED = os.getenv("RAG_ENABLED", "1").strip().lower() in ("1", "true", "yes", "on")
 RAG_TOP_K = int(os.getenv("RAG_TOP_K", "5"))
 RAG_MAX_CONTEXT_CHARS = int(os.getenv("RAG_MAX_CONTEXT_CHARS", "4000"))
@@ -123,6 +138,30 @@ def _resolve_dev_bypass(requested: bool, team_domain: str, audience: str) -> boo
 DEV_AUTH_BYPASS = _resolve_dev_bypass(
     os.getenv("DEV_AUTH_BYPASS", "0") == "1", CF_ACCESS_TEAM_DOMAIN, CF_ACCESS_AUD
 )
+
+
+def _bind_is_loopback(host: str) -> bool:
+    value = (host or "").strip().lower().strip("[]")
+    return value in {"", "localhost", "::1"} or value.startswith("127.")
+
+
+def refuse_dev_bypass_on_lan_bind(
+    bypass: bool = DEV_AUTH_BYPASS,
+    bind: str | None = None,
+) -> None:
+    """DEV_AUTH_BYPASS authenticates anyone who can reach the port, so a published
+    non-loopback bind with the bypass on is refused at startup (pack-agent-composer-7cc2b4a4ac)."""
+    published = bind if bind is not None else (
+        os.getenv("RAG_CHAT_BIND_IP") or os.getenv("BIND_ADDR") or "127.0.0.1"
+    )
+    if bypass and not _bind_is_loopback(published):
+        raise RuntimeError(
+            "DEV_AUTH_BYPASS=1 is refused when rag-chat is published on "
+            f"{published!r}: bind loopback (RAG_CHAT_BIND_IP/BIND_ADDR) or turn the bypass off"
+        )
+
+
+
 CHAT_HISTORY_MAX_MSGS = int(os.getenv("CHAT_HISTORY_MAX_MSGS", "100"))
 OLLAMA_TIMEOUT = int(os.getenv("OLLAMA_TIMEOUT", "300"))
 OOM_WAIT_MAX_SECONDS = get_int("OOM_WAIT_MAX_SECONDS", 180)

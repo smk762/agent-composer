@@ -10,7 +10,10 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-os.environ.setdefault("INGEST_NONCE_DB", os.path.join(tempfile.mkdtemp(prefix="ingest-test-"), "nonces.db"))
+_NONCE_TEMP_DIR = tempfile.TemporaryDirectory(prefix="ingest-test-")
+os.environ["INGEST_NONCE_DB"] = os.path.join(_NONCE_TEMP_DIR.name, "nonces.db")
+import atexit
+atexit.register(_NONCE_TEMP_DIR.cleanup)
 
 from qdrant_client import AsyncQdrantClient
 

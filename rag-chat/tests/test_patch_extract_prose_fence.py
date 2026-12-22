@@ -6,6 +6,7 @@ wrap a diff in this prose assume that does not happen.
 """
 
 import unittest
+from unittest.mock import patch
 
 import conftest  # noqa: F401  hypothesis profiles (unittest does not load conftest.py itself)
 from hypothesis import HealthCheck, find, settings
@@ -31,20 +32,34 @@ OFFENDERS = [
 ]
 
 
+def _has_physical_fence(text: str) -> bool:
+    return any(line.lstrip().startswith("```") for line in text.splitlines())
+
+
 class ProseFenceContract(unittest.TestCase):
     def test_joined_prose_has_no_physical_fence_line(self) -> None:
+        # pack-agent-composer-7931fa59aa: an empty OFFENDERS list or a strategy that cannot
+        # produce a value must fail the test, not return as if the contract held. A known
+        # fence line is the positive control that the predicate can still see one.
+        self.assertTrue(OFFENDERS)
+        self.assertTrue(_has_physical_fence("see\n```diff"))
         try:
             bad = find(
                 _prose(st.sampled_from(OFFENDERS)),
-                lambda text: any(line.lstrip().startswith("```") for line in text.splitlines()),
+                _has_physical_fence,
                 settings=settings(
-                    max_examples=50,
+                    max_examples=200,
                     database=None,
                     deadline=None,
                     derandomize=True,
                     suppress_health_check=[HealthCheck.filter_too_much, HealthCheck.too_slow],
                 ),
             )
-        except (NoSuchExample, Unsatisfiable):
+        except NoSuchExample:
             return
         self.fail(f"prose contained a fence line: {bad!r}")
+
+    def test_unsatisfiable_strategy_is_not_treated_as_success(self) -> None:
+        with patch(__name__ + ".find", side_effect=Unsatisfiable):
+            with self.assertRaises(Unsatisfiable):
+                self.test_joined_prose_has_no_physical_fence_line()

@@ -122,14 +122,20 @@ class StaleStageReplyTests(unittest.TestCase):
           document.getElementById("msgInput").value = "a message";
           let p = runClassify(); await release("classify"); await p;
           document.getElementById("msgInput").value = "  ";
-          p = runAll(); for (let k = 0; k < 10; k++) await tick();
+          p = runAll(); await p;
           const requested = held.map(h => h.stage);
-          process.stdout.write(JSON.stringify({ requested, message: (_runData.inputs || {}).message || null }));
+          const message = (_runData.inputs || {}).message || null;
+          document.getElementById("msgInput").value = "a message";
+          const control = runAll(); await tick();
+          const controlRequested = held.map(h => h.stage);
+          process.stdout.write(JSON.stringify({ requested, message, controlRequested }));
         })();
         """
         out = subprocess.run(["node", "-e", self._page_script() + scenario], capture_output=True, text=True, timeout=30)
         self.assertEqual(out.returncode, 0, out.stderr)
-        self.assertEqual(json.loads(out.stdout), {"requested": [], "message": "a message"})
+        self.assertEqual(json.loads(out.stdout), {
+            "requested": [], "message": "a message", "controlRequested": ["classify"],
+        })
 
     @unittest.skipUnless(shutil.which("node"), "node not installed")
     def test_release_throws_when_stage_is_not_in_flight(self) -> None:

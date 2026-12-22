@@ -104,13 +104,18 @@ async def stream_ollama_chat(
                 except json.JSONDecodeError:
                     continue
 
+                if not isinstance(chunk_data, dict):
+                    continue
+
                 # Ollama can answer 200 and then report a failure (OOM, unload, context overflow)
                 # as an {"error": ...} line: surface it rather than ending as a normal completion.
-                if isinstance(chunk_data, dict) and chunk_data.get("error"):
+                if chunk_data.get("error"):
                     log.error("ollama error mid-stream: %s", str(chunk_data["error"])[:500])
                     raise StreamError("upstream model error mid-stream")
 
-                message = chunk_data.get("message", {})
+                message = chunk_data.get("message")
+                if not isinstance(message, dict):
+                    message = {}
                 content = message.get("content")
                 tool_calls = message.get("tool_calls")
                 done = chunk_data.get("done", False)

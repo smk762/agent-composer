@@ -67,6 +67,21 @@ class ComposeGuardTests(unittest.TestCase):
         inline = [line for line in env.splitlines() if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=[^\n]*\s#", line)]
         self.assertEqual(inline, [])
 
+    def test_plain_http_audit_host_is_listed_for_the_token(self) -> None:
+        # pack-agent-composer-328f04ad4f: the default audit URL is plain HTTP, so the
+        # compose default must list that host before the token may be sent.
+        self.assertIn("AUDIT_API_URL=${AUDIT_API_URL:-http://host.docker.internal:8765}", COMPOSE)
+        self.assertIn(
+            "ARGUS_PLAIN_HTTP_KEY_HOSTS=${ARGUS_PLAIN_HTTP_KEY_HOSTS:-host.docker.internal}",
+            COMPOSE,
+        )
+
+
+    def test_rag_chat_sees_its_published_bind(self) -> None:
+        # pack-agent-composer-7cc2b4a4ac: the container must know the host bind so it can
+        # refuse DEV_AUTH_BYPASS when that bind is not loopback.
+        self.assertIn("RAG_CHAT_BIND_IP=${RAG_CHAT_BIND_IP:-${BIND_ADDR:-127.0.0.1}}", COMPOSE)
+
     def test_ollama_port_ignores_bind_addr(self) -> None:
         ports = re.findall(r'^\s*-\s*"([^"]*):11434"$', COMPOSE, re.M)
         self.assertEqual(ports, ["${OLLAMA_BIND_IP:-127.0.0.1}:${OLLAMA_PORT:-11434}"])

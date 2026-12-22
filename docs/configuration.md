@@ -9,7 +9,7 @@ Every service reads its settings from environment variables, which compose passe
 | `INGEST_SHARED_SECRET` | rag-ingest | (none; compose refuses to start) | **Required**, at least 16 characters not counting surrounding whitespace (use `openssl rand -hex 32`). HMAC signing key (`sha256(secret)`); the Fernet envelope key is derived from it separately with HKDF-SHA256 (`info=rag-ingest/envelope-fernet/v1`), so the two keys never share bytes. |
 | `INGEST_REQUIRE_ENCRYPTION` | rag-ingest | `0` | `1` requires a Fernet envelope `{"token": …}` on `/ingest` (younger than `INGEST_MAX_SKEW_S`). Opt-in by design: HMAC authenticates the body but gives no confidentiality, so with `0` ingested text is readable on the path unless the transport is TLS (Cloudflare) or a trusted LAN. |
 | `INGEST_MAX_SKEW_S` | rag-ingest | `300` | Accepted clock skew for `X-Timestamp` |
-| `DEV_AUTH_BYPASS` | rag-chat | `0` | **`1` disables authentication.** Every request is accepted as `DEV_DEFAULT_USER`, or as an `X-Dev-User` listed in `DEV_AUTH_USERS` (any other `X-Dev-User` is a 403). Local development only; rag-chat logs a warning at startup when it is on. Ignored (an error is logged) when `CF_ACCESS_TEAM_DOMAIN` or `CF_ACCESS_AUD` is set. |
+| `DEV_AUTH_BYPASS` | rag-chat | `0` | **`1` disables authentication.** Every request is accepted as `DEV_DEFAULT_USER`, or as an `X-Dev-User` listed in `DEV_AUTH_USERS` (any other `X-Dev-User` is a 403). Local development only; rag-chat logs a warning at startup when it is on. Ignored (an error is logged) when `CF_ACCESS_TEAM_DOMAIN` or `CF_ACCESS_AUD` is set. Startup fails when it is on and `RAG_CHAT_BIND_IP` / `BIND_ADDR` is not loopback. |
 | `CF_ACCESS_TEAM_DOMAIN` | rag-chat | (empty) | Cloudflare Access team domain (e.g. `myteam.cloudflareaccess.com`). With `CF_ACCESS_AUD`, enables Access identity: the Access JWT is verified against this team's certs. Empty = Access tokens refused. |
 | `CF_ACCESS_AUD` | rag-chat | (empty) | Application Audience (AUD) tag of the Access app; the JWT's `aud` must contain it. |
 | `DEV_DEFAULT_USER` | rag-chat | `dev@example.com` | User id when bypassing auth without `X-Dev-User` |
@@ -129,7 +129,7 @@ Composer runs no voice engines (#81, `voice.md`): argus-echo runs them from its 
 | `EMBED_MODEL` | `nomic-embed-text` | Text-path embedding model, always served by Ollama. rag-chat embeds queries with the same Ollama model, so set it identically in both services. (`EMBED_BACKEND` is retired: it is ignored, with a warning, if set to anything but `ollama`.) |
 | `EMBEDDER_CHECK_TTL_S` | `60` | rag-chat: how often the RAG collection's `embedder` labels are re-checked. rag-ingest: how long a passed check of a collection it writes to is trusted (a missing collection is never cached) |
 | `EMBED_TASK_PREFIXES` | `none` | Both services: `nomic` embeds chunks as `search_document: …` and queries as `search_query: …`. Changes the vector space, so migrate with `python -m app.reembed` rather than flipping it on a populated collection (see docs/api.md). |
-| `EMBEDDER_STRICT` | `0` | Both services: `1` treats points without an `embedder` label as a mismatch |
+| `EMBEDDER_STRICT` | `1` | Both services: `1` treats points without an `embedder` label as a mismatch. Set `0` only while migrating a collection written before labels existed |
 | `EMBED_MODEL_CODE` | `nomic-ai/CodeRankEmbed` | Code-path embedding model (also preloaded by the `infinity` service). rag-chat embeds repair code-search queries with it, so both services share it |
 | `EMBED_CODE_QUERY_PREFIX` | CodeRankEmbed's `Represent this query for searching relevant code: ` (empty for other models) | rag-chat: instruction prepended to code-search queries; stored code is unprefixed |
 | `HYBRID_SPARSE` | `0` | `1` adds a `bm25` sparse vector to code points |
@@ -162,6 +162,7 @@ infinity-manager is a small proxy on port 7997. It starts an Infinity child proc
 | `INFINITY_IDLE_TIMEOUT` | `900` (compose: `300`) | Seconds idle before the child is stopped |
 | `INFINITY_PRELOAD` | `0` | Start the child at boot |
 | `INFINITY_STARTUP_TIMEOUT` / `INFINITY_REQUEST_TIMEOUT` | `180` / `300` | |
+| `INFINITY_MAX_REQUEST_BYTES` / `INFINITY_MAX_RESPONSE_BYTES` | `16777216` / `67108864` | Largest request body (over it: 413) and child response (over it: 502) the manager buffers |
 | `INFINITY_ENGINE` / `INFINITY_DEVICE` | `torch` / `cuda` | |
 | `INFINITY_EXTRA_ARGS` | (empty; compose: `--batch-size 8`) | Extra CLI args for the child. Batch size drives peak VRAM: CodeRankEmbed peaks at 1.3 GB with batch 8 and 3.5 GB with batch 32 on 4000-char chunks, and the peak stays reserved until the idle stop |
 | `INFINITY_CHILD_CMD` | (empty) | Full override of the child command |

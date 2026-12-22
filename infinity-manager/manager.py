@@ -12,7 +12,7 @@ import logging
 import os
 import signal
 import time
-from typing import Dict, List, Optional
+from typing import AsyncIterator, Dict, List, Optional
 
 import aiohttp
 import uvicorn
@@ -28,6 +28,8 @@ CHILD_PORT = int(os.getenv("INFINITY_CHILD_PORT", "7998"))
 IDLE_TIMEOUT_S = float(os.getenv("INFINITY_IDLE_TIMEOUT", "900"))
 STARTUP_TIMEOUT_S = float(os.getenv("INFINITY_STARTUP_TIMEOUT", "180"))
 REQUEST_TIMEOUT_S = float(os.getenv("INFINITY_REQUEST_TIMEOUT", "300"))
+MAX_REQUEST_BYTES = int(os.getenv("INFINITY_MAX_REQUEST_BYTES", str(16 * 1024 * 1024)))
+MAX_RESPONSE_BYTES = int(os.getenv("INFINITY_MAX_RESPONSE_BYTES", str(64 * 1024 * 1024)))
 
 MODEL_IDS = [
     item.strip()
@@ -59,6 +61,7 @@ app = FastAPI(title="Infinity Idle Manager")
 
 _lock = asyncio.Lock()
 _process: Optional[asyncio.subprocess.Process] = None
+_ready = False
 _last_used = 0.0
 _active_requests = 0
 # The loop holds tasks only weakly: keep the reaper referenced so it can't be collected.
@@ -88,26 +91,38 @@ async def _is_ready() -> bool:
 
 
 async def _start_locked() -> None:
-    global _process
-    if _process and _process.returncode is None:
+    global _process, _ready
+    if _running() and _ready:
         return
 
-    command = _base_command()
-    _process = await asyncio.create_subprocess_exec(
-        *command,
-        start_new_session=True,
-    )
+    if not _running():
+        _ready = False
+        command = _base_command()
+        _process = await asyncio.create_subprocess_exec(
+            *command,
+            start_new_session=True,
+        )
 
-    deadline = time.monotonic() + STARTUP_TIMEOUT_S
-    while time.monotonic() < deadline:
-        if _process.returncode is not None:
-            raise RuntimeError(f"Infinity exited during startup with code {_process.returncode}")
-        if await _is_ready():
-            return
-        await asyncio.sleep(1)
+    try:
+        deadline = time.monotonic() + STARTUP_TIMEOUT_S
+        while time.monotonic() < deadline:
+            if _process is None or _process.returncode is not None:
+                code = None if _process is None else _process.returncode
+                raise RuntimeError(f"Infinity exited during startup with code {code}")
+            if await _is_ready():
+                _ready = True
+                return
+            await asyncio.sleep(1)
 
-    await _stop_locked()
-    raise RuntimeError("Infinity did not become healthy before startup timeout")
+        await _stop_locked()
+        raise RuntimeError("Infinity did not become healthy before startup timeout")
+    except BaseException:
+        # A cancelled wait (client disconnect, shutdown) must not leave a live child
+        # that the next _start_locked treats as ready.
+        _ready = False
+        if _running():
+            await _stop_locked()
+        raise
 
 
 async def _ensure_started() -> None:
@@ -118,7 +133,8 @@ async def _ensure_started() -> None:
 
 
 async def _stop_locked() -> bool:
-    global _process
+    global _process, _ready
+    _ready = False
     if not _process or _process.returncode is not None:
         _process = None
         return False
@@ -313,6 +329,16 @@ def _upstream_path(path: str) -> Optional[str]:
     return canonical
 
 
+async def _read_capped(chunks: AsyncIterator[bytes], limit: int, status: int, what: str) -> bytes:
+    """All of *chunks*, or an HTTP *status* as soon as they pass *limit* bytes."""
+    body = bytearray()
+    async for chunk in chunks:
+        if len(body) + len(chunk) > limit:
+            raise HTTPException(status, detail=f"{what} is over {limit} bytes")
+        body += chunk
+    return bytes(body)
+
+
 @app.api_route("/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"])
 async def proxy(path: str, request: Request) -> Response:
     global _active_requests, _last_used
@@ -320,10 +346,11 @@ async def proxy(path: str, request: Request) -> Response:
     if upstream_path is None:
         raise HTTPException(404, detail="Not Found")
 
+    # Before the child starts: a body that will be refused must not load a model.
+    body = await _read_capped(request.stream(), MAX_REQUEST_BYTES, 413, "Request body")
     await _ensure_started()
     _active_requests += 1
     try:
-        body = await request.body()
         headers = {
             key: value
             for key, value in request.headers.items()
@@ -339,7 +366,9 @@ async def proxy(path: str, request: Request) -> Response:
                 data=body,
                 headers=headers,
             ) as upstream_response:
-                content = await upstream_response.read()
+                content = await _read_capped(
+                    upstream_response.content.iter_chunked(64 * 1024), MAX_RESPONSE_BYTES, 502, "Infinity's response"
+                )
                 response_headers = {
                     key: value
                     for key, value in upstream_response.headers.items()
@@ -353,6 +382,13 @@ async def proxy(path: str, request: Request) -> Response:
             headers=response_headers,
             media_type=content_type,
         )
+    # Timeout first: aiohttp's own timeouts are both a ClientError and a TimeoutError.
+    except asyncio.TimeoutError as exc:
+        logger.warning("infinity timed out on %s /%s", request.method, upstream_path)
+        raise HTTPException(504, detail="Infinity did not answer in time") from exc
+    except aiohttp.ClientError as exc:
+        logger.warning("infinity failed on %s /%s: %s", request.method, upstream_path, type(exc).__name__)
+        raise HTTPException(502, detail="Infinity is unreachable or dropped the request") from exc
     finally:
         _last_used = time.time()
         _active_requests -= 1
