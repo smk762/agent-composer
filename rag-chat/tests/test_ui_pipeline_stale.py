@@ -87,6 +87,48 @@ _SCENARIO = r"""
 """
 
 
+def _after_function(src: str, name: str) -> str:
+    """Return *src* after the closing ``}`` of ``function <name>(...) { ... }`` using brace matching."""
+    start = src.index(f"function {name}")
+    i = src.index("{", start)
+    depth = 0
+    in_quote: str | None = None
+    in_line_comment = False
+    in_block_comment = False
+    while i < len(src):
+        ch = src[i]
+        nxt = src[i + 1] if i + 1 < len(src) else ""
+        if in_line_comment:
+            if ch == "\n":
+                in_line_comment = False
+        elif in_block_comment:
+            if ch == "*" and nxt == "/":
+                in_block_comment = False
+                i += 1
+        elif in_quote:
+            if ch == "\\":
+                i += 1
+            elif ch == in_quote:
+                in_quote = None
+        else:
+            if ch == "/" and nxt == "/":
+                in_line_comment = True
+                i += 1
+            elif ch == "/" and nxt == "*":
+                in_block_comment = True
+                i += 1
+            elif ch in ("'", '"', "`"):
+                in_quote = ch
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    return src[i + 1:]
+        i += 1
+    raise ValueError(f"unterminated function {name}")
+
+
 class StaleStageReplyTests(unittest.TestCase):
     @staticmethod
     def _page_script() -> str:
@@ -95,10 +137,32 @@ class StaleStageReplyTests(unittest.TestCase):
         run = page[page.index("// ---- pipeline state ----"):page.index("// ---- render stage 1")]
         # The page may declare its stage bookkeeping just above resetDownstream(): take it along.
         head = page[:page.index("function resetDownstream")]
-        decl = head[head.rindex("// ---- stage state ----"):]
-        decl = decl[decl.index("function setStageState"):]
-        decl = decl[decl.index("\n      }\n") + len("\n      }\n"):]
+        decl = _after_function(head[head.rindex("// ---- stage state ----"):], "setStageState")
         return _HARNESS + decl + reset + run
+
+    def test_after_function_handles_nested_blocks_and_arbitrary_indentation(self) -> None:
+        # pack-agent-composer-9fa3a56234: extraction must not rely on a literal "\n      }\n" indent.
+        sample = (
+            "  function setStageState(n, s) {\n"
+            "      if (s) {\n"
+            "        return;\n"
+            "      }\n"
+            "    const b = '}';\n"
+            "  }\n"
+            "  const _stageGen = {};\n"
+        )
+        self.assertEqual(_after_function(sample, "setStageState").strip(), "const _stageGen = {};")
+
+    @unittest.skipUnless(shutil.which("node"), "node not installed")
+    def test_extracted_page_script_passes_node_syntax_check(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            js_path = Path(tmp) / "extracted.js"
+            js_path.write_text(self._page_script(), encoding="utf-8")
+            out = subprocess.run(["node", "--check", str(js_path)], capture_output=True, text=True, timeout=15)
+        self.assertEqual(out.returncode, 0, out.stderr)
 
     @unittest.skipUnless(shutil.which("node"), "node not installed")
     def test_a_reply_for_a_reset_stage_is_dropped(self) -> None:
@@ -166,13 +230,6 @@ class StaleStageReplyTests(unittest.TestCase):
     def test_run_all_stops_when_a_manual_run_takes_a_stage_over(self) -> None:
         # pack-agent-composer-68ccca787b: runAll() only checked that a result existed, so it went on
         # to stage 2 with the classification a manual stage-1 run produced from other inputs.
-        page = ui.pipeline_ui().body.decode("utf-8")
-        reset = page[page.index("function resetDownstream"):page.index("// ---- ModernBERT inline state")]
-        run = page[page.index("// ---- pipeline state ----"):page.index("// ---- render stage 1")]
-        head = page[:page.index("function resetDownstream")]
-        decl = head[head.rindex("// ---- stage state ----"):]
-        decl = decl[decl.index("function setStageState"):]
-        decl = decl[decl.index("\n      }\n") + len("\n      }\n"):]
         scenario = r"""
 (async () => {
   document.getElementById("msgInput").value = "a message";
@@ -187,7 +244,7 @@ class StaleStageReplyTests(unittest.TestCase):
   process.stdout.write(JSON.stringify({ pending: held.map(h => h.stage), classify: _classifyResult.labels }));
 })();
 """
-        out = subprocess.run(["node", "-e", _HARNESS + decl + reset + run + scenario],
+        out = subprocess.run(["node", "-e", self._page_script() + scenario],
                              capture_output=True, text=True, timeout=30)
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertEqual(json.loads(out.stdout), {"pending": [], "classify": ["c1"]})
