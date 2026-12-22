@@ -46,6 +46,48 @@ class NotCollectedTests(unittest.TestCase):
         self.assertFalse([n for n in vars(streaming_smoke) if n.startswith("test_")])
 
 
+class StreamingBasicCheckTests(unittest.TestCase):
+    def _run_with_sse(self, sse_body: bytes) -> bool:
+        import contextlib
+        import http.server
+        import io
+        import os
+        import threading
+        from unittest import mock
+
+        class _SSE(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Content-Length", str(len(sse_body)))
+                self.end_headers()
+                self.wfile.write(sse_body)
+
+            def log_message(self, *args) -> None:
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), _SSE)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_address[1]}/chat"
+        with mock.patch.dict(os.environ, {"no_proxy": "*", "NO_PROXY": "*"}), \
+                mock.patch.object(streaming_smoke, "CHAT_URL", url), \
+                contextlib.redirect_stdout(io.StringIO()):
+            return streaming_smoke.check_basic_streaming()
+
+    def test_a_stream_that_ends_without_done_fails(self) -> None:
+        # pack-agent-composer-f497562870: a truncated stream with content used to pass.
+        truncated = b'data: {"choices": [{"delta": {"content": "1"}}]}\n'
+        self.assertFalse(self._run_with_sse(truncated))
+        complete = (
+            b'data: {"choices": [{"delta": {"content": "1"}}]}\n'
+            b'data: [DONE]\n'
+        )
+        self.assertTrue(self._run_with_sse(complete))
+
+
 class StreamingWithToolsCheckTests(unittest.TestCase):
     def _run_with_sse(self, sse_body: bytes) -> bool:
         import contextlib
