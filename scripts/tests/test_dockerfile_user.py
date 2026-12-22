@@ -54,6 +54,20 @@ def _service_block(name: str, compose: str = COMPOSE) -> str:
     return match.group(1)
 
 
+def _strip_comment(value: str) -> str:
+    """Drop an unquoted YAML inline comment (whitespace + ``#...``) from *value*."""
+    in_quote: str | None = None
+    for idx, ch in enumerate(value):
+        if in_quote:
+            if ch == in_quote:
+                in_quote = None
+        elif ch in ("'", '"'):
+            in_quote = ch
+        elif ch == "#" and (idx == 0 or value[idx - 1].isspace()):
+            return value[:idx].rstrip()
+    return value.rstrip()
+
+
 def _volume_entries(block: str) -> list[str | dict[str, str]]:
     """The items of the service's ``volumes:`` list: a short-syntax string, or a long-syntax
     entry as ``{key: value}`` (nested keys flattened in). Other lists (``secrets:``,
@@ -70,7 +84,8 @@ def _volume_entries(block: str) -> list[str | dict[str, str]]:
     if head.group(2):
         # Flow style, ``volumes: ["./data:/data", vol:/x]`` (bfaa86662b): read it, or fail loudly on
         # anything else, never return [] for a list that mounts something.
-        flow = re.fullmatch(r"\[(.*)\]", head.group(2))
+        inline = _strip_comment(head.group(2))
+        flow = re.fullmatch(r"\[(.*)\]", inline)
         if flow is None or "{" in flow.group(1):
             raise AssertionError(f"unsupported volumes syntax: {line.strip()!r}")
         return [item.strip().strip("\"'") for item in flow.group(1).split(",") if item.strip()]
@@ -84,9 +99,14 @@ def _volume_entries(block: str) -> list[str | dict[str, str]]:
             break  # the next key of the service
         if text.startswith("-"):
             text = text[1:].strip()
-            items.append({} if re.match(r"^[A-Za-z_][\w-]*:(\s|$)", text) else text.strip("\"'"))
+            if re.match(r"^[A-Za-z_][\w-]*:(\s|$)", text):
+                items.append({})
+            else:
+                items.append(_strip_comment(text).strip("\"'"))
+        elif not items:
+            raise AssertionError(f"unsupported volumes syntax: {line.strip()!r}")
         if isinstance(items[-1], dict) and (kv := re.match(r"^([A-Za-z_][\w-]*):\s*(.*)$", text)):
-            items[-1][kv.group(1)] = kv.group(2).strip().strip("\"'")
+            items[-1][kv.group(1)] = _strip_comment(kv.group(2).strip()).strip("\"'")
     return items
 
 
@@ -171,6 +191,9 @@ class DockerfileUserTests(unittest.TestCase):
         self.assertEqual(_volume_entries('    image: x\n    volumes: ["./data:/data", cache:/c]\n'),
                          ["./data:/data", "cache:/c"])
         self.assertEqual(_volume_entries("    volumes: []\n"), [])
+        # pack-agent-composer-58ecf98589: trailing comments on flow-style volumes are valid YAML.
+        self.assertEqual(_volume_entries('    volumes: ["./data:/data"]  # app data\n'), ["./data:/data"])
+        self.assertEqual(_volume_entries("    volumes: [vol:/v]  # mounts\n"), ["vol:/v"])
         with self.assertRaises(AssertionError):
             _volume_entries("    volumes: [{type: volume, source: v}]\n")
 
@@ -179,13 +202,42 @@ class DockerfileUserTests(unittest.TestCase):
                  '      - type: volume\n        source: long_vol\n        target: /l\n')
         self.assertEqual(_named_volumes(block), {"rag-data", "q.store", "long_vol"})
 
+    def test_trailing_inline_comments_are_stripped_from_volume_entries(self) -> None:
+        # pack-agent-composer-6a62a0eeda: inline comments must not pollute short- or long-syntax entries.
+        block = (
+            '    volumes:\n'
+            '      - ./data:/data  # app data\n'
+            '      - "q.store:/q" # note\n'
+            '      - type: volume  # named\n'
+            '        source: long_vol  # data vol\n'
+            '        target: /l  # mountpoint\n'
+        )
+        self.assertEqual(
+            _volume_entries(block),
+            [
+                "./data:/data",
+                "q.store:/q",
+                {"type": "volume", "source": "long_vol", "target": "/l"},
+            ],
+        )
+        self.assertEqual(_named_volumes(block), {"q.store", "long_vol"})
+
     def test_unreadable_inline_volumes_fail_rather_than_read_as_none(self) -> None:
         # Values this can't read (a plain flow list it can) would otherwise check nothing.
-        for inline in ("*common_volumes", "[vol:/v]  # mounts", "[vol:/v,"):
+        for inline in ("*common_volumes", "[vol:/v,"):
             with self.subTest(inline=inline), self.assertRaises(AssertionError):
                 _volume_entries(f"    volumes: {inline}\n    ports: []\n")
         # A comment after the key is not a value.
         self.assertEqual(_named_volumes("    volumes:  # mounts\n      - rag-data:/data\n"), {"rag-data"})
+
+    def test_non_dash_line_before_first_volume_item_raises_assertion_error(self) -> None:
+        # pack-agent-composer-5261f6612e: mapping/anchor under volumes: must fail cleanly, not IndexError.
+        for block in (
+            "    volumes:\n      <<: *common_volumes\n",
+            "    volumes:\n      source: myvol\n",
+        ):
+            with self.subTest(block=block), self.assertRaises(AssertionError):
+                _volume_entries(block)
 
     def test_only_volume_type_entries_of_the_volumes_list_count(self) -> None:
         # A secret's or config's source, or a bind written without ./ or /, isn't a named volume.

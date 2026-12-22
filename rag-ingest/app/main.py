@@ -115,20 +115,22 @@ def _redacted(url: str) -> str:
 
 
 class _UnavailableNonceStore:
-    """Stand-in when Redis was chosen but the client could not be constructed.
+    """Fail-closed stand-in when INGEST_NONCE_STORE=redis cannot even construct a client.
 
     ``ping`` and ``claim_or_reject`` raise, so /health and signed requests fail closed
-    with 503 instead of the process dying at import.
+    with 503 instead of the process dying at import. Unlike a constructed client whose
+    ping failed, this one cannot recover without a restart.
     """
 
-    def __init__(self, reason: BaseException):
-        self._reason = reason
+    def __init__(self, reason: BaseException) -> None:
+        # Empty messages still name the type, so the 503 log is never a bare "unavailable:".
+        self._reason = str(reason) or type(reason).__name__
 
     def ping(self) -> None:
-        raise RuntimeError(f"nonce store unavailable: {self._reason}")
+        raise RuntimeError(f"Redis nonce store unavailable: {self._reason}")
 
     def claim_or_reject(self, nonce: str, ts: int) -> None:
-        raise RuntimeError(f"nonce store unavailable: {self._reason}")
+        raise RuntimeError(f"Redis nonce store unavailable: {self._reason}")
 
     def close(self) -> None:
         return None
@@ -186,7 +188,10 @@ def _build_nonce_store():
             e,
         )
         if store is not None:
+            # Client exists: keep it so a later ping can succeed without a restart.
             return store, "redis"
+        # Nothing to retry against. A distinct label so /health is not mistaken for a
+        # recoverable Redis client (that case stays "redis").
         return _UnavailableNonceStore(e), "redis-unavailable"
 
 
@@ -293,7 +298,7 @@ class IngestDoc(BaseModel):
 def health():
     body: Dict[str, Any] = {"ok": True, "nonce_store": NONCE_BACKEND}
     ping = getattr(_nonce_store, "ping", None)
-    if callable(ping):
+    if isinstance(_nonce_store, (RedisNonceStore, _UnavailableNonceStore)) and callable(ping):
         try:
             ping()
         except Exception:
