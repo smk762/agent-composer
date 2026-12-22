@@ -58,6 +58,34 @@ class GuardHistoryQuotaTests(unittest.TestCase):
                              capture_output=True, text=True, check=True, timeout=30).stdout
         self.assertEqual(json.loads(out), {"status": "", "shown": ["hello", "old1"], "stored": ["hello", "old1"]})
 
+    @unittest.skipUnless(shutil.which("node"), "node not installed")
+    def test_persisted_history_omits_raw_and_policy(self) -> None:
+        # pack-agent-composer-7c0eb73b8a: raw model output and custom policy text must not be written to localStorage.
+        with mock.patch.object(ui, "WHISPER_URL", "http://whisper"), mock.patch.object(ui, "TTS_URL", "http://tts"):
+            page = ui.guard_ui().body.decode("utf-8")
+        start = page.index('checkBtn.addEventListener("click"')
+        end = page.index("function renderHistory()", start)
+        harness = _HARNESS.replace(
+            '{ safe: true, verdict: "safe", model: "m", elapsed_ms: 1, thinking: "fast" }',
+            '{ safe: true, verdict: "safe", model: "m", elapsed_ms: 1, thinking: "fast", raw: "SENSITIVE_RAW" }',
+        ) + '\nlet defaultPolicy = "";\npolicyEl.value = "SECRET_POLICY";\nhistory = [];\n'
+        scenario = r"""
+(async () => {
+  await checkBtn.handler();
+  process.stdout.write(JSON.stringify({
+    stored: JSON.parse(store.guard_history || "[]"),
+    inMemoryPolicy: history[0] ? history[0].policy : null,
+  }));
+})();
+"""
+        out = subprocess.run(["node", "-e", harness + page[start:end] + scenario],
+                             capture_output=True, text=True, check=True, timeout=30).stdout
+        res = json.loads(out)
+        self.assertEqual(len(res["stored"]), 1)
+        self.assertNotIn("raw", res["stored"][0])
+        self.assertNotIn("policy", res["stored"][0])
+        self.assertEqual(res["inMemoryPolicy"], "SECRET_POLICY")
+
 
 if __name__ == "__main__":
     unittest.main()
