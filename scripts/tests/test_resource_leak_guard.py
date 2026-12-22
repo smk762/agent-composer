@@ -18,6 +18,7 @@ stays quiet on ``guarded.py``, and finds nothing in the services.
 
 import ast
 import re
+import sys
 import unittest
 from unittest import mock
 
@@ -252,11 +253,17 @@ class ResourceLeakGuardTests(unittest.TestCase):
 
     def test_a_close_that_cannot_be_placed_in_the_function_does_not_count(self) -> None:
         # pack-agent-composer-f61d6d8d72: a missing path read as "straight-line, closes on every path".
-        from test_resource_leak_guard import _closes_on_every_path
-
         fn = ast.parse("def f():\n    c = make()\n    use(c)\n").body[0]
         stray = ast.parse("c.close()").body[0].value  # from another tree
         self.assertFalse(_closes_on_every_path(fn, stray, fn.body[0]))
+
+    def test_this_module_does_not_import_itself_by_name(self) -> None:
+        # pack-agent-composer-4575d02017: that needs scripts/tests on sys.path, which is the runner's choice.
+        inner = ResourceLeakGuardTests("test_a_close_that_cannot_be_placed_in_the_function_does_not_count")
+        result = unittest.TestResult()
+        with mock.patch.dict(sys.modules, {"test_resource_leak_guard": None}):
+            inner.run(result)
+        self.assertTrue(result.wasSuccessful(), result.errors or result.failures)
 
     def test_a_closure_is_checked_once_in_its_own_scope(self) -> None:
         nested = ("import httpx\n\ndef outer():\n    def inner():\n        c = httpx.Client()\n"

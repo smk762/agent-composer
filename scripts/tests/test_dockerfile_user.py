@@ -37,8 +37,8 @@ def _instructions(dockerfile: Path) -> list[tuple[str, str]]:
     for line in text.splitlines():
         line = line.strip()
         if line:
-            word, _, rest = line.partition(" ")
-            out.append((word.upper(), rest.strip()))
+            word, *rest = line.split(None, 1)  # Docker takes any whitespace after the keyword
+            out.append((word.upper(), rest[0] if rest else ""))
     froms = [i for i, (word, _) in enumerate(out) if word == "FROM"]
     return out[froms[-1] + 1:] if froms else out
 
@@ -193,6 +193,14 @@ class DockerfileUserTests(unittest.TestCase):
             instructions = _instructions(path)
             self.assertEqual([word for word, _ in instructions], ["RUN", "CMD"])
             self.assertIn("USER app", instructions[0][1])
+
+    def test_a_tab_separates_an_instruction_from_its_arguments(self) -> None:
+        # pack-agent-composer-47b354e49e: "USER<tab>root" read as one word, so it was never checked.
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "Dockerfile"
+            path.write_text("FROM\tb\nUSER\troot\nCMD x\n")
+            self.assertEqual(_instructions(path), [("USER", "root"), ("CMD", "x")])
 
     def test_service_lookup_reads_only_the_services_section(self) -> None:
         # pack-agent-composer-0afa67b19f: a top-level volume named like a service shadowed it.

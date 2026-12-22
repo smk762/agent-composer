@@ -162,6 +162,7 @@ infinity-manager is a small proxy on port 7997. It starts an Infinity child proc
 | `INFINITY_IDLE_TIMEOUT` | `900` (compose: `300`) | Seconds idle before the child is stopped |
 | `INFINITY_PRELOAD` | `0` | Start the child at boot |
 | `INFINITY_STARTUP_TIMEOUT` / `INFINITY_REQUEST_TIMEOUT` | `180` / `300` | |
+| `INFINITY_MAX_REQUEST_BYTES` / `INFINITY_MAX_RESPONSE_BYTES` | `16777216` / `67108864` | Largest request body (over it: 413) and child response (over it: 502) the manager buffers |
 | `INFINITY_ENGINE` / `INFINITY_DEVICE` | `torch` / `cuda` | |
 | `INFINITY_EXTRA_ARGS` | (empty; compose: `--batch-size 8`) | Extra CLI args for the child. Batch size drives peak VRAM: CodeRankEmbed peaks at 1.3 GB with batch 8 and 3.5 GB with batch 32 on 4000-char chunks, and the peak stays reserved until the idle stop |
 | `INFINITY_CHILD_CMD` | (empty) | Full override of the child command |
