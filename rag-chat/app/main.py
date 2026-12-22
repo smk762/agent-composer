@@ -16,8 +16,10 @@ from app.metrics import MetricsMiddleware, metrics_router
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     from app import auth, retrieval
+    from app.config import refuse_dev_bypass_on_lan_bind
     from app.providers._crypto import check_provider_encryption
 
+    refuse_dev_bypass_on_lan_bind()
     auth.warn_if_dev_bypass()
     # Raises if PROVIDER_ENCRYPTION_KEY is set but unusable; logs if provider keys can't be saved.
     check_provider_encryption()
