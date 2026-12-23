@@ -2750,7 +2750,8 @@ def pipeline_ui():
           if (stale()) return;
           setStageState(4, "error"); showErr("stage4Error", e.toString());
         }} finally {{
-          stopTimer();
+          // A superseded run must not stop the timer of the run that replaced it.
+          if (!stale()) stopTimer();
         }}
       }}
 
