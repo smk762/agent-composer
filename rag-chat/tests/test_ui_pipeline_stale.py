@@ -79,11 +79,15 @@ _SCENARIO = r"""
   const prose = runProse(); await tick();
   p = runBrain(); await tick();
   await release("prose"); await prose;
-  const afterProse = { stage4: _runData.stage4, state4: states[4] || "idle", dl: els.dlBtn.style.display || "" };
+  const afterProse = { stage4: _runData.stage4, state4: states[4] || "idle", dl: (els.dlBtn && els.dlBtn.style.display) || "" };
   await release("brain"); await p;
 
   process.stdout.write(JSON.stringify({ afterOverlay, afterProse, classify: _classifyResult.labels }));
-})();
+})().catch(e => {
+  // An unhandled rejection would exit without a clear reason; report the scenario error and fail.
+  process.stderr.write("scenario error: " + (e && e.stack || e) + "\n");
+  process.exit(1);
+});
 """
 
 
