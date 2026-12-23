@@ -36,7 +36,9 @@ def test_status():
 
 def test_update_labels_and_classify():
     labels = ["curious", "defensive", "playful", "sad", "angry", "flirtatious", "neutral"]
-    r = requests.put(f"{BASE}/labels", json={"labels": labels})
+    token = os.environ.get("ARGUS_ADMIN_TOKEN", "").strip()
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    r = requests.put(f"{BASE}/labels", json={"labels": labels}, headers=headers)
     assert r.status_code == 200
 
     r = requests.post(f"{BASE}/classify", json={
