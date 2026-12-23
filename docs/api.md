@@ -14,7 +14,7 @@ Routes marked **auth** below resolve a user in this order (`rag-chat/app/auth.py
 
 Otherwise the route returns `401 Authentication required`.
 
-> **Open routes.** Every generative, cost-bearing or state-changing route needs auth: guard checks, voice synthesis, transcription, clip analysis and clone/speaker listing, every pipeline stage and `classify` (on the default model too), and every repair run and job lookup. Routes marked **open** have no auth dependency and are limited to health and status reads: `/health`, `/models`, `/metrics` (left open for the Prometheus scrape; keep it off the public tunnel), `/api/guard/categories`, `/api/guard/policy`, `/api/voice/engines`, `/api/voice/health`, `/api/pipeline/status`, `GET /api/pipeline/labels`, and the HTML UI pages. The pages' own API calls send the API key saved at `/ui/api-keys`, and behind Cloudflare Access the `CF_Authorization` cookie authenticates them too.
+> **Open routes.** Every generative, cost-bearing or state-changing route needs auth: guard checks, voice synthesis, transcription, clip analysis and clone/speaker listing, every pipeline stage and `classify` (on the default model too), and every repair run and job lookup. Routes marked **open** have no auth dependency and are limited to health and status reads: `/health`, `/models`, `/metrics` (left open for the Prometheus scrape; keep it off the public tunnel), `/api/guard/categories`, `/api/guard/policy`, `/api/voice/engines`, `/api/voice/health`, `/api/pipeline/status`, `GET /api/pipeline/labels`, and the HTML UI pages. The pages themselves are unauthenticated HTML shells whose own API calls (including listing, creating and revoking keys on `/ui/api-keys`) send the API key saved at `/ui/api-keys`, and behind Cloudflare Access the `CF_Authorization` cookie authenticates them too. Because `/` and `/ui` link to every app page and service dashboard, they reveal internal service names and topology; keep the UI pages behind Cloudflare Access or off any public unauthenticated tunnel.
 
 ### rag-ingest
 
@@ -236,7 +236,7 @@ All routes require **auth**.
 
 ### UI pages (`routers/ui.py`)
 
-These are server-rendered HTML pages. The pages themselves are open, and the APIs they call apply their own auth.
+These are server-rendered HTML pages. The pages themselves are unauthenticated shells, and the APIs they call (including listing, creating and revoking keys on `/ui/api-keys`) apply their own auth. Because `/` and `/ui` link to every app page and service dashboard and reveal internal service names and topology, keep the UI pages behind Cloudflare Access or off any public unauthenticated tunnel.
 
 | Path | Page |
 |---|---|
