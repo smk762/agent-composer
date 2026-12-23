@@ -12,6 +12,7 @@ import logging
 import os
 import signal
 import time
+import urllib.parse
 from typing import AsyncIterator, Dict, List, Optional
 
 import aiohttp
@@ -314,17 +315,22 @@ def _upstream_path(path: str) -> Optional[str]:
     """Canonical upstream path for a proxied request, or None when it must not be proxied.
 
     The captured path isn't normalised, but the upstream URL is (by yarl or the upstream), so
-    ``//admin``, ``./admin`` or ``x/../admin`` would reach the child's admin routes. Empty and
-    ``.`` segments are dropped, any ``..`` is refused, and ``admin`` is blocked in that form.
+    ``//admin``, ``./admin``, ``x/../admin``, ``%61dmin`` or ``a/%2e%2e/admin`` would reach the
+    child's admin routes. Percent-decode once before splitting, refuse any residual ``%``
+    (double encoding) or ``\\``, drop empty and ``.`` segments, refuse any ``..``, and block
+    ``admin`` (case-insensitively) in that canonical form.
     """
-    segments = path.split("/")
+    decoded = urllib.parse.unquote(path)
+    if "%" in decoded or "\\" in decoded:
+        return None
+    segments = decoded.split("/")
     if ".." in segments:
         return None
     kept = [segment for segment in segments if segment not in ("", ".")]
-    if kept and kept[0] == "admin":
+    if kept and kept[0].lower() == "admin":
         return None
     canonical = "/".join(kept)
-    if canonical and path.endswith("/"):
+    if canonical and decoded.endswith("/"):
         canonical += "/"
     return canonical
 

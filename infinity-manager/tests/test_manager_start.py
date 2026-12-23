@@ -30,17 +30,22 @@ class CancelledStartTests(unittest.IsolatedAsyncioTestCase):
             manager._ready = False
         manager.STARTUP_TIMEOUT_S = 5
         self.spawns = 0
+        self.spawned: list[_FakeProc] = []
 
         async def fake_spawn(*_args, **_kwargs):
             self.spawns += 1
-            return _FakeProc()
+            proc = _FakeProc()
+            self.spawned.append(proc)
+            return proc
 
+        killpg_patch = mock.patch.object(manager.os, "killpg")
         self._patches = [
             mock.patch.object(manager.asyncio, "create_subprocess_exec", side_effect=fake_spawn),
-            mock.patch.object(manager.os, "killpg"),
+            killpg_patch,
         ]
+        self._patches[0].start()
+        self.killpg = killpg_patch.start()
         for p in self._patches:
-            p.start()
             self.addCleanup(p.stop)
 
     async def asyncTearDown(self) -> None:
@@ -70,6 +75,12 @@ class CancelledStartTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertFalse(manager._running())
         self.assertEqual(self.spawns, 1)
+        self.assertEqual(len(self.spawned), 1)
+        self.assertTrue(
+            any(call.args and call.args[0] == self.spawned[0].pid for call in self.killpg.call_args_list),
+            f"expected os.killpg to signal child pid {self.spawned[0].pid}, got {self.killpg.call_args_list}",
+        )
+        self.assertIsNotNone(self.spawned[0].returncode)
 
         ready_after = {"n": 0}
 
