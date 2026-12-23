@@ -292,7 +292,8 @@ def render_page(title: str, body_html: str, extra_css: str = "") -> HTMLResponse
             <head>
               <meta charset="utf-8" />
               <title>{title}</title>
-              <script>{ESC_JS}</script>
+              <script>{ESC_JS}
+try {{ localStorage.removeItem("rag_api_key"); }} catch (e) {{}}</script>
               <style>
                 {BASE_CSS}
                 {extra_css}
@@ -409,7 +410,9 @@ def api_keys_ui():
               body: JSON.stringify({{ api_key: v }})
             }});
             if (!r.ok) {{
-              saveStatus.textContent = "Invalid API key (" + r.status + ").";
+              saveStatus.textContent = r.status === 401
+                ? "Invalid API key."
+                : "Failed to save session (" + r.status + ").";
               return;
             }}
             const data = await r.json();
@@ -424,7 +427,11 @@ def api_keys_ui():
         async function clearKeySession() {{
           dropLegacyLocalKey();
           try {{
-            await fetch("/api-keys/session", {{ method: "DELETE", headers: headers() }});
+            const r = await fetch("/api-keys/session", {{ method: "DELETE", headers: headers() }});
+            if (!r.ok) {{
+              saveStatus.textContent = "Failed to clear session (" + r.status + ").";
+              return;
+            }}
             savedKeyEl.value = "";
             saveStatus.textContent = "Cleared browser session cookie.";
             await loadKeys();
@@ -521,6 +528,7 @@ def api_keys_ui():
               return;
             }}
             statusEl.textContent = "Revoked.";
+            await loadSavedKey();
             await loadKeys();
           }} catch (e) {{
             statusEl.textContent = "Revoke failed.";
@@ -1477,6 +1485,7 @@ def chat_ui():
                 <section id="model-guide" class="model-guide" aria-label="Model guide"></section>
               </div>
               <script>
+                try {{ localStorage.removeItem("rag_api_key"); }} catch (e) {{}}
                 const MODEL_GUIDE_RULES = {guide_rules_json};
                 const MODEL_GUIDE_DEFAULT = {default_guide_json};
                 const DEV_BYPASS = {"true" if DEV_AUTH_BYPASS else "false"};
@@ -1607,7 +1616,7 @@ def chat_ui():
 
                 async function loadModels() {{
                   modelNote.textContent = "Loading models...";
-                  authStatus();
+                  await authStatus();
                   try {{
                     const r = await fetch("/models", {{ headers: authHeaders() }});
                     const data = await r.json();

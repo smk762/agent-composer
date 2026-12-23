@@ -1,10 +1,11 @@
 """API key management routes: list, create (returns the secret once) and revoke the current user's API keys."""
 
+import secrets
 from datetime import datetime
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -13,6 +14,7 @@ from app.db import get_db
 from app.auth import (
     API_SESSION_COOKIE,
     _api_key_from_token,
+    _hash_key,
     clear_session_cookie,
     issue_api_key,
     require_csrf,
@@ -26,7 +28,7 @@ router = APIRouter()
 
 
 class ApiKeySessionCreate(BaseModel):
-    api_key: str
+    api_key: str = Field(..., min_length=1, max_length=256)
 
 
 class ApiKeySessionStatus(BaseModel):
@@ -36,13 +38,18 @@ class ApiKeySessionStatus(BaseModel):
 
 
 @router.get("/api-keys/session", response_model=ApiKeySessionStatus)
-async def get_api_key_session(request: Request, db: AsyncSession = Depends(get_db)):
+async def get_api_key_session(
+    request: Request, response: Response, db: AsyncSession = Depends(get_db)
+):
     """Report whether the browser holds a valid HttpOnly API-key session cookie (never returns the key)."""
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Vary"] = "Cookie"
     token = (request.cookies.get(API_SESSION_COOKIE) or "").strip()
     if not token:
         return ApiKeySessionStatus(authenticated=False)
     key = await _api_key_from_token(db, token)
     if not key:
+        clear_session_cookie(response, request)
         return ApiKeySessionStatus(authenticated=False)
     return ApiKeySessionStatus(authenticated=True, prefix=key.prefix, user_id=key.user_id)
 
@@ -55,11 +62,12 @@ async def create_api_key_session(
     db: AsyncSession = Depends(get_db),
 ):
     """Validate an API key and store it in an HttpOnly SameSite=Lax cookie for browser UI requests."""
+    response.headers["Cache-Control"] = "no-store"
     require_csrf(request)
     token = (body.api_key or "").strip()
     key = await _api_key_from_token(db, token)
     if not key:
-        raise HTTPException(401, "Invalid API key")
+        raise HTTPException(401, "Invalid API key", headers={"Cache-Control": "no-store"})
     set_session_cookie(response, request, token)
     return ApiKeySessionStatus(authenticated=True, prefix=key.prefix, user_id=key.user_id)
 
@@ -67,6 +75,7 @@ async def create_api_key_session(
 @router.delete("/api-keys/session", response_model=ApiKeySessionStatus)
 async def delete_api_key_session(request: Request, response: Response):
     """Clear the browser's HttpOnly API-key session cookie."""
+    response.headers["Cache-Control"] = "no-store"
     require_csrf(request)
     clear_session_cookie(response, request)
     return ApiKeySessionStatus(authenticated=False)
@@ -102,6 +111,8 @@ async def create_api_key(
 @router.delete("/api-keys/{key_id}")
 async def revoke_api_key(
     key_id: str,
+    request: Request,
+    response: Response,
     auth: AuthContext = Depends(require_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -110,6 +121,9 @@ async def revoke_api_key(
     rec = res.scalar_one_or_none()
     if not rec:
         raise HTTPException(404, "Not found")
+    cookie_token = (request.cookies.get(API_SESSION_COOKIE) or "").strip()
+    if cookie_token and secrets.compare_digest(_hash_key(cookie_token), rec.hashed_key):
+        clear_session_cookie(response, request)
     if rec.revoked_at:
         return {"ok": True, "revoked": True}
     rec.revoked_at = datetime.now(tz=UTC)

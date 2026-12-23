@@ -228,7 +228,7 @@ def _host_port(netloc: str, scheme: str) -> tuple[str, int] | None:
     try:
         parsed = urlsplit(f"{scheme}://{netloc}")
         host = (parsed.hostname or "").lower()
-        port = parsed.port or _default_port(scheme)
+        port = parsed.port if parsed.port is not None else _default_port(scheme)
     except ValueError:
         return None
     return (host, port) if host else None
@@ -253,10 +253,18 @@ def require_csrf(request: Request) -> None:
             o = urlsplit(origin)
             o_scheme = (o.scheme or "").lower()
             o_host = (o.hostname or "").lower()
-            o_port = o.port or _default_port(o_scheme)
+            o_port = o.port if o.port is not None else _default_port(o_scheme)
         except ValueError:
             raise HTTPException(403, "Invalid Origin header")
-        if o_scheme not in ("http", "https") or not o_host:
+        if (
+            o_scheme not in ("http", "https")
+            or not o_host
+            or o.username is not None
+            or o.password is not None
+            or o.path
+            or o.query
+            or o.fragment
+        ):
             raise HTTPException(403, "Invalid Origin header")
         req_scheme = _request_scheme(request)
         raw_host = (
@@ -265,7 +273,7 @@ def require_csrf(request: Request) -> None:
             or (request.url.netloc or "").strip()
         )
         expected = _host_port(raw_host, req_scheme)
-        if not expected or (o_host, o_port) != expected:
+        if not expected or (o_scheme, o_host, o_port) != (req_scheme, expected[0], expected[1]):
             raise HTTPException(403, "Cross-origin cookie-authenticated request refused")
 
 
@@ -304,20 +312,20 @@ async def require_user(
             raise HTTPException(401, "Invalid API key")
         return AuthContext(user_id=key.user_id, via="apikey")
 
+    cookie_token = (request.cookies.get(API_SESSION_COOKIE) or "").strip()
+    if cookie_token:
+        if request.method.upper() not in _SAFE_METHODS:
+            require_csrf(request)
+        key = await _api_key_from_token(db, cookie_token)
+        if key:
+            return AuthContext(user_id=key.user_id, via="apikey")
+
     email = await _access_identity(request)
     if email:
         return AuthContext(user_id=email, via="access")
 
-    cookie_token = (request.cookies.get(API_SESSION_COOKIE) or "").strip()
-    if cookie_token:
-        key = await _api_key_from_token(db, cookie_token)
-        if not key:
-            if not DEV_AUTH_BYPASS:
-                raise HTTPException(401, "Invalid session cookie")
-        else:
-            if request.method.upper() not in _SAFE_METHODS:
-                require_csrf(request)
-            return AuthContext(user_id=key.user_id, via="apikey")
+    if cookie_token and not DEV_AUTH_BYPASS:
+        raise HTTPException(401, "Invalid session cookie")
 
     if DEV_AUTH_BYPASS:
         return AuthContext(user_id=_dev_user(request), via="dev")
