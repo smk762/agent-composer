@@ -352,19 +352,58 @@ class GuardTests(unittest.TestCase):
             with tempfile.TemporaryDirectory() as tmp:
                 path = Path(tmp) / ".env"
                 path.write_text(
-                    'HF_TOKEN=secret # rotated 2024\nMODEL_ARCHIVE_DIR="/tmp/archive # keep"\n',
+                    'HF_TOKEN=secret # rotated 2024\nMODEL_ARCHIVE_DIR="/data/archive # keep"\n',
                     encoding="utf-8",
                 )
                 applied = archive_models.load_dotenv(path)
             self.assertEqual(applied, ["HF_TOKEN", "MODEL_ARCHIVE_DIR"])
             self.assertEqual(os.environ["HF_TOKEN"], "secret")
-            self.assertEqual(os.environ["MODEL_ARCHIVE_DIR"], "/tmp/archive # keep")
+            self.assertEqual(os.environ["MODEL_ARCHIVE_DIR"], "/data/archive # keep")
         finally:
             for key, value in previous.items():
                 if value is None:
                     os.environ.pop(key, None)
                 else:
                     os.environ[key] = value
+
+    def test_dotenv_strips_inline_comment_after_quoted_value(self) -> None:
+        import os
+        import tempfile
+
+        previous = {key: os.environ.get(key) for key in ("HF_TOKEN", "MODEL_ARCHIVE_DIR")}
+        os.environ.pop("HF_TOKEN", None)
+        os.environ.pop("MODEL_ARCHIVE_DIR", None)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / ".env"
+                path.write_text(
+                    'HF_TOKEN="secret" # rotated 2024\n'
+                    "MODEL_ARCHIVE_DIR='/data/archive # keep' # note\n",
+                    encoding="utf-8",
+                )
+                applied = archive_models.load_dotenv(path)
+            self.assertEqual(applied, ["HF_TOKEN", "MODEL_ARCHIVE_DIR"])
+            self.assertEqual(os.environ["HF_TOKEN"], "secret")
+            self.assertEqual(os.environ["MODEL_ARCHIVE_DIR"], "/data/archive # keep")
+        finally:
+            for key, value in previous.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+
+    def test_load_index_preserves_prior_corrupt_backup_on_repeat_corruption(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp)
+            index_path = dest / "index.json"
+            index_path.write_text("first-corrupt\n", encoding="utf-8")
+            archive_models._load_index(dest)
+            index_path.write_text("second-corrupt\n", encoding="utf-8")
+            archive_models._load_index(dest)
+            self.assertEqual((dest / "index.json.corrupt").read_text(encoding="utf-8"), "first-corrupt\n")
+            self.assertEqual((dest / "index.json.corrupt.1").read_text(encoding="utf-8"), "second-corrupt\n")
 
     def test_the_dotenv_test_passes_with_model_archive_dir_already_set(self) -> None:
         # pack-agent-composer-678aed5d47
