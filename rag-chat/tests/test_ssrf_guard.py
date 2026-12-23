@@ -130,10 +130,9 @@ def _outbound_use(node: ast.Call, bindings: dict[str, str]) -> bool:
     if isinstance(node.func, ast.Name) and node.func.id == "getattr" and node.args:
         module = qualified_call(node.args[0], bindings)
         if module in _OUTBOUND_MODULES:
-            name = node.args[1] if len(node.args) > 1 else None
-            # a name that isn't a literal could be any client: fail closed
-            return not (isinstance(name, ast.Constant) and isinstance(name.value, str)) \
-                or f"{module}.{name.value}" in OUTBOUND
+            # any name on an outbound module could be a client (OUTBOUND doesn't list every
+            # callable there, e.g. urllib.request.urlretrieve): fail closed, literal or not
+            return True
     return False
 
 
@@ -227,7 +226,20 @@ class RuleTests(unittest.TestCase):
             "from httpx import *\n",
         ):
             self.assertEqual(len(self.hits_in(src)), 1, src)
-        self.assertEqual(self.hits_in("import httpx\n\ndef f(r):\n    return getattr(httpx, 'Timeout')(5)\n"), [])
+        # any name on an outbound module fails closed; a reasoned marker is the way past it
+        self.assertEqual(self.hits_in("import httpx\n\ndef f(r):\n    return getattr(httpx, 'Timeout')(5)\n"),
+                         ["case.py:4"])
+        self.assertEqual(self.hits_in(
+            "import httpx\n\ndef f(r):\n"
+            "    # outbound: Timeout is a plain config value, no request\n"
+            "    return getattr(httpx, 'Timeout')(5)\n"), [])
+
+    def test_a_literal_getattr_of_an_unlisted_outbound_name_fires(self) -> None:
+        # pack-agent-composer-ba8a837f06: `urlretrieve` opens a request but isn't in OUTBOUND,
+        # so a literal getattr name must not be trusted against that list
+        src = ("import urllib.request\n\ndef f(p):\n"
+               "    return getattr(urllib.request, 'urlretrieve')(p['url'])\n")
+        self.assertEqual(self.hits_in(src), ["case.py:4"])
 
     def test_a_marker_anywhere_in_a_multiline_call_counts(self) -> None:
         src = ("import httpx\n\ndef f():\n    return httpx.AsyncClient(\n"
