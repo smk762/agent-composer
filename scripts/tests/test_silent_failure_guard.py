@@ -2,7 +2,8 @@
 
     python3 -m unittest discover -s scripts/tests
 
-CI runs ruff ``B905,S110,S112`` over the repo. This test is the same rule in stdlib, plus one
+CI runs ruff ``B905`` (the ruff job) and ``S110,S112`` (the suite rules' ``silent-except``, which
+skip ``tests/``) over the repo. This test is the same rule in stdlib, ``tests/`` included, plus one
 thing ruff doesn't check: a ``noqa`` for it must give a reason.
 
 * ``zip()`` with arguments says ``strict=``: ``True`` when the lengths must match (a mismatch
