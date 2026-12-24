@@ -14,7 +14,7 @@ Routes marked **auth** below resolve a user in this order (`rag-chat/app/auth.py
 
 Otherwise the route returns `401 Authentication required`.
 
-> **Open routes.** Every generative, cost-bearing or state-changing route needs auth: guard checks, voice synthesis, transcription, clip analysis and clone/speaker listing, every pipeline stage and `classify` (on the default model too), and every repair run and job lookup. Routes marked **open** have no auth dependency and are limited to health and status reads: `/health`, `/models`, `/metrics` (left open for the Prometheus scrape; keep it off the public tunnel), `/api/guard/categories`, `/api/guard/policy`, `/api/voice/engines`, `/api/voice/health`, `/api/pipeline/status`, `GET /api/pipeline/labels`, and the HTML UI pages. The pages themselves are unauthenticated HTML shells whose own API calls (including listing, creating and revoking keys on `/ui/api-keys`) send the API key saved at `/ui/api-keys`, and behind Cloudflare Access the `CF_Authorization` cookie authenticates them too. Because `/` and `/ui` link to every app page and service dashboard, they reveal internal service names and topology; keep the UI pages behind Cloudflare Access or off any public unauthenticated tunnel.
+> **Open routes.** Every generative, cost-bearing or state-changing route needs auth: guard checks, voice synthesis, transcription, clip analysis and clone/speaker listing, every pipeline stage and `classify` (on the default model too), and every repair run and job lookup. Routes marked **open** have no auth dependency and are limited to health and status reads: `/health`, `/models`, `/metrics` (left open for the Prometheus scrape; keep it off the public tunnel), `/api/guard/categories`, `/api/guard/policy`, `/api/voice/engines`, `/api/voice/health` (fans out to Whisper and every TTS engine, so it reveals internal engine names and reachability; keep it off the public tunnel), `/api/pipeline/status`, `GET /api/pipeline/labels`, and the HTML UI pages. The pages themselves are unauthenticated HTML shells whose own API calls (including listing, creating and revoking keys on `/ui/api-keys`) send the API key saved at `/ui/api-keys`, and behind Cloudflare Access the `CF_Authorization` cookie authenticates them too. Because `/` and `/ui` link to every app page and service dashboard, they reveal internal service names and topology; keep the UI pages behind Cloudflare Access or off any public unauthenticated tunnel.
 
 ### rag-ingest
 
@@ -171,7 +171,7 @@ Synthesis with a `voice_clone_id` carries the same token to every engine but `xt
 | Method | Path | Auth | Notes |
 |---|---|---|---|
 | GET | `/api/voice/engines` | open | Configured engines and the default |
-| GET | `/api/voice/health` | open | Fans out to Whisper and every engine |
+| GET | `/api/voice/health` | open | Fans out to Whisper and every engine. The body names each configured engine and whether it is reachable, so keep this route off the public tunnel |
 | POST | `/api/voice/transcribe` | auth | multipart `audio`, `?language=` → text |
 | POST | `/api/voice/synthesise` | auth | JSON `{text, engine?, voice_clone_id?, speaker?, emotion="neutral", language="en", speed?, pause_ms?}` → audio URL |
 | POST | `/api/voice/synthesise/stream` | auth | Same fields → SSE, one WAV per sentence |
@@ -230,7 +230,7 @@ All routes require **auth**.
 | GET | `/api/runtime/residents/{name}/health` |
 | POST | `/api/runtime/residents/{name}/admin/{unload\|evict\|wake}` |
 
-`residents` is the argus-iris gateway to the GPU sidecars (`modernbert`, `whisper`, `infinity`, each TTS engine, and the `RUNTIME_EXTRA_RESIDENTS` entries, none by default), whose own ports are loopback-only. Status codes are relayed. The caller sends only a rag-chat API key; rag-chat adds its own `ARGUS_ADMIN_TOKEN` as the Bearer when it calls a sidecar's `/admin/*`, so set the same value on rag-chat and the sidecars (a sidecar with no token answers 503 on `/admin/*`; there is no opt-out). `gpu-tenant.yaml` at the repo root lists these residents for iris.
+`residents` is the argus-iris gateway to the GPU sidecars (`modernbert`, `whisper`, `infinity`, each TTS engine, and the `RUNTIME_EXTRA_RESIDENTS` entries, none by default), whose own ports are loopback-only. Status codes are relayed. The caller sends only a rag-chat API key; rag-chat adds its own `ARGUS_ADMIN_TOKEN` as the Bearer when it calls a sidecar's admin POSTs (`/admin/wake`, `/admin/evict`, `/admin/unload`), so set the same value on rag-chat and the sidecars (a sidecar with no token answers 503 on those POSTs; there is no opt-out). `GET /admin/status` on infinity-manager is a loopback status read and does not take the token. `gpu-tenant.yaml` at the repo root lists these residents for iris.
 
 ### Metrics
 
@@ -316,4 +316,4 @@ These are internal to the compose network unless noted. rag-chat proxies the one
 | Service | Port | Routes |
 |---|---|---|
 | `modernbert` | 7998 (loopback) | `GET /health` (always 200; check `model_state`), `GET /model/status`, `POST /model/load\|evict\|unload` and `PUT /labels` (`ARGUS_ADMIN_TOKEN`, like `/admin/*`), `GET /labels`, `POST /classify`, `POST /embed` (internal compose-network calls from rag-chat) |
-| `infinity` (infinity-manager) | 7997 (loopback) | Proxies the Infinity embeddings/rerank API to a child process that starts on demand and is evicted after `INFINITY_IDLE_TIMEOUT`; `GET /health`, `GET /admin/status`, `POST /admin/wake\|evict` |
+| `infinity` (infinity-manager) | 7997 (loopback) | Proxies the Infinity embeddings/rerank API to a child process that starts on demand and is evicted after `INFINITY_IDLE_TIMEOUT`; `GET /health`, `GET /admin/status`, `POST /admin/wake\|evict\|unload` (`ARGUS_ADMIN_TOKEN`; 503 when unset) |
