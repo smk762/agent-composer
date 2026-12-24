@@ -134,6 +134,15 @@ docker compose up -d --build
 docker logs -f cloudflared
 ```
 
+Or run a published release instead of building it. Check out that release's tag, so the Compose file matches the images, set `AGENT_COMPOSER_TAG` in `.env` (for example `0.2.0`), then:
+
+```bash
+docker compose pull
+docker compose up -d
+```
+
+What changed in each release, and what to do when upgrading: [CHANGELOG.md](CHANGELOG.md).
+
 ### External Qdrant migration checklist
 - Confirm Qdrant API is reachable from this host/container network: `curl -s http://<QDRANT_HOST>:6333/readyz`
 - Point `QDRANT_COLLECTION` at the collection you retrieve from (default `audit_docs`).

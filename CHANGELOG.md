@@ -1,0 +1,112 @@
+# Changelog
+
+Notable changes to `agent-composer`, in the format of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). A
+release's section is what its GitHub Release shows, so write for the person who runs the stack.
+
+## [Unreleased]
+
+### Upgrading from 0.1.0
+
+- **Start the whole stack once with `docker compose up -d --build`** (add `--profile cloud` if you use the tunnel), not
+  one service. The `rag-internal` network now has a fixed subnet (`10.90.18.0/24`, `RAG_INTERNAL_SUBNET`), so Compose
+  has to recreate it, and a single-service `up` stops halfway.
+- Check `.env` against the breaking changes below first: Compose refuses to start without some of these settings.
+
+### Changed
+
+- **Breaking:** the voice engines (Whisper, XTTS, Qwen) and the Wyoming bridges moved to
+  [argus-echo](https://github.com/smk762/argus-echo) and run from its Compose file. Set `WHISPER_URL`, `XTTS_TTS_URL`
+  and `MISO_TTS_URL` to reach them; an empty URL turns that engine off (#82, #83).
+- **Breaking:** content checks go to argus-retina's SingGuard server. Set `GUARD_URL`; without it `/api/guard/check`
+  answers 503. `GUARD_MODEL` and `GUARD_WORKER_CONCURRENCY` are gone (#77).
+- **Breaking:** text is always embedded by Ollama and code by Infinity. `EMBED_BACKEND` is ignored. Points record which
+  embedder made them, and adding to a collection made by another one is a 409. Points from 0.1.0 have no such label and
+  count as a mismatch: re-embed them, or set `EMBEDDER_STRICT=0` while you migrate (#30).
+- **Breaking:** the key of the optional encrypted ingest envelope is derived differently (HKDF, `docs/api.md`). A client
+  that encrypts must use the new key.
+- **Breaking:** the browser pages keep your API key in an HttpOnly cookie that scripts can't read, instead of local
+  storage. Save your key again at `/ui/api-keys` (#214).
+- **Breaking:** the infinity-manager proxy passes a redirect back to the client instead of following it (#228).
+- The four service images run as an unprivileged user (UID 10001). Compose fixes the ownership of existing volumes on
+  its own (#99).
+- Infinity loads only the code embedder, at batch size 8, to use less VRAM. Add the reranker with `INFINITY_MODEL_IDS`
+  (#37).
+- `uvicorn --reload` (`APP_RELOAD`) is off by default, and `.env.example` logs at `INFO`.
+
+### Added
+
+- Images on GHCR: set `AGENT_COMPOSER_TAG` to a release and pull instead of building. Each release tag publishes them
+  and a GitHub Release (#152).
+- GPU leases from argus-iris: chat, embeddings and XTTS wait their turn for the GPU, and can run on another node
+  (`ARGUS_GPU_COORDINATOR=broker`, off by default). iris can also load and evict the GPU sidecars through rag-chat
+  (`/api/runtime/residents`) (#44, #49, #51, #80).
+- `OLLAMA_REMOTE_MODELS` offers models only another node has; `OLLAMA_NO_THINK_MODELS` turns thinking off per model
+  (#219).
+- `EMBED_TASK_PREFIXES=nomic`, `python -m app.reembed` to rebuild a collection, and `scripts/eval_retrieval.py` to
+  compare two (#34).
+- `scripts/ingest_code.py` loads a repository into the code collection, and the repair loop searches it (#36, #38).
+- `python -m app.issue_api_key` creates an API key from the command line (#47).
+- `ECHO_CLONE_TOKEN`: rag-chat's token for argus-echo's voice clones (#110, #227).
+- `scripts/archive_models.py` keeps local copies of open-weight models (#135).
+
+### Fixed
+
+- A chat reply that fails or is cut off says so, is not saved as an answer, and puts your message back in the box
+  (#114, #136).
+- Re-sending a document replaces its chunks safely when two requests overlap (#29).
+- A busy GPU, a timeout or an unreachable backend answers 503 or 504 with a reason instead of a bare 500 (#80, #119,
+  #121).
+- XTTS falls back to the CPU when it can't get the GPU (#80).
+
+### Security
+
+- **Breaking:** `INGEST_SHARED_SECRET` must have at least 32 characters. Generate one with `openssl rand -hex 32`, and
+  change it in every client that signs requests (#224).
+- **Breaking:** `S3_ACCESS_KEY_ID` and `S3_SECRET_ACCESS_KEY` have no default any more; Compose refuses to start without
+  them.
+- **Breaking:** a Cloudflare Access user is accepted only from a verified Access token. Set `CF_ACCESS_TEAM_DOMAIN` and
+  `CF_ACCESS_AUD`, or Access sign-in is refused. The plain email header is no longer trusted.
+- **Breaking:** voice, guard, repair and pipeline calls that do work need a signed-in user or an API key
+  (`docs/api.md` lists what stays open).
+- **Breaking:** the sidecars' admin routes answer 503 until `ARGUS_ADMIN_TOKEN` is set, with no way to open them
+  without a token (#96, #146).
+- **Breaking:** only users in `RAG_CHAT_ADMIN_USERS` may change ModernBERT's labels, which everyone shares. Empty means
+  nobody (#222).
+- **Breaking:** saving an image or video provider key needs `PROVIDER_ENCRYPTION_KEY`. Keys saved by 0.1.0 without it are
+  effectively plain text: encrypt them with `python -m app.providers.reencrypt_keys --apply`, then replace them at the
+  provider (#122).
+- **Breaking:** a repair request may only name an audit server you configured or listed in `AUDIT_API_ALLOWED_HOSTS`
+  (#31).
+- **Breaking:** `BIND_ADDR` no longer exposes Ollama, which has no login. Only `OLLAMA_BIND_IP` does.
+- **Breaking:** `DEV_AUTH_BYPASS` acts only as `DEV_DEFAULT_USER` or a user in `DEV_AUTH_USERS`, and rag-chat won't start
+  with it on a non-loopback address (#190).
+- rag-chat believes `X-Forwarded-Proto` only from loopback and its own Docker network (#223, #226).
+- A repair patch is applied only when the audit server checked it; a failed or missing check counts as a rejection (#29,
+  #75, #118).
+
+### Removed
+
+- **Breaking:** the ingest form at `/ui/ingest`. Ingest needs a signed request; see
+  `scripts/example_tool_calling_client.py`.
+
+## [0.1.0] - 2026-11-14
+
+The first tagged version: a self-hosted AI stack for Docker Compose.
+
+### Added
+
+- `rag-chat`: chat with Ollama models, streaming and tool calls, with context from Qdrant, saved conversations and API
+  keys. Browser pages for chat, history, keys, image generation, Pipeline Lab, guard and voice.
+- `POST /search`: search the document collection from other tools (#25).
+- `rag-ingest`: signed ingestion with replay protection and optional encryption. Text goes in as overlapping windows,
+  source code by function and class. Re-sending a document replaces it, and a signed `POST /delete` removes it (#26).
+- Image and video generation through OpenAI, Stability, Replicate, Together and ComfyUI.
+- A repair loop in which several models fix, criticise and attack a patch, driven by a diff, a branch or an
+  ai-code-auditor pack.
+- SingGuard content checks on local Ollama, with the rule that fired and the model's reason.
+- Voice: Whisper, XTTS and Qwen speech engines, voice cloning, and Wyoming bridges for Home Assistant.
+- ModernBERT text classification and Infinity code embeddings, both unloaded from the GPU when idle.
+- Optional publishing through Cloudflare Tunnel and Access.
+
+[Unreleased]: https://github.com/smk762/agent-composer/compare/v0.1.0...dev
+[0.1.0]: https://github.com/smk762/agent-composer/releases/tag/v0.1.0
