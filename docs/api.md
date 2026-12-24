@@ -140,8 +140,8 @@ Image and video generation go through pluggable providers (`app/providers/`: `op
 | POST | `/api/edit/image` | auth | multipart `prompt`, `image`, `mask?`, `provider?`, `model?`, `size?` |
 | POST | `/api/generate/video` | auth | multipart `prompt`, `image?`, `provider?`, `model?`, `duration?`, `aspect_ratio?` |
 | GET | `/api/generations` | auth | The caller's generations |
-| GET | `/api/generations/{id}` | auth | Status plus media list |
-| GET | `/api/media/{asset_id}` | auth | Asset bytes (local disk or MinIO, per `MEDIA_BACKEND`) |
+| GET | `/api/generations/{id}` | auth | Status plus media list. Owner only: another user's id is a 404, like an unknown one |
+| GET | `/api/media/{asset_id}` | auth | Asset bytes (local disk or MinIO, per `MEDIA_BACKEND`). Owner only: another user's id is a 404, like an unknown one |
 | GET | `/api/providers` | auth | Registered providers and whether each is configured |
 | GET | `/api/providers/{name}` | auth | Stored config: `has_api_key`, `settings`, `enabled` (the key itself is never returned) |
 | POST | `/api/providers/{name}/configure` | auth | Store the API key and settings |

@@ -405,6 +405,26 @@ class GuardTests(unittest.TestCase):
             self.assertEqual((dest / "index.json.corrupt").read_text(encoding="utf-8"), "first-corrupt\n")
             self.assertEqual((dest / "index.json.corrupt.1").read_text(encoding="utf-8"), "second-corrupt\n")
 
+    def test_a_corrupt_index_is_backed_up_where_hard_links_are_unsupported(self) -> None:
+        # pack-agent-composer-02d66c146e: os.link's EPERM aborted the run and left the bad index in place.
+        import errno
+        from unittest import mock
+
+        def no_links(src, dst):
+            raise OSError(errno.EPERM, "Operation not permitted")
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(archive_models.os, "link", no_links):
+            dest = Path(tmp)
+            sidecar = dest / "llm" / "org" / "model" / "ARCHIVE.json"
+            sidecar.parent.mkdir(parents=True)
+            sidecar.write_text('{"repo": "org/model"}', encoding="utf-8")
+            for text in ("first-corrupt", "second-corrupt"):
+                (dest / "index.json").write_text(text, encoding="utf-8")
+                self.assertEqual(archive_models._load_index(dest), {"models": [{"repo": "org/model"}]})
+            self.assertFalse((dest / "index.json").exists())
+            self.assertEqual((dest / "index.json.corrupt").read_text(encoding="utf-8"), "first-corrupt")
+            self.assertEqual((dest / "index.json.corrupt.1").read_text(encoding="utf-8"), "second-corrupt")
+
     def test_the_dotenv_test_passes_with_model_archive_dir_already_set(self) -> None:
         # pack-agent-composer-678aed5d47
         import os

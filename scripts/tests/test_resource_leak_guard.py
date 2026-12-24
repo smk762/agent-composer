@@ -213,40 +213,35 @@ def _bound_name(target: ast.AST) -> str | None:
     return None
 
 
+def _unpacked(target: ast.AST, value: ast.AST) -> list[tuple[str, ast.AST]]:
+    """(name, value) pairs of one assignment target. Tuple elements are matched one to one from both
+    ends up to a starred element; between those, any name may get any value, so each is paired with all."""
+    if isinstance(target, ast.Starred):
+        target = target.value
+    if not isinstance(target, (ast.Tuple, ast.List)):
+        name = _bound_name(target)
+        return [(name, value)] if name else []
+    if not isinstance(value, (ast.Tuple, ast.List)):
+        return [pair for elt in target.elts for pair in _unpacked(elt, value)]
+    targets, values = list(target.elts), list(value.elts)
+    out: list[tuple[str, ast.AST]] = []
+    for end in (0, -1):
+        while targets and values and not isinstance(targets[end], ast.Starred) \
+                and not isinstance(values[end], ast.Starred):
+            out += _unpacked(targets.pop(end), values.pop(end))
+    for elt in targets:
+        for v in values:
+            out += _unpacked(elt, v.value if isinstance(v, ast.Starred) else v)
+    return out
+
+
 def _assignment_bindings(node: ast.AST) -> list[tuple[str, ast.AST]]:
     """Local, annotated and attribute bindings of a client, including tuple unpacking."""
     if isinstance(node, ast.AnnAssign):
-        if node.value is None:
-            return []
-        name = _bound_name(node.target)
-        return [(name, node.value)] if name else []
+        return _unpacked(node.target, node.value) if node.value is not None else []
     if not isinstance(node, ast.Assign):
         return []
-    out: list[tuple[str, ast.AST]] = []
-    for target in node.targets:
-        if isinstance(target, (ast.Tuple, ast.List)) and isinstance(node.value, (ast.Tuple, ast.List)):
-            t_elts, v_elts = target.elts, node.value.elts
-            t_starred = [i for i, e in enumerate(t_elts) if isinstance(e, ast.Starred)]
-            v_has_starred = any(isinstance(e, ast.Starred) for e in v_elts)
-            if not t_starred and not v_has_starred and len(t_elts) == len(v_elts):
-                pairs = list(zip(t_elts, v_elts, strict=True))
-            elif len(t_starred) == 1 and not v_has_starred and len(v_elts) >= len(t_elts) - 1:
-                idx = t_starred[0]
-                tail = len(t_elts) - idx - 1
-                pairs = list(zip(t_elts[:idx], v_elts[:idx], strict=True))
-                if tail > 0:
-                    pairs.extend(zip(t_elts[idx + 1 :], v_elts[len(v_elts) - tail :], strict=True))
-            else:
-                pairs = []
-            for elt, value in pairs:
-                name = _bound_name(elt)
-                if name:
-                    out.append((name, value))
-        else:
-            name = _bound_name(target)
-            if name:
-                out.append((name, node.value))
-    return out
+    return [pair for target in node.targets for pair in _unpacked(target, node.value)]
 
 
 def violations(source: str, name: str = "<src>") -> list[str]:
@@ -308,6 +303,20 @@ class ResourceLeakGuardTests(unittest.TestCase):
             "        c.close()\n"
         )
         self.assertEqual(violations(closed), [])
+
+    def test_unpacking_around_a_starred_element_is_checked(self) -> None:
+        # pack-agent-composer-a859d9893e: a starred value used to drop every binding of the statement.
+        for line, names in (
+            ("a, c = *xs, httpx.Client()", {"c"}),
+            ("c, a = httpx.Client(), *xs", {"c"}),
+            ("a, b, d = *xs, httpx.Client(), *xs", {"a", "b", "d"}),
+            ("(a, c), b = (1, httpx.Client()), 2", {"c"}),
+            ("a, *cs = 1, httpx.Client()", {"cs"}),
+        ):
+            with self.subTest(line=line):
+                found = violations(f"import httpx\n\ndef f(xs):\n    {line}\n    return 1\n")
+                self.assertEqual({v.split("bound to '")[1].split("'")[0] for v in found}, names, found)
+        self.assertEqual(violations("import httpx\n\ndef f(xs):\n    a, b = *xs, 1\n    return a\n"), [])
 
     # pack-agent-composer-57f194042d
     def test_a_close_on_only_some_paths_does_not_count(self) -> None:

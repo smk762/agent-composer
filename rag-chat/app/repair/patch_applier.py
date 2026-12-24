@@ -170,16 +170,18 @@ def _run_bounded(
         text=True,
         start_new_session=True,
     )
+    reaped = False
     try:
         try:
             stdout, stderr = proc.communicate(input=input_text, timeout=timeout)
         except subprocess.TimeoutExpired:
+            reaped = True  # once only: a child that survives the kill would double the wait
             _kill_and_reap(proc, timeout)
             detail = " and did not exit after kill" if proc.poll() is None else ""
             raise RuntimeError(f"git apply timed out after {timeout:g}s{detail}") from None
         return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
     finally:
-        if proc.poll() is None:
+        if not reaped and proc.poll() is None:
             _kill_and_reap(proc, timeout)
         for stream in (proc.stdin, proc.stdout, proc.stderr):
             if stream is not None:
