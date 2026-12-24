@@ -31,6 +31,7 @@ from app.config import (
     DEV_AUTH_BYPASS,
     DEV_AUTH_USERS,
     DEV_DEFAULT_USER,
+    RAG_CHAT_ADMIN_USERS,
     UTC,
 )
 from app.db import get_db
@@ -331,3 +332,11 @@ async def require_user(
         return AuthContext(user_id=_dev_user(request), via="dev")
 
     raise HTTPException(401, "Authentication required")
+
+
+async def require_admin(user: AuthContext = Depends(require_user)) -> AuthContext:
+    """``require_user``, limited to ``RAG_CHAT_ADMIN_USERS`` (empty: nobody). The dev bypass counts as
+    admin: it already turns authentication off."""
+    if user.via != "dev" and user.user_id.casefold() not in RAG_CHAT_ADMIN_USERS:
+        raise HTTPException(403, "Admin only: this user is not in RAG_CHAT_ADMIN_USERS")
+    return user

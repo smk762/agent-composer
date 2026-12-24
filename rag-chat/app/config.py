@@ -104,6 +104,11 @@ DEV_DEFAULT_USER = os.getenv("DEV_DEFAULT_USER", "dev@example.com")
 # Other users the dev bypass may act as via X-Dev-User (comma-separated). Empty: only DEV_DEFAULT_USER,
 # so a caller can't name an arbitrary (real) user just by sending the header.
 DEV_AUTH_USERS = frozenset(u.strip() for u in os.getenv("DEV_AUTH_USERS", "").split(",") if u.strip())
+# Users (API-key user ids, Access emails; comma-separated, any case) allowed to change what every user shares,
+# such as ModernBERT's labels. Empty: nobody.
+RAG_CHAT_ADMIN_USERS = frozenset(
+    u.strip().casefold() for u in os.getenv("RAG_CHAT_ADMIN_USERS", "").split(",") if u.strip()
+)
 # Cloudflare Access: identity comes only from a verified Cf-Access-Jwt-Assertion
 # (or CF_Authorization cookie). Both must be set or Access identity is refused.
 

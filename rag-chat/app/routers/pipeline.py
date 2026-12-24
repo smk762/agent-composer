@@ -11,7 +11,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, StringConstraints, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth import require_user
+from app.auth import require_admin, require_user
 from app.db import get_db
 from app.gpu_lease import OllamaLeaseUnavailable, ollama_lease
 from app.upstream_errors import upstream_error
@@ -117,6 +117,13 @@ def _modernbert_error(exc: httpx.HTTPError) -> HTTPException:
     return HTTPException(503, detail="ModernBERT service unreachable")
 
 
+def _admin_headers() -> dict[str, str]:
+    """The sidecar's admin credential. Without one nothing is sent: a 503 here, not a bare request."""
+    if not ARGUS_ADMIN_TOKEN:
+        raise HTTPException(503, detail="ARGUS_ADMIN_TOKEN is unset; ModernBERT admin calls are disabled")
+    return {"Authorization": f"Bearer {ARGUS_ADMIN_TOKEN}"}
+
+
 async def _get(path: str, timeout: float = _TIMEOUT_FAST):
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
@@ -129,8 +136,7 @@ async def _get(path: str, timeout: float = _TIMEOUT_FAST):
 
 async def _post(path: str, json=None, timeout: float = _TIMEOUT_FAST):
     # The sidecar gates its /model/* lifecycle with ARGUS_ADMIN_TOKEN, like /admin/*.
-    admin = path.startswith("/model/") and ARGUS_ADMIN_TOKEN
-    headers = {"Authorization": f"Bearer {ARGUS_ADMIN_TOKEN}"} if admin else {}
+    headers = _admin_headers() if path.startswith("/model/") else {}
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
             r = await client.post(f"{MODERNBERT_URL}{path}", json=json, headers=headers)
@@ -175,9 +181,9 @@ class LabelUpdate(BaseModel):
     labels: List[str]
 
 
-@router.put("/labels", dependencies=[Depends(require_user)])
+@router.put("/labels", dependencies=[Depends(require_admin)])  # one label set for every user
 async def update_labels(body: LabelUpdate):
-    headers = {"Authorization": f"Bearer {ARGUS_ADMIN_TOKEN}"} if ARGUS_ADMIN_TOKEN else {}
+    headers = _admin_headers()
     try:
         async with httpx.AsyncClient(timeout=_TIMEOUT_INFER) as client:
             r = await client.put(f"{MODERNBERT_URL}/labels", json=body.model_dump(), headers=headers)
