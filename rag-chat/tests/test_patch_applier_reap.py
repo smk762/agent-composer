@@ -1,5 +1,6 @@
 """Timeouts in patch_applier must kill the process group and close pipes."""
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -71,6 +72,20 @@ class ReapTests(unittest.TestCase):
         proc.stdin.close.assert_called()
         proc.stdout.close.assert_called()
         proc.stderr.close.assert_called()
+
+    def test_an_unkillable_child_is_killed_and_waited_for_once(self) -> None:
+        # pack-agent-composer-b9484e51b1: the finally block repeated the kill and its wait.
+        expired = subprocess.TimeoutExpired(cmd="x", timeout=0.1)
+        proc = mock.Mock(pid=999999)
+        proc.poll.return_value = None
+        proc.communicate.side_effect = expired
+        proc.wait.side_effect = expired
+        with mock.patch("app.repair.patch_applier.subprocess.Popen", return_value=proc), \
+                mock.patch("app.repair.patch_applier.os.killpg") as killpg, \
+                self.assertRaisesRegex(RuntimeError, "did not exit after kill"):
+            _run_bounded(["git", "apply"], cwd=Path("."), timeout=0.1)
+        killpg.assert_called_once()
+        proc.wait.assert_called_once()
 
 
 if __name__ == "__main__":

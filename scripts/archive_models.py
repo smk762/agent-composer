@@ -361,6 +361,13 @@ def _load_index(dest: Path) -> dict:
             break
         except FileExistsError:
             n += 1
+        except OSError:  # no hard links here (exFAT, some FUSE and network mounts): copy, never overwriting
+            try:
+                with open(path, "rb") as src, open(backup, "xb") as dst:
+                    shutil.copyfileobj(src, dst)
+                break
+            except FileExistsError:
+                n += 1
     path.unlink()
     print(f"  {path} was unusable: kept as {backup.name}, rebuilt from the ARCHIVE.json files", file=sys.stderr)
     rows = [_read_json(sidecar) for sidecar in sorted(dest.glob("*/*/*/ARCHIVE.json"))]
