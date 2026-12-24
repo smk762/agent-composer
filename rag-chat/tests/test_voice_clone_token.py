@@ -1,4 +1,4 @@
-"""rag-chat sends its ECHO_CLONE_TOKEN to an engine's clone routes, and to nothing else.
+"""rag-chat sends its ECHO_CLONE_TOKEN to an engine's clone routes and to Miso with a clone's voice, nothing else.
 
 argus-echo closes /clone-voice, /clones/import, /clones/{id}/download and DELETE /clones/{id} to anything but a
 named consumer's token. No network: httpx.AsyncClient is replaced by a recorder that keeps each call's headers.
