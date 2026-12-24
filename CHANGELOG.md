@@ -62,7 +62,8 @@ release's section is what its GitHub Release shows, so write for the person who 
   compare two (#34).
 - `scripts/ingest_code.py` loads a repository into the code collection, and the repair loop searches it (#36, #38).
 - `python -m app.issue_api_key` creates an API key from the command line (#47).
-- `ECHO_CLONE_TOKEN`: rag-chat's token for argus-echo's voice clones (#110, #227).
+- `ECHO_CLONE_TOKEN`: rag-chat's token for argus-echo's voice clones, sent when making, moving or deleting one and when
+  speaking in one (#110, #227).
 - `scripts/archive_models.py` keeps local copies of open-weight models (#135).
 
 ### Fixed
