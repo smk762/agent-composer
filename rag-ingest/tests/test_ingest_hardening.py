@@ -246,7 +246,7 @@ class EmbedderGuardTests(_QdrantCase):
 
 
 def _run(code, env_extra=None, flags=()):
-    env = {**os.environ, "INGEST_SHARED_SECRET": "test-only-secret-0123", **(env_extra or {})}
+    env = {**os.environ, "INGEST_SHARED_SECRET": "test-only-secret-0123456789abcdef", **(env_extra or {})}
     return subprocess.run([sys.executable, *flags, "-c", code], cwd=SERVICE_DIR, env=env,
                           capture_output=True, text=True, timeout=120)
 

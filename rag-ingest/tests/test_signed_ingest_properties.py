@@ -22,7 +22,7 @@ os.environ.setdefault("INGEST_NONCE_DB", os.path.join(tempfile.mkdtemp(prefix="i
 
 import conftest  # noqa: F401  hypothesis profiles (unittest does not load conftest.py itself)
 
-with mock.patch.dict("os.environ", {"INGEST_SHARED_SECRET": "test-only-secret-0123"}):
+with mock.patch.dict("os.environ", {"INGEST_SHARED_SECRET": "test-only-secret-0123456789abcdef"}):
     from app import main  # main refuses to import without a secret
 
 from cryptography.fernet import Fernet

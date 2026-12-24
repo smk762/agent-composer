@@ -111,7 +111,7 @@ class MainTtlTests(unittest.TestCase):
         )
         env = {
             **os.environ,
-            "INGEST_SHARED_SECRET": "test-only-secret-0123",
+            "INGEST_SHARED_SECRET": "test-only-secret-0123456789abcdef",
             "INGEST_MAX_SKEW_S": "3600",
             "INGEST_NONCE_STORE": "sqlite",
             "INGEST_NONCE_DB": os.path.join(tempfile.mkdtemp(prefix="nonce-test-"), "n.db"),
