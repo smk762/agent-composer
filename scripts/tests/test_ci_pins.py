@@ -6,6 +6,7 @@ Actions are referenced by full commit SHA (a tag can be moved to other code), an
 exact version (the lint gates depend on specific rule codes and their behaviour).
 """
 
+import json
 import re
 import unittest
 from pathlib import Path
@@ -36,6 +37,14 @@ class SuiteRulesTests(unittest.TestCase):
         self.assertRegex(CI, r"(?m)^  suite-rules:\n(?:    #.*\n)*    uses: smk762/argus-ci/\.github/workflows/"
                              r"suite-rules\.yml@[0-9a-f]{40}\b")
         self.assertTrue((ROOT / ".suite-rules-baseline.json").is_file(), "no .suite-rules-baseline.json")
+
+    def test_the_baseline_holds_no_admin_or_agent_file_hits(self) -> None:
+        # pack-agent-composer-7d1920d415, pack-agent-composer-c1bc5e0c45: the admin checks fail closed and
+        # .github/CODEOWNERS owns the agent files, so an entry here could only hide a regression.
+        entries = json.loads((ROOT / ".suite-rules-baseline.json").read_text(encoding="utf-8"))["entries"]
+        kept = [e for e in entries if e["rule"] in ("admin-fail-open", "agent-instruction-owners")]
+        self.assertEqual(kept, [])
+        self.assertNotIn("ARGUS_ADMIN_OPEN", (ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
 
 
 class CiPermissionsTests(unittest.TestCase):
