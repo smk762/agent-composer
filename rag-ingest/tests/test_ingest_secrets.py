@@ -15,7 +15,7 @@ from unittest import mock
 
 os.environ.setdefault("INGEST_NONCE_DB", os.path.join(tempfile.mkdtemp(prefix="ingest-test-"), "nonces.db"))
 
-SECRET = "test-only-secret-0123"
+SECRET = "test-only-secret-0123456789abcdef"
 with mock.patch.dict("os.environ", {"INGEST_SHARED_SECRET": SECRET}):
     from app import main  # main refuses to import without a secret
 

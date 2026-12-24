@@ -8,7 +8,7 @@ from unittest import mock
 
 os.environ.setdefault("INGEST_NONCE_DB", os.path.join(tempfile.mkdtemp(prefix="ingest-test-"), "nonces.db"))
 
-with mock.patch.dict("os.environ", {"INGEST_SHARED_SECRET": "test-only-secret-0123"}):
+with mock.patch.dict("os.environ", {"INGEST_SHARED_SECRET": "test-only-secret-0123456789abcdef"}):
     from app import main  # main refuses to import without a secret
 
 from fastapi.testclient import TestClient
@@ -56,9 +56,12 @@ class SecretCheckTests(unittest.TestCase):
         )
 
     def test_short_secret_refuses_to_start(self) -> None:
-        r = self._import_with("short")
-        self.assertNotEqual(r.returncode, 0)
-        self.assertIn("at least 16 characters", r.stderr)
+        # pack-agent-composer-595b2fedc4: 16 hex characters (64 bits) used to pass.
+        for secret in ("short", "0123456789abcdef", "f" * 31):
+            with self.subTest(secret=secret):
+                r = self._import_with(secret)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("at least 32 characters", r.stderr)
 
     def test_empty_secret_refuses_to_start(self) -> None:
         r = self._import_with("")

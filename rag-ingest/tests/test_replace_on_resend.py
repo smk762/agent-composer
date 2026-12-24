@@ -294,7 +294,7 @@ class DeleteEndpointTests(unittest.TestCase):
     def _post(self, body):
         from fastapi.testclient import TestClient
 
-        with mock.patch.dict("os.environ", {"INGEST_SHARED_SECRET": "test-only-secret-0123"}):
+        with mock.patch.dict("os.environ", {"INGEST_SHARED_SECRET": "test-only-secret-0123456789abcdef"}):
             from app import main
         with mock.patch.object(main, "verify_signature", lambda *a, **k: None), \
                 mock.patch.dict("os.environ", {"INGEST_ALLOWED_COLLECTIONS": "extra"}), \

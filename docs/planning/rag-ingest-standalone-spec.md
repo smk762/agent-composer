@@ -99,7 +99,7 @@ Must support at minimum:
 ### Request signing (what the HMAC covers)
 Matches the current implementation (`rag-ingest/app/main.py`: `sign_body`, `verify_signature`, `_signed_json`):
 
-- Key: `key = SHA-256(INGEST_SHARED_SECRET)` (raw 32-byte digest). The secret must be at least 16 characters.
+- Key: `key = SHA-256(INGEST_SHARED_SECRET)` (raw 32-byte digest). The secret must be at least 32 characters.
 - Canonical string (ASCII): `"{X-Timestamp}.{X-Nonce}.{hex(SHA-256(raw request body))}"`, where the
   timestamp is integer Unix seconds and the body digest is lowercase hex over the exact bytes sent
   (for an encrypted request, the `{"token": …}` envelope as sent).

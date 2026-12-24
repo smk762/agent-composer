@@ -68,8 +68,9 @@ NONCE_ALLOW_SQLITE_FALLBACK = os.environ.get("INGEST_NONCE_ALLOW_SQLITE_FALLBACK
 MAX_SKEW_S = int(os.environ.get("INGEST_MAX_SKEW_S", "300"))
 EMBED_MODEL = os.environ.get("EMBED_MODEL", "nomic-embed-text")
 
-# Shorter than this is guessable: anyone who guesses it can sign writes to Qdrant.
-MIN_SECRET_LEN = 16
+# 128 bits as hex (`openssl rand -hex 16`). A captured signature lets anyone test guesses offline, and
+# whoever finds the secret can sign writes to Qdrant.
+MIN_SECRET_LEN = 32
 
 
 def _check_secret(secret: str) -> None:

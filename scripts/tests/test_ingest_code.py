@@ -204,25 +204,25 @@ class SharedSecretTests(unittest.TestCase):
             self._secret(None, {"INGEST_SHARED_SECRET": ""})
 
     def test_env_then_dotenv(self) -> None:
-        self.assertEqual(self._secret("INGEST_SHARED_SECRET=fromfile-0123456789\n",
-                                      {"INGEST_SHARED_SECRET": "fromenv-0123456789"}), "fromenv-0123456789")
-        self.assertEqual(self._secret("INGEST_SHARED_SECRET='fromfile-0123456789'\n", {}), "fromfile-0123456789")
+        self.assertEqual(self._secret("INGEST_SHARED_SECRET=fromfile-0123456789-0123456789abcdef\n",
+                                      {"INGEST_SHARED_SECRET": "fromenv-0123456789-0123456789abcdef"}), "fromenv-0123456789-0123456789abcdef")
+        self.assertEqual(self._secret("INGEST_SHARED_SECRET='fromfile-0123456789-0123456789abcdef'\n", {}), "fromfile-0123456789-0123456789abcdef")
 
     def test_blank_or_short_env_value_exits(self) -> None:
-        for value in (" " * 32, "\t\n", "short", "  short-padded  "):
+        for value in (" " * 32, "\t\n", "short", "  short-padded  ", "0123456789abcdef", "f" * 31):
             with self.subTest(value=repr(value)), self.assertRaises(SystemExit):
                 self._secret(None, {"INGEST_SHARED_SECRET": value})
 
     def test_env_value_is_trimmed(self) -> None:
-        self.assertEqual(self._secret(None, {"INGEST_SHARED_SECRET": " fromenv-0123456789\n"}), "fromenv-0123456789")
+        self.assertEqual(self._secret(None, {"INGEST_SHARED_SECRET": " fromenv-0123456789-0123456789abcdef\n"}), "fromenv-0123456789-0123456789abcdef")
 
     def test_only_one_matching_quote_pair_is_removed(self) -> None:
         # A quote that belongs to the secret survives; mismatched quotes are kept as-is.
-        self.assertEqual(self._secret("INGEST_SHARED_SECRET=\"abc-0123456789-xyz'\"\n", {}), "abc-0123456789-xyz'")
-        self.assertEqual(self._secret("INGEST_SHARED_SECRET=abc-0123456789-xyz'\n", {}), "abc-0123456789-xyz'")
+        self.assertEqual(self._secret("INGEST_SHARED_SECRET=\"abc-0123456789-0123456789abcdef-xyz'\"\n", {}), "abc-0123456789-0123456789abcdef-xyz'")
+        self.assertEqual(self._secret("INGEST_SHARED_SECRET=abc-0123456789-0123456789abcdef-xyz'\n", {}), "abc-0123456789-0123456789abcdef-xyz'")
 
     def test_export_prefix_and_indent_are_understood(self) -> None:
-        self.assertEqual(self._secret("  export INGEST_SHARED_SECRET=fromfile-0123456789\n", {}), "fromfile-0123456789")
+        self.assertEqual(self._secret("  export INGEST_SHARED_SECRET=fromfile-0123456789-0123456789abcdef\n", {}), "fromfile-0123456789-0123456789abcdef")
 
 
 if __name__ == "__main__":

@@ -37,7 +37,7 @@ SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "bu
 
 
 # rag-ingest refuses to start with a shorter secret (MIN_SECRET_LEN in rag-ingest/app/main.py).
-MIN_SECRET_LEN = 16
+MIN_SECRET_LEN = 32
 
 
 def _dotenv_value(raw: str) -> str:

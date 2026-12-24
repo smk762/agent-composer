@@ -93,7 +93,7 @@ cp .env.example .env
 
 Required:
 - `CF_TUNNEL_TOKEN`: Cloudflared tunnel token (from Cloudflare Zero Trust)
-- `INGEST_SHARED_SECRET`: shared secret used for ingestion HMAC (and, through HKDF, for optional envelope encryption). At least 16 characters, not counting surrounding whitespace; use a random value (`openssl rand -hex 32`), not a typed password
+- `INGEST_SHARED_SECRET`: shared secret used for ingestion HMAC (and, through HKDF, for optional envelope encryption). At least 32 characters, not counting surrounding whitespace; use a random value (`openssl rand -hex 32`), not a typed password
 - `QDRANT_URL`: external Qdrant HTTP endpoint (example: `http://<INFRA_HOST>:6333`)
 
 Optional:
