@@ -441,6 +441,7 @@ networks:
     driver: bridge
     # Pinned, since rag-chat trusts this range's X-Forwarded-Proto. Outside the pools Docker assigns
     # from by default, so no other network can take it while the stack is down.
+    # A change here needs one full `up -d`: a single-service one fails and leaves that service stopped.
     ipam:
       config:
         - subnet: ${RAG_INTERNAL_SUBNET:-10.90.18.0/24}
