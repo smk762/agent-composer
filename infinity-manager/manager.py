@@ -338,6 +338,17 @@ def _upstream_url(path: str) -> Optional[URL]:
     return URL(f"{UPSTREAM}/{urllib.parse.quote(canonical, safe=_PATH_SAFE)}", encoded=True)
 
 
+def _client_location(location: str) -> str:
+    """A redirect's Location as the client can use it.
+
+    The child names itself by its own address (http://127.0.0.1:7998/...), which means nothing to the client, so
+    that becomes a path on this server. One leading slash only: ``//host`` would name another server.
+    """
+    if location == UPSTREAM or location.startswith((f"{UPSTREAM}/", f"{UPSTREAM}?")):
+        return "/" + location[len(UPSTREAM):].lstrip("/\\")
+    return location
+
+
 async def _read_capped(chunks: AsyncIterator[bytes], limit: int, status: int, what: str) -> bytes:
     """All of *chunks*, or an HTTP *status* as soon as they pass *limit* bytes."""
     body = bytearray()
@@ -374,6 +385,8 @@ async def proxy(path: str, request: Request) -> Response:
                 params=list(request.query_params.multi_items()),
                 data=body,
                 headers=headers,
+                # A redirect is the client's to follow, through _upstream_url's check like any other request.
+                allow_redirects=False,
             ) as upstream_response:
                 content = await _read_capped(
                     upstream_response.content.iter_chunked(64 * 1024), MAX_RESPONSE_BYTES, 502, "Infinity's response"
@@ -383,6 +396,9 @@ async def proxy(path: str, request: Request) -> Response:
                     for key, value in upstream_response.headers.items()
                     if key.lower() not in HOP_BY_HOP_HEADERS and key.lower() not in STALE_BODY_HEADERS
                 }
+                for key in response_headers:
+                    if key.lower() == "location":
+                        response_headers[key] = _client_location(response_headers[key])
                 content_type = upstream_response.headers.get("content-type")
                 status_code = upstream_response.status
         return Response(

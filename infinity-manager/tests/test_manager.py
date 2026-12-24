@@ -136,8 +136,12 @@ class ProxyEncodingTests(unittest.IsolatedAsyncioTestCase):
         serving = asyncio.create_task(server.serve(sockets=[listener]))
         statuses = {}
         try:
-            while not server.started:
-                await asyncio.sleep(0.01)
+            async with asyncio.timeout(10):
+                while not server.started:
+                    if serving.done():
+                        serving.result()  # raises what stopped it
+                        self.fail("the test server stopped before it started")
+                    await asyncio.sleep(0.01)
             for target in targets:
                 reader, writer = await asyncio.open_connection(*listener.getsockname())
                 writer.write(b"GET " + target + b" HTTP/1.1\r\nHost: manager\r\nConnection: close\r\n\r\n")
@@ -167,6 +171,47 @@ class ProxyEncodingTests(unittest.IsolatedAsyncioTestCase):
         statuses = await self._over_the_wire(targets)
         self.assertEqual(self.upstream_seen, [])
         self.assertEqual({target: status for target, status in statuses.items() if status != 404}, {})
+
+    async def _redirected(self, location: str, method: str = "GET") -> httpx.Response:
+        """The manager's answer when the upstream answers 307 with *location*."""
+        async def redirect(request: web.Request) -> web.Response:
+            return web.Response(status=307, headers={"Location": location})
+
+        app = web.Application()
+        app.router.add_route("*", "/moved", redirect)
+        app.router.add_route("*", "/{tail:.*}", self._record)
+        server = TestServer(app)
+        await server.start_server()
+        self.addAsyncCleanup(server.close)
+        manager.UPSTREAM = str(server.make_url("")).rstrip("/")
+        transport = httpx.ASGITransport(app=manager.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://manager") as client:
+            return await client.request(method, "/moved")
+
+    async def _record(self, request: web.Request) -> web.Response:
+        self.upstream_seen.append(request.raw_path)
+        return web.json_response({"reached": request.raw_path})
+
+    async def test_an_upstream_redirect_goes_back_to_the_client_unfollowed(self):
+        for method in ("GET", "POST"):
+            for location in ("/admin/status", "/embeddings/", "https://elsewhere.example/x"):
+                with self.subTest(method=method, location=location):
+                    resp = await self._redirected(location, method)
+                    self.assertEqual((resp.status_code, resp.headers["location"]), (307, location))
+        self.assertEqual(self.upstream_seen, [])
+
+    async def test_a_redirect_to_the_childs_own_address_becomes_a_path_here(self):
+        # A path the client then asks for is checked like any other: /admin/status is refused there.
+        for path, wanted in (
+            ("/embeddings/?a=1", "/embeddings/?a=1"),
+            ("", "/"),
+            ("?a=1", "/?a=1"),
+            ("//elsewhere.example/x", "/elsewhere.example/x"),
+            ("/\\elsewhere.example/x", "/elsewhere.example/x"),
+        ):
+            self.assertEqual(manager._client_location(manager.UPSTREAM + path), wanted)
+        for other in (f"{manager.UPSTREAM}0/x", "https://elsewhere.example/x", "//elsewhere.example/x", "next"):
+            self.assertEqual(manager._client_location(other), other)
 
     async def test_ordinary_paths_arrive_as_they_were_sent(self):
         paths = [
