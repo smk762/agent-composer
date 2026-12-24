@@ -1,0 +1,3 @@
+# Files that instruct coding agents (suite rule agent-instruction-owners). The last matching pattern wins.
+/AGENTS.md @smk762
+/.cursor/rules/agent-coding-packs.mdc @smk762

@@ -32,42 +32,6 @@
  ],
  "entries": [
   {
-   "rule": "admin-fail-open",
-   "path": "infinity-manager/manager.py",
-   "text": "if not token:",
-   "count": 1
-  },
-  {
-   "rule": "admin-fail-open",
-   "path": "infinity-manager/manager.py",
-   "text": "return os.environ.get(\"ARGUS_ADMIN_OPEN\", \"0\").strip().lower() in {\"1\", \"true\", \"yes\", \"on\"}",
-   "count": 1
-  },
-  {
-   "rule": "admin-fail-open",
-   "path": "modernbert/app/main.py",
-   "text": "if _env_flag(\"ARGUS_ADMIN_OPEN\"):",
-   "count": 2
-  },
-  {
-   "rule": "admin-fail-open",
-   "path": "modernbert/app/main.py",
-   "text": "if not token:",
-   "count": 1
-  },
-  {
-   "rule": "agent-instruction-owners",
-   "path": ".cursor/rules/agent-coding-packs.mdc",
-   "text": "---",
-   "count": 1
-  },
-  {
-   "rule": "agent-instruction-owners",
-   "path": "AGENTS.md",
-   "text": "<!-- ai-audit:agent-packs:start -->",
-   "count": 1
-  },
-  {
    "rule": "compose-loopback",
    "path": "docker-compose.lan-ollama.yml",
    "text": "- \"${OLLAMA_BIND_IP:?set OLLAMA_BIND_IP to the LAN IP Ollama should bind}:${OLLAMA_PORT:-11434}:11434\"",
