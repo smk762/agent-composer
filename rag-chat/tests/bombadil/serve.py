@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import shutil
+import signal
 import socket
 import sys
 import tempfile
@@ -121,6 +122,8 @@ def main() -> None:
     parser.add_argument("--ready-file", help="write the URL here once listening")
     args = parser.parse_args()
 
+    # run.sh stops this with SIGTERM, and uvicorn raises that again once it has shut down: exit through the finally.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     root = Path(tempfile.mkdtemp(prefix="rag-chat-bombadil-"))
     try:
         backend_sock, backend_url = listen()

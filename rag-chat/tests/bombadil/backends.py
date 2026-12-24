@@ -12,8 +12,9 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 # Leaves a [data-pwned] element behind if a page puts it in its markup: as an element, or out of an attribute
-# in either quote. The page probe looks for one, and for the flag onerror sets.
-HOSTILE = """<img src=x data-pwned=1 onerror="window.__pwned=1">" data-pwned="1" ' data-pwned='1"""
+# in either quote. Its own values are unquoted: another quote would end the attribute early or swallow the tag.
+# The page probe looks for the element, and for the flag onerror sets.
+HOSTILE = """<img src=x data-pwned=1 onerror=window.__pwned=1>" data-pwned=1 ' data-pwned=1"""
 
 REPLIES = ("markup", "error line", "answer", "cut off", "http 500", "empty", "dropped")
 MODELS = ("qwen3:8b", f"other:{HOSTILE}")
@@ -88,7 +89,7 @@ def create_backends() -> FastAPI:
 
     @app.post("/classify")
     def classify():
-        return {"labels": ["calm", HOSTILE[:60]], "scores": [0.9, 0.4], "elapsed_ms": 3, "model": "modernbert",
+        return {"labels": ["calm", HOSTILE], "scores": [0.9, 0.4], "elapsed_ms": 3, "model": "modernbert",
                 "mode": "zero-shot"}
 
     @app.post("/api/guard/check")

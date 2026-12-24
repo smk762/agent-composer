@@ -9,7 +9,7 @@ export { noUncaughtExceptions, noUnhandledPromiseRejections } from "@antithesish
 
 type Probe = {
   secrets: string[];
-  createdHere: string | null;
+  createdHere: string[];
   unconfirmed: string[];
   streaming: number;
   checking: number;
@@ -36,7 +36,7 @@ const page = extract((state) => {
           if (attr.value.includes(secret)) leaks.push(`attribute ${attr.name} of ${el.tagName}`);
       for (const field of fields) {
         // The two fields a key belongs in: the one it is pasted into, and the one a new key is shown in once.
-        const allowed = field.id === "savedKey" || (field.id === "secret" && secret === p.createdHere);
+        const allowed = field.id === "savedKey" || (field.id === "secret" && p.createdHere.includes(secret));
         if (field.value.includes(secret) && !allowed) leaks.push(`field #${field.id}`);
       }
     }
