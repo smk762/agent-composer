@@ -254,8 +254,9 @@ VOICE_CLIP_MAX_BYTES = get_int("VOICE_CLIP_MAX_BYTES", 16 * 1024 * 1024)
 VOICE_ARCHIVE_MAX_BYTES = get_int("VOICE_ARCHIVE_MAX_BYTES", 64 * 1024 * 1024)
 # rag-chat's token for argus-echo's clone routes (/clone-voice, /clones/import, /clones/{id}/download,
 # DELETE /clones/{id}): the token echo lists for this consumer in its ECHO_CLONE_TOKENS
-# ("agent-composer:<token>"). Sent as a bearer on those four calls only. Unset, none is sent, and an echo
-# engine that requires one refuses them.
+# ("agent-composer:<token>"). Sent as a bearer on those four calls, and on synthesis with a voice_clone_id
+# (not to XTTS, which asks for none): Miso speaks in an owned clone's voice only for its owner. Unset, none
+# is sent, and an echo engine that requires one refuses them.
 ECHO_CLONE_TOKEN = os.getenv("ECHO_CLONE_TOKEN", "").strip()
 # The plain-http hosts it may be sent to are argus-cortex's ARGUS_PLAIN_HTTP_KEY_HOSTS (net.plaintext_credential_host).
 
