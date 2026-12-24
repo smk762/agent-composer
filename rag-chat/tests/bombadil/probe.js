@@ -9,7 +9,8 @@
   };
   const probe = (window.__probe = {
     secrets: Array.from(new Set([...(store("secrets") || []), ...__SECRETS__])),
-    createdHere: null, // the secret of the last key made on this page load: the one place it may show
+    createdHere: [], // secrets of the keys made on this page load: #secret shows the last one, or the one before
+    // until the page has read the new reply
     unconfirmed: [], // destructive requests sent without a fresh, accepted confirm()
     streaming: 0, // chat replies still arriving
     checking: 0, // failed replies whose error is still being looked for: the spec stays on the page
@@ -114,7 +115,7 @@
     const response = await realFetch(...args);
     if (method === "POST" && url.pathname === "/api-keys" && response.ok) {
       const { secret } = await response.clone().json();
-      probe.createdHere = secret;
+      probe.createdHere.push(secret);
       probe.secrets.push(secret);
       store("secrets", probe.secrets);
       saw("key created");
