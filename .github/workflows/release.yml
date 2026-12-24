@@ -1,0 +1,126 @@
+name: Release
+
+# On a v* tag: one image per service, ghcr.io/<owner>/agent-composer-<service>, then the GitHub Release with the
+# version's CHANGELOG.md section as its notes. The tag is made by a person or the suite's tag route, never here.
+# docker-compose.yml pulls these images when AGENT_COMPOSER_TAG names a release.
+
+on:
+  push:
+    tags: ["v*"]
+
+# Read-only; each job below asks for the one write it needs.
+permissions:
+  contents: read
+
+jobs:
+  notes:
+    # First, so a tag that isn't vX.Y.Z or vX.Y.Z-rcN, or has no CHANGELOG section, fails before any
+    # image is pushed.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 scripts/release_notes.py "$GITHUB_REF_NAME" > notes.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-notes
+          path: notes.md
+
+  image:
+    needs: notes
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [rag-chat, rag-ingest, modernbert, infinity-manager]
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Free disk space
+        # Both carry CUDA torch: several GB each, more than the runner has free.
+        if: matrix.service == 'modernbert' || matrix.service == 'infinity-manager'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force
+          df -h /
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/agent-composer-${{ matrix.service }}
+          # The version tag alone: `latest` moves in the job below, never by the action's own choice.
+          flavor: latest=false
+          tags: type=semver,pattern={{version}}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ matrix.service }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+
+  latest:
+    # After every image is pushed, so `latest` never mixes two releases. Only the newest vX.Y.Z moves it: not a
+    # candidate (v0.2.0-rc1), a patch to an older line, or a re-run of an older release.
+    needs: image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Point latest at this release
+        env:
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          # Its own statement, so a failed lookup fails the job.
+          refs=$(git ls-remote --tags origin 'v*')
+          newest=$(sed -nE 's#^.*refs/tags/(v[0-9]+\.[0-9]+\.[0-9]+)$#\1#p' <<<"$refs" | sort -V | tail -n 1)
+          if [[ "$GITHUB_REF_NAME" != "$newest" ]]; then
+            echo "$GITHUB_REF_NAME is not the newest final release (${newest:-none}): latest stays where it is."
+            exit 0
+          fi
+          for dockerfile in */Dockerfile; do
+            image="ghcr.io/$OWNER/agent-composer-${dockerfile%/Dockerfile}"
+            docker buildx imagetools create --tag "$image:latest" "$image:${GITHUB_REF_NAME#v}"
+          done
+
+  github-release:
+    # Last, so a Release only appears once every image can be pulled.
+    needs: latest
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-notes
+      - name: Create or update the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          if [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then prerelease=false; else prerelease=true; fi
+          if gh release view "$tag" >/dev/null 2>&1; then
+            # A re-run: refresh the notes rather than fail.
+            gh release edit "$tag" --notes-file notes.md --prerelease="$prerelease"
+          else
+            gh release create "$tag" --verify-tag --title "$tag" --notes-file notes.md --prerelease="$prerelease"
+          fi
