@@ -9,8 +9,10 @@ release's section is what its GitHub Release shows, so write for the person who 
 
 - Check `.env` against the breaking changes below first: Compose refuses to run without some of these settings.
 - **Take the whole stack down once, then start all of it:** `docker compose --profile cloud down --remove-orphans`, then
-  `docker compose up -d --build` (with `--profile cloud` if you use the tunnel; for a published release, `docker compose
-  pull` and `up -d --no-build` instead). Your volumes are kept: don't add `-v`. The `rag-internal` network now has a fixed
+  `docker compose up -d --build` (with `--profile cloud` if you use the tunnel). To run published images instead of
+  building, check out the release's tag and set `AGENT_COMPOSER_TAG` in `.env` (for example `0.2.0`) before the `down`,
+  then use `docker compose pull` and `up -d --no-build`: without the setting there is no image to pull and nothing
+  starts. Your volumes are kept: don't add `-v`. The `rag-internal` network now has a fixed
   subnet (`10.90.18.0/24`, `RAG_INTERNAL_SUBNET`), so Compose has to recreate it. An `up` alone, even with
   `--remove-orphans`, fails halfway with services stopped, because 0.1.0's voice containers still hold the network.
 
@@ -21,6 +23,10 @@ release's section is what its GitHub Release shows, so write for the person who 
   and `MISO_TTS_URL` to reach them; an empty URL turns that engine off. A `.env` copied from 0.1.0 still names the old
   containers: replace or clear `WHISPER_URL=http://whisper:8030` and `XTTS_TTS_URL=http://xtts:8031`, and clear
   `TTS_URL=http://xtts:8031` (#82, #83).
+- **Breaking:** argus-echo keeps voice clones in a bucket per engine, so clones made on 0.1.0 don't show up by
+  themselves. They are still in your `S3_BUCKET_NAME` bucket (default `voice`): copy the XTTS ones, each a folder under
+  `voice_clones/`, to the same path in echo's XTTS bucket (default `voice-xtts`). Archives downloaded from 0.1.0 can't be
+  imported into echo. To create, import, download or delete clones, also set `ECHO_CLONE_TOKEN` (#83, #110).
 - **Breaking:** content checks go to argus-retina's SingGuard server. Set `GUARD_URL`; without it `/api/guard/check`
   answers 503. `GUARD_MODEL` and `GUARD_WORKER_CONCURRENCY` are gone (#77).
 - **Breaking:** text is always embedded by Ollama and code by Infinity. `EMBED_BACKEND` is ignored. Points record which
@@ -93,7 +99,10 @@ release's section is what its GitHub Release shows, so write for the person who 
 - **Breaking:** `BIND_ADDR` no longer exposes Ollama, which has no login. Only `OLLAMA_BIND_IP` does.
 - **Breaking:** `DEV_AUTH_BYPASS` acts only as `DEV_DEFAULT_USER` or a user in `DEV_AUTH_USERS`, and rag-chat won't start
   with it on a non-loopback address (#190).
-- rag-chat believes `X-Forwarded-Proto` only from loopback and its own Docker network (#223, #226).
+- **Breaking:** rag-chat believes `X-Forwarded-Proto` only from loopback and its own Docker network. If your own HTTPS
+  proxy reaches it from another address, saving a key at `/ui/api-keys` is a 403 until you list the proxy in
+  `RAG_CHAT_FORWARDED_ALLOW_IPS`. That replaces the default, so keep `127.0.0.1` and `10.90.18.0/24` in the list. The
+  tunnel in this Compose file needs nothing (#223, #226).
 - A repair patch is applied only when the audit server checked it; a failed or missing check counts as a rejection (#29,
   #75, #118).
 
