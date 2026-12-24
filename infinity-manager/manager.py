@@ -12,6 +12,7 @@ import logging
 import os
 import signal
 import time
+import unicodedata
 import urllib.parse
 from typing import AsyncIterator, Dict, List, Optional
 
@@ -19,6 +20,7 @@ import aiohttp
 import uvicorn
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
+from yarl import URL
 
 logger = logging.getLogger("infinity-manager")
 
@@ -56,6 +58,8 @@ HOP_BY_HOP_HEADERS = {
 # aiohttp decompresses the upstream body (auto_decompress), so its encoding and length no longer
 # describe what is sent on; the response computes its own Content-Length.
 STALE_BODY_HEADERS = {"content-encoding", "content-length"}
+# What RFC 3986 lets a path hold unescaped, besides letters, digits and ``-._~``.
+_PATH_SAFE = "/:@!$&'()*+,;="
 
 
 app = FastAPI(title="Infinity Idle Manager")
@@ -311,17 +315,16 @@ async def admin_unload():
     return await _stop_if_idle()
 
 
-def _upstream_path(path: str) -> Optional[str]:
-    """Canonical upstream path for a proxied request, or None when it must not be proxied.
+def _upstream_url(path: str) -> Optional[URL]:
+    """Upstream URL for a proxied request, or None when it must not be proxied.
 
-    The captured path isn't normalised, but the upstream URL is (by yarl or the upstream), so
-    ``//admin``, ``./admin``, ``x/../admin``, ``%61dmin`` or ``a/%2e%2e/admin`` would reach the
-    child's admin routes. Percent-decode once before splitting, refuse any residual ``%``
-    (double encoding) or ``\\``, drop empty and ``.`` segments, refuse any ``..``, and block
-    ``admin`` (case-insensitively) in that canonical form.
+    The check only holds if the path it reads is the path the child receives, so nothing after it may
+    rewrite the path: the URL is built here, already encoded, and the client sends it as it is.
+    Percent-decode once more, refuse any residual ``%``, ``\\``, ``?``, ``#`` or control character,
+    drop empty and ``.`` segments, refuse any ``..``, and block ``admin`` (case-insensitively).
     """
     decoded = urllib.parse.unquote(path)
-    if "%" in decoded or "\\" in decoded:
+    if any(char in "%\\?#" or unicodedata.category(char) == "Cc" for char in decoded):
         return None
     segments = decoded.split("/")
     if ".." in segments:
@@ -332,7 +335,7 @@ def _upstream_path(path: str) -> Optional[str]:
     canonical = "/".join(kept)
     if canonical and decoded.endswith("/"):
         canonical += "/"
-    return canonical
+    return URL(f"{UPSTREAM}/{urllib.parse.quote(canonical, safe=_PATH_SAFE)}", encoded=True)
 
 
 async def _read_capped(chunks: AsyncIterator[bytes], limit: int, status: int, what: str) -> bytes:
@@ -348,8 +351,8 @@ async def _read_capped(chunks: AsyncIterator[bytes], limit: int, status: int, wh
 @app.api_route("/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"])
 async def proxy(path: str, request: Request) -> Response:
     global _active_requests, _last_used
-    upstream_path = _upstream_path(path)
-    if upstream_path is None:
+    upstream_url = _upstream_url(path)
+    if upstream_url is None:
         raise HTTPException(404, detail="Not Found")
 
     # Before the child starts: a body that will be refused must not load a model.
@@ -366,7 +369,7 @@ async def proxy(path: str, request: Request) -> Response:
         async with aiohttp.ClientSession(timeout=timeout) as session:
             async with session.request(
                 request.method,
-                f"{UPSTREAM}/{upstream_path}",
+                upstream_url,
                 # multi_items keeps repeated keys (?a=1&a=2); a Mapping would keep only the last.
                 params=list(request.query_params.multi_items()),
                 data=body,
@@ -390,10 +393,10 @@ async def proxy(path: str, request: Request) -> Response:
         )
     # Timeout first: aiohttp's own timeouts are both a ClientError and a TimeoutError.
     except asyncio.TimeoutError as exc:
-        logger.warning("infinity timed out on %s /%s", request.method, upstream_path)
+        logger.warning("infinity timed out on %s %s", request.method, upstream_url.raw_path)
         raise HTTPException(504, detail="Infinity did not answer in time") from exc
     except aiohttp.ClientError as exc:
-        logger.warning("infinity failed on %s /%s: %s", request.method, upstream_path, type(exc).__name__)
+        logger.warning("infinity failed on %s %s: %s", request.method, upstream_url.raw_path, type(exc).__name__)
         raise HTTPException(502, detail="Infinity is unreachable or dropped the request") from exc
     finally:
         _last_used = time.time()

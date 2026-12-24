@@ -28,6 +28,7 @@ function runInputs() { return { name: "c", turns: [], message: "" }; }
 function getContext() { return []; }
 function stageModel() { return ""; }
 function stopTimer() {}
+function beginRun() {} function endRun() {}  // the page's run counter, stubbed like the timer
 function alert() {}
 let chunks = [];
 function fetch() {

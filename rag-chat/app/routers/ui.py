@@ -2319,12 +2319,6 @@ def pipeline_ui():
         if (card) {{ card.classList.remove("running","complete","s-error"); if (state !== "idle") card.classList.add(state === "error" ? "s-error" : state); }}
         const spin = document.getElementById("stage" + n + "Spin");
         if (spin) spin.style.display = state === "running" ? "inline-block" : "none";
-        const btn = document.getElementById("run" + n + "Btn");
-        if (btn) btn.disabled = state === "running";
-        document.getElementById("runAllBtn").disabled = [1,2,3,4].some(i => {{
-          const c = document.getElementById("stage"+i+"Card");
-          return c && c.classList.contains("running");
-        }});
       }}
       // One counter per stage, bumped whenever the stage is reset. A run notes its stage's value when it
       // starts and drops its reply if the value moved meanwhile: an upstream stage re-ran, so the reply
@@ -2558,6 +2552,7 @@ def pipeline_ui():
 
       function closeCfg() {{ document.getElementById("cfgModal").style.display = "none"; }}
       function confirmRun() {{
+        if (_inFlight > 0) {{ closeCfg(); return; }}
         const topK = document.getElementById("cfgTopK");
         if (topK) _stageCfg[1] = {{...(_stageCfg[1]||{{}}), top_k: parseInt(topK.value)||5}};
         [2,3,4].forEach(n => {{
@@ -2578,6 +2573,19 @@ def pipeline_ui():
       let _directive = "";
       let _skeleton  = "";
       let _runData   = {{}};
+
+      // A run is in flight from its first line to its last: each stage run and runAll hold one count.
+      // The timer runs while any count is held, and every Run control is disabled meanwhile, so a second
+      // run can't start over one in progress.
+      let _inFlight = 0;
+      function beginRun() {{ if (_inFlight++ === 0) startTimer(); updateRunControls(); }}
+      function endRun() {{ if (_inFlight > 0 && --_inFlight === 0) stopTimer(); updateRunControls(); }}
+      function updateRunControls() {{
+        const busy = _inFlight > 0;
+        ["runAllBtn", "run1Btn", "run2Btn", "run3Btn", "run4Btn"].forEach(id => {{
+          const b = document.getElementById(id); if (b) b.disabled = busy;
+        }});
+      }}
 
       // Stages 2-4 run on the inputs stage 1 classified, so an edit to the form after stage 1
       // can't mix inputs across stages or leave the download describing other ones.
@@ -2602,7 +2610,7 @@ def pipeline_ui():
           turns: getContext(), message: text,
         }};
         setStageState(1, "running");
-        startTimer();
+        beginRun();
         try {{
           const r = await fetch("/api/pipeline/classify", {{
             method:"POST", headers:apiHeaders(),
@@ -2620,7 +2628,7 @@ def pipeline_ui():
           if (stale()) return;
           setStageState(1, "error"); showErr("stage1Error", e.toString());
         }} finally {{
-          if (_runTarget !== "all") stopTimer();
+          endRun();
         }}
       }}
 
@@ -2630,6 +2638,7 @@ def pipeline_ui():
         const gen = _stageGen[2], stale = () => gen !== _stageGen[2];
         const inp = runInputs();
         setStageState(2, "running");
+        beginRun();
         try {{
           const r = await fetch("/api/pipeline/overlay", {{
             method:"POST", headers:apiHeaders(),
@@ -2652,7 +2661,7 @@ def pipeline_ui():
           if (stale()) return;
           setStageState(2, "error"); showErr("stage2Error", e.toString());
         }} finally {{
-          if (_runTarget !== "all") stopTimer();
+          endRun();
         }}
       }}
 
@@ -2663,6 +2672,7 @@ def pipeline_ui():
         const gen = _stageGen[3], stale = () => gen !== _stageGen[3];
         const inp = runInputs();
         setStageState(3, "running");
+        beginRun();
         try {{
           const r = await fetch("/api/pipeline/brain", {{
             method:"POST", headers:apiHeaders(),
@@ -2686,7 +2696,7 @@ def pipeline_ui():
           if (stale()) return;
           setStageState(3, "error"); showErr("stage3Error", e.toString());
         }} finally {{
-          if (_runTarget !== "all") stopTimer();
+          endRun();
         }}
       }}
 
@@ -2697,6 +2707,7 @@ def pipeline_ui():
         const gen = _stageGen[4], stale = () => gen !== _stageGen[4];
         const inp = runInputs();
         setStageState(4, "running");
+        beginRun();
         document.getElementById("stage4Output").style.display = "block";
         const textEl = document.getElementById("stage4Text");
         textEl.textContent = "";
@@ -2750,8 +2761,8 @@ def pipeline_ui():
           if (stale()) return;
           setStageState(4, "error"); showErr("stage4Error", e.toString());
         }} finally {{
-          // A superseded run must not stop the timer of the run that replaced it.
-          if (!stale()) stopTimer();
+          // Counted, so a superseded run that ends does not stop the timer of the run that replaced it.
+          endRun();
         }}
       }}
 
@@ -2771,14 +2782,18 @@ def pipeline_ui():
         const msg = document.getElementById("msgInput");
         if (!msg.value.trim()) {{ msg.focus(); return; }}
         _runData = {{}};
-        startTimer();
-        if (!(await runChained(runClassify, 1))) return;
-        if (!_classifyResult) {{ stopTimer(); return; }}
-        if (!(await runChained(runOverlay, 2))) return;
-        if (!_directive) {{ stopTimer(); return; }}
-        if (!(await runChained(runBrain, 3))) return;
-        if (!_skeleton) {{ stopTimer(); return; }}
-        await runProse();
+        beginRun();
+        try {{
+          if (!(await runChained(runClassify, 1))) return;
+          if (!_classifyResult) return;
+          if (!(await runChained(runOverlay, 2))) return;
+          if (!_directive) return;
+          if (!(await runChained(runBrain, 3))) return;
+          if (!_skeleton) return;
+          await runProse();
+        }} finally {{
+          endRun();
+        }}
       }}
 
       function showErr(elId, msg) {{
