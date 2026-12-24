@@ -341,7 +341,8 @@ class ModernBertErrorTests(unittest.TestCase):
             return _real_client(*a, **kw)
 
         client = TestClient(_app_as_user(), raise_server_exceptions=False)
-        with patch.object(pipeline.httpx, "AsyncClient", factory):
+        with patch.object(pipeline.httpx, "AsyncClient", factory), \
+                patch.object(pipeline, "ARGUS_ADMIN_TOKEN", "s3cret"):
             return [
                 client.get("/api/pipeline/status"),
                 client.post("/api/pipeline/classify", json={"text": "hi"}),

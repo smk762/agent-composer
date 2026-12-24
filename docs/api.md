@@ -191,7 +191,7 @@ Reverse proxy to the ModernBERT sidecar, plus LLM helpers for character-dialogue
 | GET | `/api/pipeline/status` | open | Sidecar `model_state` |
 | POST | `/api/pipeline/load` \| `/evict` \| `/unload` | auth | Move the model between `gpu`, `cpu` and `unloaded` (it shares the GPU, so a user is needed) |
 | GET | `/api/pipeline/labels` | open | Current zero-shot label set |
-| PUT | `/api/pipeline/labels` | auth | Replace the label set: `{labels: [...]}` |
+| PUT | `/api/pipeline/labels` | admin | Replace the label set for every user: `{labels: [...]}`. The user must be in `RAG_CHAT_ADMIN_USERS`, else 403; 503 when `ARGUS_ADMIN_TOKEN` is unset |
 | POST | `/api/pipeline/classify` | auth | `{text, context?, top_k?, threshold?}` |
 | POST | `/api/pipeline/overlay` | auth | `{character_name, character_persona, character_state?, labels, scores, turns?, model?}` → a style directive |
 | POST | `/api/pipeline/brain` | auth | `{character_name, character_persona, style_directive, labels, turns?, message, model?}` → a reply plan |
