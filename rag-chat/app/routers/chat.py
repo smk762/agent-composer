@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import (
     CHAT_HISTORY_MAX_MSGS, CHAT_MODEL, EMBED_MODEL,
-    OLLAMA_TIMEOUT, OLLAMA_URL, QUERY_PREFIX, ollama_keep_alive,
+    OLLAMA_REMOTE_MODELS, OLLAMA_TIMEOUT, OLLAMA_URL, QUERY_PREFIX, ollama_keep_alive, ollama_think,
     RAG_ENABLED, RAG_MAX_CONTEXT_CHARS, RAG_TOP_K, SYSTEM_PROMPT, UTC,
 )
 from app import retrieval
@@ -130,6 +130,8 @@ def _with_tag(name: str) -> str:
 
 async def _resolve_model(requested: str) -> str:
     req = (requested or "").strip() or CHAT_MODEL
+    if req in OLLAMA_REMOTE_MODELS:
+        return req  # on another node: the home Ollama's tags don't decide
     resolved = await _installed_model_for(req)
     if _with_tag(resolved) != _with_tag(req):
         # A different tag of the same family (size, quantisation, variant): allowed as a
@@ -465,7 +467,7 @@ def health():
 
 @router.get("/models")
 async def list_models():
-    models = await _ollama_tag_names()
+    models = _uniq_keep_order(await _ollama_tag_names() + OLLAMA_REMOTE_MODELS)
     models = [m for m in models if _is_chat_model(m)]
     if not models:
         models.append(CHAT_MODEL)
@@ -604,7 +606,7 @@ async def chat(
                         model = cand
                         conv.model = model  # the model that answers, so follow-ups don't re-probe a missing one
                         await _store_new_conversation(db, conv)
-                        reply = _stream_reply(base_url, {**payload, "model": model}, model)
+                        reply = _stream_reply(base_url, {**payload, "model": model, **ollama_think(model)}, model)
                         try:
                             async for event in reply:
                                 yield event
@@ -698,6 +700,8 @@ async def chat(
         payload["tools"] = [_tool_to_ollama_format(t) for t in req.tools]
 
     async def _ollama_chat(model_name: str) -> httpx.Response:
+        payload.pop("think", None)  # set per candidate: a fallback model keeps its own default
+        payload.update(ollama_think(model_name))
         async with ollama_lease(model_name, kind="chat", priority="interactive", caller=f"chat:{auth.user_id}") as base_url:
             try:
                 async with httpx.AsyncClient(timeout=OLLAMA_TIMEOUT) as client:

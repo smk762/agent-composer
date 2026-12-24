@@ -251,6 +251,9 @@ services:
       - QDRANT_COLLECTION_CODE=${QDRANT_COLLECTION_CODE:-code_audit}
       - EMBED_MODEL_CODE=${EMBED_MODEL_CODE:-nomic-ai/CodeRankEmbed}
       - CHAT_MODEL=${CHAT_MODEL:-llama3.2:3b}
+      # Models on another node's Ollama (offered only with the broker on), and models told not to think.
+      - OLLAMA_REMOTE_MODELS=${OLLAMA_REMOTE_MODELS:-}
+      - OLLAMA_NO_THINK_MODELS=${OLLAMA_NO_THINK_MODELS:-}
       # /api/guard/check proxies to argus-retina's SingGuard server (empty: the route answers 503).
       - GUARD_URL=${GUARD_URL:-}
       - GUARD_TIMEOUT=${GUARD_TIMEOUT:-120}

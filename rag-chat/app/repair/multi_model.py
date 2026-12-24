@@ -11,7 +11,7 @@ from typing import AsyncIterator, Optional
 
 import httpx
 
-from app.config import AUDIT_API_TOKEN, CHAT_MODEL, OLLAMA_TIMEOUT, OLLAMA_URL, ollama_keep_alive
+from app.config import AUDIT_API_TOKEN, CHAT_MODEL, OLLAMA_TIMEOUT, OLLAMA_URL, ollama_keep_alive, ollama_think
 from app.gpu_lease import OllamaLeaseUnavailable, ollama_lease
 from app.repair.context_builder import build_repair_context
 from app.repair.models import RepairIteration, RepairRequest
@@ -132,6 +132,7 @@ async def _generate(prompt: str, model: str, system: str) -> str:
         "prompt": prompt,
         "stream": False,
         **ollama_keep_alive(),
+        **ollama_think(model or CHAT_MODEL),
     }
     try:
         async with ollama_lease(payload["model"], kind="repair", priority="batch") as base_url:
