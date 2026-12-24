@@ -33,6 +33,7 @@ from app.config import (
     DEV_DEFAULT_USER,
     RAG_CHAT_ADMIN_USERS,
     UTC,
+    ascii_identity,
 )
 from app.db import get_db
 from app.models.orm import ApiKey
@@ -335,7 +336,9 @@ async def require_user(
 
 async def require_admin(user: AuthContext = Depends(require_user)) -> AuthContext:
     """``require_user``, limited to ``RAG_CHAT_ADMIN_USERS`` (empty: nobody). The dev bypass counts as
-    admin: it already turns authentication off."""
-    if user.via != "dev" and user.user_id.casefold() not in RAG_CHAT_ADMIN_USERS:
+    admin: it already turns authentication off. Identities are matched as ASCII lowercase; a
+    non-ASCII user id never matches, so Unicode look-alikes cannot impersonate an admin."""
+    ident = ascii_identity(user.user_id)
+    if user.via != "dev" and (ident is None or ident not in RAG_CHAT_ADMIN_USERS):
         raise HTTPException(403, "Admin only: this user is not in RAG_CHAT_ADMIN_USERS")
     return user

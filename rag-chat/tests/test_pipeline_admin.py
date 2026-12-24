@@ -56,6 +56,20 @@ class PipelineAdminTests(unittest.TestCase):
             self.assertEqual(self._put().status_code, 200)
         self.assertEqual([r.headers["authorization"] for r in self.sent], ["Bearer s3cret"] * 2)
 
+    def test_unicode_lookalike_identities_are_not_admins(self) -> None:
+        # pack-agent-composer-2db22d84cd: casefold() maps KELVIN SIGN to 'k', long s to 's', ß to 'ss'.
+        self._patch(auth, "RAG_CHAT_ADMIN_USERS", frozenset({"kevin@example.com", "session@example.com"}), create=True)
+        lookalikes = (
+            "\u212Aevin@example.com",  # KELVIN SIGN + evin@…
+            "\u017Fession@example.com",  # LATIN SMALL LETTER LONG S + ession@…
+            "se\u00dfion@example.com",  # ß folds to 'ss'
+        )
+        for user_id in lookalikes:
+            with self.subTest(user_id=user_id):
+                self.user = AuthContext(user_id=user_id, via="access")
+                self.assertEqual(self._put().status_code, 403)
+        self.assertEqual(self.sent, [])
+
     def test_without_an_admin_token_nothing_is_sent(self) -> None:
         # pack-agent-composer-0a43b61fee: the write used to go out with no credentials.
         self._patch(auth, "RAG_CHAT_ADMIN_USERS", frozenset({"alice@example.com"}), create=True)
