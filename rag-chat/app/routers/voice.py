@@ -143,14 +143,13 @@ def _clone_auth(base: str) -> dict:
     return {"Authorization": f"Bearer {ECHO_CLONE_TOKEN}"}
 
 
-def _synth_auth(name: str, url: str, payload: dict) -> dict:
+def _synth_auth(url: str, payload: dict) -> dict:
     """The bearer header for a synthesis call that speaks in a stored clone's voice, else nothing.
 
-    Miso reads an owned clone only for its owner, and answers anyone else as if the clone were missing. XTTS asks for
-    no token on synthesis, so it gets none. Where the token can't go (plain http to a host nobody allowed) the call is
+    An engine reads an owned clone only for its owner, and answers anyone else as if the clone were missing. Where the token can't go (plain http to a host nobody allowed) the call is
     made without it: the engine still speaks in an unowned clone's voice, and refuses an owned one itself.
     """
-    if not ECHO_CLONE_TOKEN or name == "xtts" or not payload.get("voice_clone_id"):
+    if not ECHO_CLONE_TOKEN or not payload.get("voice_clone_id"):
         return {}
     refused = _plaintext_host(url)
     if refused is not None:
@@ -455,7 +454,7 @@ async def _synthesise_paced(chain, base_payload: dict, sentences: list[str], gap
                 payload = {**extra, "text": sentence}
                 try:
                     r = await client.post(
-                        f"{engine_url}/synthesise", json=payload, headers=_synth_auth(name, engine_url, payload)
+                        f"{engine_url}/synthesise", json=payload, headers=_synth_auth(engine_url, payload)
                     )
                     r.raise_for_status()
                 except _UNREACHABLE as exc:
@@ -642,7 +641,7 @@ async def synthesise(req: SynthesiseRequest):
             url, body = slot
             try:
                 async with httpx.AsyncClient(timeout=VOICE_TIMEOUT) as client:
-                    r = await client.post(f"{url}/synthesise", json=body, headers=_synth_auth(name, url, body))
+                    r = await client.post(f"{url}/synthesise", json=body, headers=_synth_auth(url, body))
                     r.raise_for_status()
             except _UNREACHABLE as exc:
                 last_exc = exc
@@ -711,7 +710,7 @@ async def synthesise_stream(req: SynthesiseStreamRequest):
                     try:
                         async with httpx.AsyncClient(timeout=VOICE_TIMEOUT) as client:
                             r = await client.post(
-                                f"{url}/synthesise", json=payload, headers=_synth_auth(name, url, payload)
+                                f"{url}/synthesise", json=payload, headers=_synth_auth(url, payload)
                             )
                             r.raise_for_status()
                         resolved = (name, base, url, extra)
@@ -781,7 +780,7 @@ async def synthesise_pcm(req: SynthesiseRequest):
             url, body = slot
             try:
                 upstream_req = client.build_request(
-                    "POST", f"{url}/synthesise/stream", json=body, headers=_synth_auth(name, url, body)
+                    "POST", f"{url}/synthesise/stream", json=body, headers=_synth_auth(url, body)
                 )
                 upstream = await client.send(upstream_req, stream=True)
             except _UNREACHABLE as exc:

@@ -1,6 +1,6 @@
-"""Speaking in a stored clone's voice carries rag-chat's ECHO_CLONE_TOKEN to Miso, which needs its owner's.
+"""Speaking in a stored clone's voice carries rag-chat's ECHO_CLONE_TOKEN to the engine, which needs its owner's.
 
-No network: httpx is mocked (test_voice_lease's harness). The Miso stand-in answers as echo's does: 422 for an
+No network: httpx is mocked (test_voice_lease's harness). The engine stand-in answers as echo's does: 422 for an
 owned clone without the owner's token.
 """
 
@@ -88,15 +88,24 @@ class MisoTests(_Base):
 class XttsTests(_Base):
     allowed = "xtts,miso-host"
 
-    def test_xtts_gets_no_token(self) -> None:
+    def test_every_synth_route_speaks_in_an_owned_clone(self) -> None:
         self._leases()
         self._chain([("xtts", XTTS)])
-        self._route(lambda req: httpx.Response(200, json={"audio_url": "", "duration": 1.0}))
         for route in ROUTES:
-            self.assertEqual(self._say(route, voice_clone_id=CLONE).status_code, 200, route)
+            with self.subTest(route):
+                r = self._say(route, voice_clone_id=CLONE)
+                self.assertEqual(r.status_code, 200, r.text)
+                self.assertNotIn("error", r.text)
+        self.assertEqual(set(self._sent()), {BEARER})
+
+    def test_no_clone_no_token(self) -> None:
+        self._leases()
+        self._chain([("xtts", XTTS)])
+        for route in ROUTES:
+            self.assertEqual(self._say(route).status_code, 200, route)
         self.assertEqual(set(self._sent()), {None})
 
-    def test_falling_back_to_miso_adds_it(self) -> None:
+    def test_falling_back_to_miso_carries_it(self) -> None:
         self._leases(error=REFUSED)
         self._chain([("xtts", XTTS), ("miso", MISO)])
         self.assertEqual(self._say(ROUTES[0], voice_clone_id=CLONE).status_code, 200)
