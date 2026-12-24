@@ -126,9 +126,18 @@ DEV_DEFAULT_USER = os.getenv("DEV_DEFAULT_USER", "dev@example.com")
 # so a caller can't name an arbitrary (real) user just by sending the header.
 DEV_AUTH_USERS = frozenset(u.strip() for u in os.getenv("DEV_AUTH_USERS", "").split(",") if u.strip())
 # Users (API-key user ids, Access emails; comma-separated, any case) allowed to change what every user shares,
-# such as ModernBERT's labels. Empty: nobody.
+# such as ModernBERT's labels. Empty: nobody. ASCII-only: Unicode casefold would let look-alike
+# letters (Kelvin sign, long s, ß) match an admin entry.
+def ascii_identity(value: str) -> str | None:
+    """Lowercased ASCII identity, or None when the value is empty or not ASCII."""
+    stripped = value.strip()
+    if not stripped or not stripped.isascii():
+        return None
+    return stripped.lower()
+
+
 RAG_CHAT_ADMIN_USERS = frozenset(
-    u.strip().casefold() for u in os.getenv("RAG_CHAT_ADMIN_USERS", "").split(",") if u.strip()
+    ident for u in os.getenv("RAG_CHAT_ADMIN_USERS", "").split(",") if (ident := ascii_identity(u))
 )
 # Cloudflare Access: identity comes only from a verified Cf-Access-Jwt-Assertion
 # (or CF_Authorization cookie). Both must be set or Access identity is refused.
