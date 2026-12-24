@@ -3,7 +3,10 @@
 import contextlib
 import importlib.util
 import io
+import os
 import re
+import subprocess
+import textwrap
 import unittest
 from pathlib import Path
 
@@ -81,6 +84,25 @@ class ImageTests(unittest.TestCase):
         self.assertEqual({context for context, _ in built}, set(services))
         for context, image in built:
             self.assertEqual(image, f"ghcr.io/smk762/agent-composer-{context}:${{AGENT_COMPOSER_TAG:-local}}")
+
+    def test_latest_moves_only_after_every_image_and_for_the_newest_final_tag(self) -> None:
+        workflow = (REPO / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+        jobs = dict(re.findall(r"(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", workflow.split("\njobs:\n")[1]))
+        self.assertIn("tags: type=semver,pattern={{version}}\n", jobs["image"])
+        self.assertIn("needs: image\n", jobs["latest"])
+        self.assertIn("needs: latest\n", jobs["github-release"])
+        script = textwrap.dedent(jobs["latest"].split("run: |\n")[1])
+        tags = ("v0.2.0", "v0.10.0", "v0.10.0^{}", "v0.9.1", "v0.11.0-rc1")
+        fakes = ("git() { printf 'abc\\trefs/tags/%s\\n' " + " ".join(f"'{t}'" for t in tags) + "; }\n"
+                 "docker() { echo \"$*\"; }\n")
+        for tag, moves in (("v0.10.0", True), ("v0.9.1", False), ("v0.11.0-rc1", False)):
+            with self.subTest(tag=tag):
+                out = subprocess.run(["bash", "-e", "-c", fakes + script], cwd=REPO, text=True, check=True,
+                                     capture_output=True, env={**os.environ, "GITHUB_REF_NAME": tag, "OWNER": "o"}).stdout
+                pushed = re.findall(r"--tag ghcr\.io/o/agent-composer-([\w-]+):latest \S+:0\.10\.0$", out, re.M)
+                expected = sorted(p.parent.name for p in REPO.glob("*/Dockerfile")) if moves else []
+                self.assertEqual(sorted(pushed), expected)
+                self.assertEqual("imagetools" in out, moves)
 
 
 if __name__ == "__main__":

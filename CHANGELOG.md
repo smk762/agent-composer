@@ -7,10 +7,12 @@ release's section is what its GitHub Release shows, so write for the person who 
 
 ### Upgrading from 0.1.0
 
-- **Start the whole stack once with `docker compose up -d --build`** (add `--profile cloud` if you use the tunnel), not
-  one service. The `rag-internal` network now has a fixed subnet (`10.90.18.0/24`, `RAG_INTERNAL_SUBNET`), so Compose
-  has to recreate it, and a single-service `up` stops halfway.
-- Check `.env` against the breaking changes below first: Compose refuses to start without some of these settings.
+- Check `.env` against the breaking changes below first: Compose refuses to run without some of these settings.
+- **Take the whole stack down once, then start all of it:** `docker compose --profile cloud down --remove-orphans`, then
+  `docker compose up -d --build` (with `--profile cloud` if you use the tunnel; for a published release, `docker compose
+  pull` and `up -d` without `--build`). Your volumes are kept: don't add `-v`. The `rag-internal` network now has a fixed
+  subnet (`10.90.18.0/24`, `RAG_INTERNAL_SUBNET`), so Compose has to recreate it. An `up` alone, even with
+  `--remove-orphans`, fails halfway with services stopped, because 0.1.0's voice containers still hold the network.
 
 ### Changed
 
@@ -20,8 +22,9 @@ release's section is what its GitHub Release shows, so write for the person who 
 - **Breaking:** content checks go to argus-retina's SingGuard server. Set `GUARD_URL`; without it `/api/guard/check`
   answers 503. `GUARD_MODEL` and `GUARD_WORKER_CONCURRENCY` are gone (#77).
 - **Breaking:** text is always embedded by Ollama and code by Infinity. `EMBED_BACKEND` is ignored. Points record which
-  embedder made them, and adding to a collection made by another one is a 409. Points from 0.1.0 have no such label and
-  count as a mismatch: re-embed them, or set `EMBEDDER_STRICT=0` while you migrate (#30).
+  embedder made them, and adding to or searching a collection made by another one is a 409. Points from 0.1.0 have no
+  such label and count as a mismatch, so until you act chat answers without your documents and only logs why: re-embed
+  them, or set `EMBEDDER_STRICT=0` while you migrate (#30).
 - **Breaking:** the key of the optional encrypted ingest envelope is derived differently (HKDF, `docs/api.md`). A client
   that encrypts must use the new key.
 - **Breaking:** the browser pages keep your API key in an HttpOnly cookie that scripts can't read, instead of local
@@ -77,6 +80,9 @@ release's section is what its GitHub Release shows, so write for the person who 
   provider (#122).
 - **Breaking:** a repair request may only name an audit server you configured or listed in `AUDIT_API_ALLOWED_HOSTS`
   (#31).
+- **Breaking:** repair runs with `git_ops` need `AI_AUDIT_API_TOKEN`, or they are a 422. The token is no longer sent over
+  plain http to another machine: use an https audit URL, or list the host in `ARGUS_PLAIN_HTTP_KEY_HOSTS` (keep
+  `host.docker.internal` in the list if you use it) (#116, #192).
 - **Breaking:** `BIND_ADDR` no longer exposes Ollama, which has no login. Only `OLLAMA_BIND_IP` does.
 - **Breaking:** `DEV_AUTH_BYPASS` acts only as `DEV_DEFAULT_USER` or a user in `DEV_AUTH_USERS`, and rag-chat won't start
   with it on a non-loopback address (#190).
