@@ -43,8 +43,15 @@ const replies = {
   overlay: { directive: "be warm", model: "m" },
   brain: { skeleton: "greet", model: "m" },
 };
+function pipelineStage(url) {
+  const stage = new URL(url, "http://x").pathname.replace(/\/+$/, "").split("/").pop();
+  if (stage !== "classify" && stage !== "overlay" && stage !== "brain" && stage !== "prose") {
+    throw new Error("unrecognized pipeline URL: " + url);
+  }
+  return stage;
+}
 function fetch(url, opts) {
-  const stage = url.split("/").pop();
+  const stage = pipelineStage(url);
   sent[stage] = JSON.parse(opts.body);
   if (stage !== "prose") return Promise.resolve({ ok: true, json: () => Promise.resolve(replies[stage]) });
   const queue = [new TextEncoder().encode('data: {"token":"Hello"}\n\ndata: [DONE]\n\n')];
@@ -54,7 +61,8 @@ function fetch(url, opts) {
 }
 let exported = null;
 class Blob { constructor(parts) { exported = JSON.parse(parts.join("")); } }
-const URL = { createObjectURL: () => "blob:x", revokeObjectURL() {} };
+URL.createObjectURL = () => "blob:x";
+URL.revokeObjectURL = () => {};
 function setTimeout() {}
 """
 
@@ -127,6 +135,33 @@ class StageRerunTests(unittest.TestCase):
             # Stage 2 and everything after it reset once more; stage 1 is untouched.
             "after": {"gen": [0, 1, 3, 4, 5], "stage1": True, "stage3": None, "stage4": None, "skeleton": "",
                       "cards": [["running"], [], []], "dl": "none"},
+        })
+
+    @unittest.skipUnless(shutil.which("node"), "node not installed")
+    def test_fetch_stub_keys_stages_from_the_path_not_the_url_tail(self) -> None:
+        # pack-agent-composer-e4f870d6ee: url.split("/").pop() keeps a query string or trailing slash,
+        # so sent.prose would miss and the stream stub would never run.
+        script = _HARNESS + r"""
+(async () => {
+  await fetch("/api/pipeline/classify?stream=1", { body: JSON.stringify({ stage: "classify" }) });
+  await fetch("/api/pipeline/overlay/", { body: JSON.stringify({ stage: "overlay" }) });
+  await fetch("/api/pipeline/brain?x=1", { body: JSON.stringify({ stage: "brain" }) });
+  const prose = await fetch("/api/pipeline/prose?stream=1", { body: JSON.stringify({ stage: "prose" }) });
+  let unknown = "";
+  try { await fetch("/api/pipeline/status", { body: "{}" }); }
+  catch (err) { unknown = String(err.message || err); }
+  process.stdout.write(JSON.stringify({
+    keys: Object.keys(sent).sort(),
+    proseHasBody: !!(prose && prose.body),
+    unknown,
+  }));
+})();
+"""
+        out = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True, timeout=30).stdout
+        self.assertEqual(json.loads(out), {
+            "keys": ["brain", "classify", "overlay", "prose"],
+            "proseHasBody": True,
+            "unknown": "unrecognized pipeline URL: /api/pipeline/status",
         })
 
 
