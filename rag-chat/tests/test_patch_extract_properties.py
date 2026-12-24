@@ -118,21 +118,24 @@ class ExtractPatch(unittest.TestCase):
            trailing=st.sampled_from(["", " ", "\t "]), pad=st.sampled_from(["", "\n", "\n\n"]))
     @example(diff="--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\r\n+b\n", before="", after="", info="diff", trailing="", pad="")
     @example(diff="--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@\n-a\n+b\n \n", before="", after="", info="", trailing="", pad="\n")
+    @example(diff="--- a/a\n+++ b/a\n@@ -0 +0 @@\n \r\r\n", before="", after="", info="", trailing="", pad="")
     def test_a_fenced_diff_comes_back_as_it_went_in(self, diff, before, after, info, trailing, pad) -> None:
         reply = f"{before}```{info}\n{pad}{diff}{pad}```{trailing}\n{after}"
         want = diff.replace("\r\n", "\n")
         self.assertEqual(extract_patch(reply), want)
         if "\r" not in reply:  # the same reply with CRLF line ends
             self.assertEqual(extract_patch(reply.replace("\n", "\r\n")), want)
-        self.assertEqual(extract_patch(want), want)  # and the patch itself reads as a patch
+        # And the patch itself reads as a patch. "\r\r\n" leaves a "\r\n" behind, which the second pass turns into "\n".
+        self.assertEqual(extract_patch(want), want.replace("\r\n", "\n"))
 
     @given(diff=diffs(), before=prose_before_inline, after=prose_after_inline)
     @example(diff="--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\x0c\n+b c\n", before="Here it is:\n", after="\nThanks!\n")
     @example(diff="--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@\n-a\n+b\n \n", before="", after="\n\nHope that helps.\n")
+    @example(diff="--- a/a\n+++ b/a\n@@ -0 +0 @@\n \r\r\n", before="", after="")
     def test_an_inline_diff_comes_back_as_it_went_in(self, diff, before, after) -> None:
         want = diff.replace("\r\n", "\n")
         self.assertEqual(extract_patch(before + diff + after), want)
-        self.assertEqual(extract_patch(want), want)
+        self.assertEqual(extract_patch(want), want.replace("\r\n", "\n"))
 
     @given(diff=diffs(), before=prose_before_inline)
     def test_an_inline_diff_stops_at_a_closing_fence(self, diff, before) -> None:
