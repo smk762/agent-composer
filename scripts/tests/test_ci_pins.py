@@ -1,4 +1,4 @@
-"""The CI workflow pins what it runs. Stdlib only:
+"""The workflows pin what they run. Stdlib only:
 
     python3 -m unittest discover -s scripts/tests
 
@@ -13,15 +13,17 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 CI = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+WORKFLOWS = sorted((ROOT / ".github" / "workflows").glob("*.y*ml"))
 
 
 class CiPinTests(unittest.TestCase):
     def test_actions_are_pinned_to_commit_shas(self) -> None:
-        uses = re.findall(r"^\s*-?\s*uses:\s*(\S+)", CI, re.M)
-        self.assertTrue(uses, "no `uses:` steps found in ci.yml")
-        for ref in uses:
-            with self.subTest(ref=ref):
-                self.assertRegex(ref, r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}$")
+        for workflow in WORKFLOWS:
+            uses = re.findall(r"^\s*-?\s*uses:\s*(\S+)", workflow.read_text(encoding="utf-8"), re.M)
+            self.assertTrue(uses, f"no `uses:` steps found in {workflow.name}")
+            for ref in uses:
+                with self.subTest(workflow=workflow.name, ref=ref):
+                    self.assertRegex(ref, r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}$")
 
     def test_ruff_is_pinned_to_an_exact_version(self) -> None:
         installs = [line for line in CI.splitlines() if "pip install" in line and "ruff" in line]

@@ -6,9 +6,11 @@ import io
 import os
 import re
 import subprocess
+import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO = Path(__file__).resolve().parents[2]
 _spec = importlib.util.spec_from_file_location("release_notes", REPO / "scripts" / "release_notes.py")
@@ -45,6 +47,15 @@ class SectionTests(unittest.TestCase):
             self.assertEqual(release_notes.section(SAMPLE, version), "", version)
         self.assertEqual(release_notes.section("## [0.2.0]\n\n## [0.1.0]\n- x\n", "0.2.0"), "")
 
+    def test_wrapped_lines_are_joined_but_blocks_are_kept(self) -> None:
+        for wrapped, joined in (
+            ("### Added\n\n- one\n  two\n  - inner\n    more\n- three", "### Added\n\n- one two\n  - inner more\n- three"),
+            ("A line\nand its rest.\n\nNext", "A line and its rest.\n\nNext"),
+            ("```\na\nb\n```\nafter\nit", "```\na\nb\n```\nafter it"),
+        ):
+            with self.subTest(wrapped=wrapped):
+                self.assertEqual(release_notes.unwrap(wrapped), joined)
+
     def _main(self, *argv: str) -> tuple[int, str]:
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
@@ -56,6 +67,15 @@ class SectionTests(unittest.TestCase):
         self.assertIn("first tagged version", out)
         self.assertEqual(self._main("v99.0.0"), (1, ""))
 
+    def test_a_tag_the_images_cannot_carry_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            changelog = Path(tmp) / "CHANGELOG.md"
+            changelog.write_text("## [0.2.0rc1]\n- x\n## [0.2]\n- x\n## [0.2.0-rc1]\n- candidate\n", encoding="utf-8")
+            with mock.patch.object(release_notes, "CHANGELOG", changelog):
+                self.assertEqual(self._main("v0.2.0rc1"), (1, ""))
+                self.assertEqual(self._main("v0.2"), (1, ""))
+                self.assertEqual(self._main("v0.2.0-rc1"), (0, "- candidate\n"))
+
 
 class ChangelogTests(unittest.TestCase):
     def test_unreleased_first_then_dated_versions_newest_first(self) -> None:
@@ -63,9 +83,11 @@ class ChangelogTests(unittest.TestCase):
         self.assertEqual(heads[0], "[Unreleased]")
         versions = []
         for head in heads[1:]:
-            match = re.fullmatch(r"\[(\d+)\.(\d+)\.(\d+)\] - \d{4}-\d{2}-\d{2}", head)
+            match = re.fullmatch(r"\[(\d+)\.(\d+)\.(\d+)(?:-rc(\d+))?\] - \d{4}-\d{2}-\d{2}", head)
             self.assertIsNotNone(match, head)
-            versions.append(tuple(map(int, match.groups())))
+            *final, candidate = match.groups()
+            # A candidate comes before its final version.
+            versions.append((*map(int, final), float("inf") if candidate is None else int(candidate)))
         self.assertEqual(versions, sorted(set(versions), reverse=True))
 
 

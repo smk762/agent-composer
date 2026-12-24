@@ -14,7 +14,8 @@ permissions:
 
 jobs:
   notes:
-    # First, so a tag without its CHANGELOG section fails before any image is pushed.
+    # First, so a tag that isn't vX.Y.Z or vX.Y.Z-rcN, or has no CHANGELOG section, fails before any
+    # image is pushed.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

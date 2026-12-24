@@ -138,7 +138,7 @@ Or run a published release instead of building it. Check out that release's tag,
 
 ```bash
 docker compose pull
-docker compose up -d
+docker compose up -d --no-build
 ```
 
 What changed in each release, and what to do when upgrading: [CHANGELOG.md](CHANGELOG.md).

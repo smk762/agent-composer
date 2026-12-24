@@ -10,7 +10,7 @@ release's section is what its GitHub Release shows, so write for the person who 
 - Check `.env` against the breaking changes below first: Compose refuses to run without some of these settings.
 - **Take the whole stack down once, then start all of it:** `docker compose --profile cloud down --remove-orphans`, then
   `docker compose up -d --build` (with `--profile cloud` if you use the tunnel; for a published release, `docker compose
-  pull` and `up -d` without `--build`). Your volumes are kept: don't add `-v`. The `rag-internal` network now has a fixed
+  pull` and `up -d --no-build` instead). Your volumes are kept: don't add `-v`. The `rag-internal` network now has a fixed
   subnet (`10.90.18.0/24`, `RAG_INTERNAL_SUBNET`), so Compose has to recreate it. An `up` alone, even with
   `--remove-orphans`, fails halfway with services stopped, because 0.1.0's voice containers still hold the network.
 
@@ -18,7 +18,9 @@ release's section is what its GitHub Release shows, so write for the person who 
 
 - **Breaking:** the voice engines (Whisper, XTTS, Qwen) and the Wyoming bridges moved to
   [argus-echo](https://github.com/smk762/argus-echo) and run from its Compose file. Set `WHISPER_URL`, `XTTS_TTS_URL`
-  and `MISO_TTS_URL` to reach them; an empty URL turns that engine off (#82, #83).
+  and `MISO_TTS_URL` to reach them; an empty URL turns that engine off. A `.env` copied from 0.1.0 still names the old
+  containers: replace or clear `WHISPER_URL=http://whisper:8030` and `XTTS_TTS_URL=http://xtts:8031`, and clear
+  `TTS_URL=http://xtts:8031` (#82, #83).
 - **Breaking:** content checks go to argus-retina's SingGuard server. Set `GUARD_URL`; without it `/api/guard/check`
   answers 503. `GUARD_MODEL` and `GUARD_WORKER_CONCURRENCY` are gone (#77).
 - **Breaking:** text is always embedded by Ollama and code by Infinity. `EMBED_BACKEND` is ignored. Points record which
@@ -30,6 +32,11 @@ release's section is what its GitHub Release shows, so write for the person who 
 - **Breaking:** the browser pages keep your API key in an HttpOnly cookie that scripts can't read, instead of local
   storage. Save your key again at `/ui/api-keys` (#214).
 - **Breaking:** the infinity-manager proxy passes a redirect back to the client instead of following it (#228).
+- **Breaking:** with `INGEST_NONCE_STORE=redis`, signed ingest requests answer 503 while Redis is unreachable, instead of
+  falling back to a local SQLite store. `INGEST_NONCE_ALLOW_SQLITE_FALLBACK=1` restores the fallback; use it only with a
+  single `rag-ingest`.
+- **Breaking:** `ECOSYSTEM_CONFIG_PATH` has no default. Set it, and mount the file into rag-chat, if repair runs apply
+  patches to local checkouts.
 - The four service images run as an unprivileged user (UID 10001). Compose fixes the ownership of existing volumes on
   its own (#99).
 - Infinity loads only the code embedder, at batch size 8, to use less VRAM. Add the reranker with `INFINITY_MODEL_IDS`

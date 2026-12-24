@@ -3,8 +3,8 @@
 
     python3 scripts/release_notes.py v0.2.0 > notes.md
 
-Exits 1 when the version has no section or an empty one, so a tag cut before the changelog was updated fails before
-anything is published. Standard library only.
+Exits 1 when the version has no section or an empty one, or isn't X.Y.Z or X.Y.Z-rcN, so a bad tag, or one cut before
+the changelog was updated, fails before anything is published. Standard library only.
 """
 
 import re
@@ -30,16 +30,36 @@ def section(changelog: str, version: str) -> str:
     return "\n".join(found or []).strip()
 
 
+def unwrap(markdown: str) -> str:
+    """Join wrapped lines: a GitHub Release shows every line break inside a paragraph or list item."""
+    lines: list[str] = []
+    fenced = False
+    for line in markdown.splitlines():
+        fence = line.lstrip().startswith("```")
+        starts_block = fence or not line.strip() or re.match(r"\s*([-*+]|\d+\.|#+|>|\|)(\s|$)", line)
+        after_text = lines and lines[-1].strip() and not re.match(r"#+\s|\s*(```|\|)", lines[-1])
+        if fenced or starts_block or not after_text:
+            lines.append(line)
+        else:
+            lines[-1] += " " + line.strip()
+        fenced ^= fence
+    return "\n".join(lines)
+
+
 def main(argv: list[str]) -> int:
     if len(argv) != 1:
         print("usage: release_notes.py <tag or version>", file=sys.stderr)
         return 2
     version = argv[0].removeprefix("v")
+    if not re.fullmatch(r"\d+\.\d+\.\d+(-rc\d+)?", version):
+        # The image tags are strict semver: v0.2.0rc1 would publish nothing under its own name.
+        print(f"{argv[0]} is not vX.Y.Z or vX.Y.Z-rcN", file=sys.stderr)
+        return 1
     notes = section(CHANGELOG.read_text(encoding="utf-8"), version)
     if not notes:
         print(f"CHANGELOG.md has no section for {version}", file=sys.stderr)
         return 1
-    print(notes)
+    print(unwrap(notes))
     return 0
 
 
