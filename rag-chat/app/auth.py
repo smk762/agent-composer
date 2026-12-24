@@ -215,9 +215,8 @@ _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
 
 def _request_scheme(request: Request) -> str:
-    forwarded = (_get_header(request, "X-Forwarded-Proto") or "").split(",", 1)[0].strip().lower()
-    if forwarded in ("http", "https"):
-        return forwarded
+    """The scheme the client used. X-Forwarded-Proto is never read here, since any client can send it:
+    uvicorn applies it to the request, and only when the peer is in ``FORWARDED_ALLOW_IPS``."""
     return (request.url.scheme or "http").lower()
 
 

@@ -10,6 +10,7 @@ from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
+from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from app import auth
 from app.db import get_db
@@ -85,13 +86,35 @@ class SessionCookieAuthTests(unittest.IsolatedAsyncioTestCase):
                 yield session
 
         app.dependency_overrides[get_db] = override_db
-        self.app = app
+        self.direct_app = app
+        # As uvicorn serves it with the peer in FORWARDED_ALLOW_IPS ("testclient" is TestClient's address).
+        self.app = ProxyHeadersMiddleware(app, trusted_hosts="testclient")
         self.bypass_patch = mock.patch.object(auth, "DEV_AUTH_BYPASS", False)
         self.bypass_patch.start()
         self.addCleanup(self.bypass_patch.stop)
 
     async def asyncTearDown(self) -> None:
         await self.engine.dispose()
+
+    def _login_cookie(self, client: TestClient, forwarded_proto: str) -> str:
+        r = client.post("/api-keys/session", json={"api_key": self.secret},
+                        headers={"X-Requested-With": "XMLHttpRequest", "X-Forwarded-Proto": forwarded_proto})
+        self.assertEqual(r.status_code, 200, r.text)
+        return r.headers["set-cookie"]
+
+    def test_a_client_cannot_drop_secure_from_the_cookie_over_https(self) -> None:
+        # pack-agent-composer-93b87da204: the header alone used to decide the key cookie's Secure flag.
+        client = TestClient(self.direct_app, base_url="https://testserver")
+        self.assertIn("Secure", self._login_cookie(client, "http"))
+
+    def test_an_untrusted_peers_forwarded_proto_is_ignored(self) -> None:
+        # pack-agent-composer-0edffebaf6
+        for app in (self.direct_app, ProxyHeadersMiddleware(self.direct_app, trusted_hosts="172.16.0.0/12")):
+            self.assertNotIn("Secure", self._login_cookie(TestClient(app), "https"))
+        r = TestClient(self.direct_app).post(
+            "/api-keys/session", json={"api_key": self.secret},
+            headers={"X-Requested-With": "x", "X-Forwarded-Proto": "https", "Origin": "https://testserver"})
+        self.assertEqual(r.status_code, 403)
 
     def test_session_cookie_lifecycle_and_httponly_attributes(self) -> None:
         client = TestClient(self.app)

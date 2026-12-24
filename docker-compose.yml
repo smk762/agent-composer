@@ -277,6 +277,9 @@ services:
       - RAG_CHAT_ADMIN_USERS=${RAG_CHAT_ADMIN_USERS:-}
       - CF_ACCESS_TEAM_DOMAIN=${CF_ACCESS_TEAM_DOMAIN:-}
       - CF_ACCESS_AUD=${CF_ACCESS_AUD:-}
+      # Peers whose X-Forwarded-Proto/-For uvicorn believes: loopback and Docker's bridge networks
+      # (cloudflared). Without its proxy here, an https page can't sign in (the Origin check is a 403).
+      - FORWARDED_ALLOW_IPS=${RAG_CHAT_FORWARDED_ALLOW_IPS:-127.0.0.1,172.16.0.0/12}
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
       - OLLAMA_TIMEOUT=${OLLAMA_TIMEOUT:-300}
       - MEDIA_DIR=/data/media
