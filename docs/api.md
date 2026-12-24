@@ -14,7 +14,7 @@ Routes marked **auth** below resolve a user in this order (`rag-chat/app/auth.py
 
 Otherwise the route returns `401 Authentication required`.
 
-> **Open routes.** Every generative, cost-bearing or state-changing route needs auth: guard checks, voice synthesis, transcription, clip analysis and clone/speaker listing, every pipeline stage and `classify` (on the default model too), and every repair run and job lookup. Routes marked **open** have no auth dependency and are limited to health and status reads: `/health`, `/models`, `/metrics` (left open for the Prometheus scrape; keep it off the public tunnel), `/api/guard/categories`, `/api/guard/policy`, `/api/voice/engines`, `/api/voice/health`, `/api/pipeline/status`, `GET /api/pipeline/labels`, and the HTML UI pages. The pages' own API calls send the API key saved at `/ui/api-keys`, and behind Cloudflare Access the `CF_Authorization` cookie authenticates them too.
+> **Open routes.** Every generative, cost-bearing or state-changing route needs auth: guard checks, voice synthesis, transcription, clip analysis and clone/speaker listing, every pipeline stage and `classify` (on the default model too), and every repair run and job lookup. Routes marked **open** have no auth dependency and are limited to health and status reads: `/health`, `/models`, `/metrics` (left open for the Prometheus scrape; keep it off the public tunnel), `/api/guard/categories`, `/api/guard/policy`, `/api/voice/engines`, `/api/voice/health`, `/api/pipeline/status`, `GET /api/pipeline/labels`, and the HTML UI pages. The pages themselves are unauthenticated HTML shells whose own API calls (including listing, creating and revoking keys on `/ui/api-keys`) send the API key saved at `/ui/api-keys`, and behind Cloudflare Access the `CF_Authorization` cookie authenticates them too. Because `/` and `/ui` link to every app page and service dashboard, they reveal internal service names and topology; keep the UI pages behind Cloudflare Access or off any public unauthenticated tunnel.
 
 ### rag-ingest
 
@@ -236,7 +236,7 @@ All routes require **auth**.
 
 ### UI pages (`routers/ui.py`)
 
-These are server-rendered HTML pages. The pages themselves are open, and the APIs they call apply their own auth.
+These are server-rendered HTML pages. The pages themselves are unauthenticated shells, and the APIs they call (including listing, creating and revoking keys on `/ui/api-keys`) apply their own auth. Because `/` and `/ui` link to every app page and service dashboard and reveal internal service names and topology, keep the UI pages behind Cloudflare Access or off any public unauthenticated tunnel.
 
 | Path | Page |
 |---|---|
@@ -276,7 +276,7 @@ Routing works per doc. An explicit `kind` wins. Otherwise a `path` with a known 
 
 rag-chat's `/chat` RAG context and `/search` read only `QDRANT_COLLECTION`. The code collection is consumed by ai-code-auditor.
 
-**One embedder per collection.** Text is always embedded with Ollama + `EMBED_MODEL` (the backend rag-chat queries with) and code with Infinity + `EMBED_MODEL_CODE`. Every point carries `embedder` (`ollama:<EMBED_MODEL>` or `infinity:<EMBED_MODEL_CODE>`, also returned in the ingest response). `/ingest` answers **409** instead of writing into a collection that holds points labelled with another embedder; rag-chat checks the same at startup and before searching (cached `EMBEDDER_CHECK_TTL_S`): on a mismatch `/search` answers **409** and `/chat` answers without RAG context. Points written before the label are unlabelled and accepted, unless `EMBEDDER_STRICT=1` (both services), which counts them as a mismatch.
+**One embedder per collection.** Text is always embedded with Ollama + `EMBED_MODEL` (the backend rag-chat queries with) and code with Infinity + `EMBED_MODEL_CODE`. Every point carries `embedder` (`ollama:<EMBED_MODEL>` or `infinity:<EMBED_MODEL_CODE>`, also returned in the ingest response). `/ingest` answers **409** instead of writing into a collection that holds points labelled with another embedder; rag-chat checks the same at startup and before searching (cached `EMBEDDER_CHECK_TTL_S`): on a mismatch `/search` answers **409** and `/chat` answers without RAG context. Points written before the label are unlabelled and count as a mismatch (`EMBEDDER_STRICT` defaults to `1` on both services). Set `EMBEDDER_STRICT=0` only while migrating such a collection.
 
 **Task prefixes.** `EMBED_TASK_PREFIXES` (`none` or `nomic`, one setting shared by both services) makes rag-ingest embed each chunk as `search_document: <chunk>` and rag-chat embed each query as `search_query: <query>`, as nomic-embed-text was trained. The stored `text` never carries the prefix. Prefixed points are labelled `ollama:<EMBED_MODEL>+nomic-prefix`, so flipping the setting on a populated collection trips the 409s above. Migrate instead:
 
@@ -313,5 +313,5 @@ These are internal to the compose network unless noted. rag-chat proxies the one
 
 | Service | Port | Routes |
 |---|---|---|
-| `modernbert` | 7998 | `GET /health` (always 200; check `model_state`), `GET /model/status`, `POST /model/load\|evict\|unload` (`ARGUS_ADMIN_TOKEN`, like `/admin/*`), `GET\|PUT /labels`, `POST /classify`, `POST /embed` |
+| `modernbert` | 7998 (loopback) | `GET /health` (always 200; check `model_state`), `GET /model/status`, `POST /model/load\|evict\|unload` and `PUT /labels` (`ARGUS_ADMIN_TOKEN`, like `/admin/*`), `GET /labels`, `POST /classify`, `POST /embed` (internal compose-network calls from rag-chat) |
 | `infinity` (infinity-manager) | 7997 (loopback) | Proxies the Infinity embeddings/rerank API to a child process that starts on demand and is evicted after `INFINITY_IDLE_TIMEOUT`; `GET /health`, `GET /admin/status`, `POST /admin/wake\|evict` |

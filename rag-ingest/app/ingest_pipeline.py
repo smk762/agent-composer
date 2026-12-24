@@ -166,12 +166,20 @@ def _doc_id(doc: Dict[str, Any]) -> str:
 
 
 def _route_is_code(doc: Dict[str, Any]) -> bool:
-    """Per-doc ``kind`` wins; else a path decides by its language; else the profile's default."""
-    explicit_kind = (doc.get("kind") or "").strip().lower()
-    if explicit_kind in ("code", "text"):
-        return explicit_kind == "code"
-    if doc.get("path"):
-        return language_for_path(doc["path"]) is not None
+    """Per-doc ``kind`` wins; else a path decides by its language; else the profile's default.
+    Raises IngestRequestError for a ``kind``, or a code doc's or deciding ``path``, that isn't a string."""
+    kind, path = doc.get("kind"), doc.get("path")
+    if kind is not None and not isinstance(kind, str):
+        raise IngestRequestError(f"doc kind must be a string, got {type(kind).__name__}")
+    explicit_kind = (kind or "").strip().lower()
+    if explicit_kind == "text":
+        return False
+    if path is not None and not isinstance(path, str):
+        raise IngestRequestError(f"doc path must be a string, got {type(path).__name__}")
+    if explicit_kind == "code":
+        return True
+    if path:
+        return language_for_path(path) is not None
     return RETRIEVAL_PROFILE == "code"
 
 
@@ -687,8 +695,8 @@ async def ingest_docs(
     """Ingest docs. ``collection`` overrides the text collection for this request; it must be
     in allowed_collections(). Code docs always go to QDRANT_COLLECTION_CODE.
 
-    Raises IngestRequestError for an unusable request (a disallowed collection, or one doc
-    identity sent twice)."""
+    Raises IngestRequestError for an unusable request (a disallowed collection, one doc
+    identity sent twice, or a ``kind``/``path`` that isn't a string)."""
     text_collection = collection or QDRANT_COLLECTION
     if text_collection not in allowed_collections():
         raise IngestRequestError(f"collection {text_collection!r} is not allowed")

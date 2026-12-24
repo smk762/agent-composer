@@ -34,12 +34,39 @@ _PATH_IO = {"read_text", "write_text", "read_bytes", "write_bytes", "open", "exi
             "stat", "unlink", "mkdir", "rmdir", "touch", "iterdir", "glob", "rglob", "rename", "replace"}
 
 
+def _scope_headers(node: ast.AST) -> list[ast.AST]:
+    """Expressions on a nested def/lambda/class header evaluated in the enclosing scope."""
+    parts: list[ast.AST] = []
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        parts.extend(node.decorator_list)
+        if node.returns is not None:
+            parts.append(node.returns)
+        parts.extend(node.args.defaults)
+        parts.extend(d for d in node.args.kw_defaults if d is not None)
+        all_args = [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs]
+        if node.args.vararg is not None:
+            all_args.append(node.args.vararg)
+        if node.args.kwarg is not None:
+            all_args.append(node.args.kwarg)
+        parts.extend(a.annotation for a in all_args if a.annotation is not None)
+    elif isinstance(node, ast.Lambda):
+        parts.extend(node.args.defaults)
+        parts.extend(d for d in node.args.kw_defaults if d is not None)
+    elif isinstance(node, ast.ClassDef):
+        parts.extend(node.decorator_list)
+        parts.extend(node.bases)
+        parts.extend(kw.value for kw in node.keywords)
+    return parts
+
+
 def _own_nodes(fn: ast.AST):
-    """Nodes of *fn*'s body, not descending into nested functions, lambdas or classes."""
+    """Nodes of *fn*'s body, skipping nested function/lambda/class bodies while still visiting
+    their header expressions (decorators, defaults, bases, annotations) that run in *fn*'s scope."""
     stack = list(ast.iter_child_nodes(fn))
     while stack:
         node = stack.pop()
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            stack.extend(_scope_headers(node))
             continue
         yield node
         stack.extend(ast.iter_child_nodes(node))
@@ -119,6 +146,22 @@ class BlockingIoAsyncGuardTests(unittest.TestCase):
 
     def test_silent_on_the_guarded_fixture(self) -> None:
         self.assertEqual(violations((FIXTURES / "blocking_io_async_guard" / "guarded.py").read_text()), [])
+
+    def test_nested_scope_headers_are_checked_in_enclosing_async_def(self) -> None:
+        # pack-agent-composer-9d86d624f7: decorators, defaults, and bases evaluate when the async def runs.
+        src = (
+            "import time\n"
+            "async def handler():\n"
+            "    @dec(open('a'))\n"
+            "    def inner(x=open('b')):\n"
+            "        time.sleep(1)\n"
+            "    f = lambda a=open('c'): time.sleep(1)\n"
+            "    class Local(base(open('d'))):\n"
+            "        def m(self):\n"
+            "            time.sleep(1)\n"
+        )
+        found = violations(src)
+        self.assertEqual(sorted(int(f.split(":")[1]) for f in found), [3, 4, 6, 7], "\n".join(found))
 
     def test_services_do_not_block_the_loop(self) -> None:
         found = []

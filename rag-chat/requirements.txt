@@ -1,4 +1,7 @@
-fastapi==0.115.6
+# CVE-2025-54121: FastAPI 0.115.x pins starlette<0.42 (resolved as 0.41.3), whose
+# multipart parser blocks the event loop on large uploads. 0.116.1 accepts 0.47.2.
+fastapi==0.116.1
+starlette==0.47.2
 uvicorn[standard]==0.34.0
 pydantic==2.10.4
 httpx==0.28.1
@@ -9,9 +12,9 @@ aiosqlite==0.20.0
 asyncpg==0.30.0
 boto3==1.37.13
 cryptography==51.0.1
-PyJWT==2.10.1
+# >= 2.14 limits JWKS refetches on an unknown kid (CVE-2026-101917); 2.15 fixes CVE-2026-101918.
+PyJWT==2.15.1
 python-multipart==0.0.20
-pillow==11.1.0
 prometheus-client>=0.20.0
 # argus-iris GPU leases around Ollama calls (app/gpu_lease.py): the broker client
 # (argus_cortex.gpu_broker, httpx) and gpu-tenant.yaml loading (PyYAML).

@@ -28,12 +28,16 @@ repos and is never printed.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import importlib.util
 import json
+import math
 import os
+import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -42,6 +46,8 @@ TIERS = ("practical", "server", "flagship")
 CATEGORIES = ("text", "voice", "image", "video", "embed")
 LARGE_TIERS = frozenset({"server", "flagship"})
 _REQUIRED = ("repo", "category", "tier", "license", "why")
+# Hugging Face id characters. No leading "-": the id is an argument of the hf CLI.
+_REPO_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*/[A-Za-z0-9._-]+")
 
 
 def load_catalog(path: Path = CATALOG_PATH) -> list[dict]:
@@ -73,7 +79,7 @@ def validate_model(model: dict) -> None:
 
 def repo_parts(repo: str) -> tuple[str, str]:
     parts = repo.split("/")
-    if len(parts) != 2 or not all(parts) or any(part in {".", ".."} for part in parts):
+    if not _REPO_RE.fullmatch(repo) or any(part in {".", ".."} for part in parts):
         raise ValueError(f"repo must be org/name, got {repo!r}")
     return parts[0], parts[1]
 
@@ -101,22 +107,27 @@ def _optional_number(value: object) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     number = float(value)
-    if number < 0:
+    if not math.isfinite(number) or number < 0:
         return None
     return number
 
 
-def partition_vram(models: list[dict], max_vram: float) -> tuple[list[dict], list[dict]]:
-    """Split into models that fit, and models with no vram_gb."""
+def partition_vram(
+    models: list[dict], max_vram: float
+) -> tuple[list[dict], list[dict], list[dict]]:
+    """Split into models that fit, models with no vram_gb, and models over max_vram."""
     kept: list[dict] = []
     unknown: list[dict] = []
+    over_budget: list[dict] = []
     for model in models:
         vram = _optional_number(model.get("vram_gb"))
         if vram is None:
             unknown.append(model)
         elif vram <= max_vram:
             kept.append(model)
-    return kept, unknown
+        else:
+            over_budget.append(model)
+    return kept, unknown, over_budget
 
 
 def disk_gib(models: list[dict]) -> tuple[float, list[str]]:
@@ -149,9 +160,11 @@ def detect_vram_gb() -> float | None:
         if not piece:
             continue
         try:
-            totals.append(float(piece))
+            val = float(piece)
         except ValueError:
             continue
+        if math.isfinite(val) and val > 0:
+            totals.append(val)
     if not totals:
         return None
     return max(totals) / 1024.0
@@ -163,6 +176,7 @@ def model_dir(dest: Path, model: dict) -> Path:
 
 
 def git_root(start: Path) -> Path | None:
+    start = start.resolve()  # a relative path's parents stop at "."
     for candidate in (start, *start.parents):
         if (candidate / ".git").exists():
             return candidate
@@ -208,8 +222,27 @@ def load_dotenv(path: Path) -> list[str]:
         if key not in _DOTENV_KEYS or key in os.environ:
             continue
         value = value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in {'"', "'"}:
-            value = value[1:-1]
+        if len(value) >= 2 and value[0] in {'"', "'"}:
+            quote = value[0]
+            close = value.find(quote, 1)
+            if close != -1:
+                trailing = value[close + 1 :].strip()
+                if not trailing or trailing.startswith("#"):
+                    value = value[1:close]
+                else:
+                    comment = re.search(r"\s+#", value)
+                    if comment:
+                        value = value[: comment.start()].rstrip()
+            else:
+                comment = re.search(r"\s+#", value)
+                if comment:
+                    value = value[: comment.start()].rstrip()
+        else:
+            # Unquoted values treat whitespace + '#' as an inline comment; '#' inside
+            # quotes stays part of the value (pack-agent-composer-facf1229a0).
+            comment = re.search(r"\s+#", value)
+            if comment:
+                value = value[: comment.start()].rstrip()
         if not value:
             continue
         os.environ[key] = value
@@ -254,7 +287,9 @@ def _split_csv(values: list[str] | None, allowed: tuple[str, ...], flag: str) ->
             if piece not in allowed:
                 raise SystemExit(f"{flag} must be one of {', '.join(allowed)}; got {piece!r}")
             chosen.add(piece)
-    return chosen or None
+    if not chosen:  # given but blank ("--tier ,"): never read as "no filter"
+        raise SystemExit(f"{flag} must be one of {', '.join(allowed)}; got nothing")
+    return chosen
 
 
 def _print_catalog(models: list[dict]) -> None:
@@ -294,7 +329,49 @@ def _print_disk(models: list[dict]) -> None:
 
 def _write_json(path: Path, payload: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    data = json.dumps(payload, indent=2) + "\n"
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(data)
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def _load_index(dest: Path) -> dict:
+    """index.json, or, when it can't be used, one rebuilt from the ARCHIVE.json files (the bad
+    file is kept as index.json.corrupt or index.json.corrupt.<n> without overwriting earlier
+    backups), so earlier archives never drop out of the index."""
+    path = dest / "index.json"
+    if not path.is_file():
+        return {"models": []}
+    loaded = _read_json(path)
+    if isinstance(loaded, dict) and isinstance(loaded.get("models"), list):
+        return loaded
+    n = 0
+    while True:
+        backup = path.with_name("index.json.corrupt" if n == 0 else f"index.json.corrupt.{n}")
+        try:
+            os.link(path, backup)
+            break
+        except FileExistsError:
+            n += 1
+    path.unlink()
+    print(f"  {path} was unusable: kept as {backup.name}, rebuilt from the ARCHIVE.json files", file=sys.stderr)
+    rows = [_read_json(sidecar) for sidecar in sorted(dest.glob("*/*/*/ARCHIVE.json"))]
+    return {"models": [row for row in rows if isinstance(row, dict)]}
+
+
+def _read_json(path: Path) -> object:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):  # ValueError covers bad UTF-8 and bad JSON
+        return None
 
 
 def _record(dest: Path, model: dict, tool: str, revision: str | None) -> None:
@@ -311,19 +388,19 @@ def _record(dest: Path, model: dict, tool: str, revision: str | None) -> None:
     folder = model_dir(dest, model)
     _write_json(folder / "ARCHIVE.json", entry)
     index_path = dest / "index.json"
-    index: dict = {"models": []}
-    if index_path.is_file():
+    dest.mkdir(parents=True, exist_ok=True)
+    lock_path = dest / ".index.lock"
+    with open(lock_path, "a+", encoding="utf-8") as lock_file:
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
         try:
-            loaded = json.loads(index_path.read_text(encoding="utf-8"))
-            if isinstance(loaded.get("models"), list):
-                index = loaded
-        except json.JSONDecodeError:
-            index = {"models": []}
-    others = [row for row in index["models"] if row.get("repo") != model["repo"]]
-    others.append(entry)
-    index["models"] = others
-    index["updated_at"] = entry["archived_at"]
-    _write_json(index_path, index)
+            index = _load_index(dest)
+            others = [row for row in index["models"] if isinstance(row, dict) and row.get("repo") != model["repo"]]
+            others.append(entry)
+            index["models"] = others
+            index["updated_at"] = entry["archived_at"]
+            _write_json(index_path, index)
+        finally:
+            fcntl.flock(lock_file, fcntl.LOCK_UN)
 
 
 def _revision(repo: str) -> str | None:
@@ -338,7 +415,12 @@ def _revision(repo: str) -> str | None:
         return None
 
 
-def _download(repo: str, folder: Path) -> str:
+# Ends a CLI download that hangs. The largest catalog repo is about 1.5 TB, which takes some 35 hours
+# at 100 Mbit/s, and a re-run resumes, so this is generous rather than tight.
+DOWNLOAD_TIMEOUT_S = 3 * 24 * 3600
+
+
+def _download(repo: str, folder: Path, revision: str | None = None) -> str:
     tool = downloader()
     if not tool:
         raise RuntimeError(
@@ -349,10 +431,15 @@ def _download(repo: str, folder: Path) -> str:
     if tool == "huggingface_hub":
         from huggingface_hub import snapshot_download
 
-        snapshot_download(repo_id=repo, local_dir=str(folder))
+        kwargs = {"repo_id": repo, "local_dir": str(folder)}
+        if revision:
+            kwargs["revision"] = revision
+        snapshot_download(**kwargs)
         return tool
     cmd = [tool, "download", repo, "--local-dir", str(folder)]
-    subprocess.run(cmd, check=True)
+    if revision:
+        cmd.extend(["--revision", revision])
+    subprocess.run(cmd, check=True, timeout=DOWNLOAD_TIMEOUT_S)
     return tool
 
 
@@ -374,8 +461,9 @@ def archive_models(models: list[dict], dest: Path, *, dry_run: bool) -> int:
             continue
         print(f"downloading {model['repo']} -> {folder}")
         try:
-            used = _download(model["repo"], folder)
-            _record(dest, model, used, _revision(model["repo"]))
+            revision = _revision(model["repo"])
+            used = _download(model["repo"], folder, revision)
+            _record(dest, model, used, revision)
         except Exception as exc:
             failures += 1
             print(f"  failed {model['repo']}: {exc}", file=sys.stderr)
@@ -427,7 +515,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     repos = set(args.repo) if args.repo else None
     max_vram: float | None = None
-    if args.vram:
+    if args.vram is not None:
         if args.vram == "auto":
             max_vram = detect_vram_gb()
             if max_vram is None:
@@ -440,7 +528,7 @@ def main(argv: list[str] | None = None) -> int:
             except ValueError:
                 print("--vram must be a number of GB above 0, or auto", file=sys.stderr)
                 return 2
-            if max_vram <= 0:
+            if not math.isfinite(max_vram) or max_vram <= 0:
                 print("--vram must be a number of GB above 0, or auto", file=sys.stderr)
                 return 2
     try:
@@ -459,7 +547,7 @@ def main(argv: list[str] | None = None) -> int:
 
     unknown_vram: list[dict] = []
     if max_vram is not None:
-        models, unknown_vram = partition_vram(models, max_vram)
+        models, unknown_vram, _over_budget = partition_vram(models, max_vram)
 
     if not args.download:
         print(f"Open-weight archive catalog ({CATALOG_PATH.name}), list only.")
@@ -480,11 +568,11 @@ def main(argv: list[str] | None = None) -> int:
 
     # A named --repo is that repo, whatever its tier. Otherwise an omitted
     # --tier means the workstation set, not the terabyte flagships.
-    if tiers is None and repos is None and max_vram is None:
+    if tiers is None and repos is None:
         tiers = {"practical"}
     models = select_models(load_catalog(), tiers=tiers, categories=categories, repos=repos)
     if max_vram is not None:
-        models, unknown_vram = partition_vram(models, max_vram)
+        models, unknown_vram, _over_budget = partition_vram(models, max_vram)
         if unknown_vram:
             names = ", ".join(model["repo"] for model in unknown_vram)
             print(f"No vram_gb, left out: {names}", file=sys.stderr)

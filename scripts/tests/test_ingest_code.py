@@ -159,6 +159,31 @@ class PlaintextWarningTests(unittest.TestCase):
                 self.assertNotIn("plain http", self._stderr(url))
 
 
+class GitTimeoutTests(unittest.TestCase):
+    # pack-agent-composer-da7055573c: git rev-parse must run with a timeout and handle TimeoutExpired.
+    def test_git_rev_parse_passes_timeout_and_survives_expiry(self) -> None:
+        import subprocess
+
+        seen_kwargs: list[dict] = []
+
+        def fake_check_output(cmd, **kwargs):
+            seen_kwargs.append(kwargs)
+            raise subprocess.TimeoutExpired(cmd=cmd, timeout=kwargs.get("timeout", 0))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "a.py").write_text("x = 1\n")
+            with unittest.mock.patch.object(ingest_code.subprocess, "check_output", side_effect=fake_check_output), \
+                    unittest.mock.patch.object(ingest_code, "shared_secret", return_value="s" * 16), \
+                    unittest.mock.patch.object(ingest_code, "post", return_value=(200, {"upserted": 1})) as post, \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                rc = ingest_code.main(["--root", tmp, "--url", "http://127.0.0.1:9050"])
+            self.assertEqual(rc, 0)
+            post.assert_called_once()
+        self.assertEqual(len(seen_kwargs), 1)
+        self.assertIsNotNone(seen_kwargs[0].get("timeout"))
+        self.assertGreater(seen_kwargs[0]["timeout"], 0)
+
+
 class SharedSecretTests(unittest.TestCase):
     def _secret(self, env_text: str | None, environ: dict) -> str:
         with tempfile.TemporaryDirectory() as tmp:

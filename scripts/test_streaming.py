@@ -98,6 +98,7 @@ def check_basic_streaming() -> bool:
             print("Streaming response:")
             accumulated = ""
             chunks_received = 0
+            done_seen = False
             
             for line in response:
                 line_str = line.decode('utf-8').strip()
@@ -109,6 +110,7 @@ def check_basic_streaming() -> bool:
                     
                     if data_str == '[DONE]':
                         print("\n[Stream complete]")
+                        done_seen = True
                         break
                     
                     try:
@@ -128,6 +130,9 @@ def check_basic_streaming() -> bool:
             print(f"\n✓ Received {chunks_received} content chunks")
             print(f"✓ Accumulated content: {len(accumulated)} chars")
             
+            if not done_seen:
+                print("FAIL: stream ended without [DONE]")
+                return False
             if chunks_received > 0:
                 print("OK: Streaming works!")
                 return True
@@ -174,39 +179,66 @@ def check_streaming_with_tools() -> bool:
             print("Streaming with tools:")
             accumulated_content = ""
             tool_calls: dict[int, dict[str, Any]] = {}
-            
+            malformed_chunks = 0
+            allowed_tools = {
+                t["function"]["name"]
+                for t in payload["tools"]
+                if isinstance(t, dict) and isinstance(t.get("function"), dict) and t["function"].get("name")
+            }
+
             for line in response:
                 line_str = line.decode('utf-8').strip()
                 if not line_str or not line_str.startswith('data: '):
                     continue
-                
+
                 data_str = line_str[6:]
                 if data_str == '[DONE]':
                     break
-                
+
                 try:
                     chunk = json.loads(data_str)
-                    delta = _delta(chunk)
-                    
-                    content = delta.get('content')
-                    if content:
-                        print(content, end='', flush=True)
-                        accumulated_content += content
-                    
-                    if delta.get('tool_calls'):
-                        _merge_tool_calls(tool_calls, delta['tool_calls'])
-                
-                except json.JSONDecodeError:
-                    pass
-            
+                except json.JSONDecodeError as e:
+                    malformed_chunks += 1
+                    print(f"\nFAIL: Malformed SSE chunk: {e}: {data_str!r}")
+                    continue
+
+                if isinstance(chunk, dict) and 'error' in chunk:
+                    print(f"\nFAIL: Error in stream: {chunk['error']}")
+                    return False
+
+                delta = _delta(chunk)
+
+                content = delta.get('content')
+                if content:
+                    print(content, end='', flush=True)
+                    accumulated_content += content
+
+                if delta.get('tool_calls'):
+                    _merge_tool_calls(tool_calls, delta['tool_calls'])
+
             print("\n")
+            if malformed_chunks:
+                print(f"FAIL: {malformed_chunks} malformed SSE chunk(s) received")
+                return False
             if tool_calls:
                 print(f"✓ Tool calls received: {len(tool_calls)}")
                 for _, call in sorted(tool_calls.items()):
                     print(f"  - {call['name']}: {call['arguments']}")
-                if not all(call['name'] for call in tool_calls.values()):
-                    print("FAIL: Tool call without a function name")
-                    return False
+                for _, call in sorted(tool_calls.items()):
+                    if not call['name']:
+                        print("FAIL: Tool call without a function name")
+                        return False
+                    if call['name'] not in allowed_tools:
+                        print(f"FAIL: Unexpected tool name {call['name']!r} (expected one of {sorted(allowed_tools)})")
+                        return False
+                    try:
+                        parsed_args = json.loads(call['arguments'])
+                    except (TypeError, json.JSONDecodeError) as e:
+                        print(f"FAIL: Tool call {call['name']!r} has invalid JSON arguments: {e}")
+                        return False
+                    if not isinstance(parsed_args, dict):
+                        print(f"FAIL: Tool call {call['name']!r} arguments must be a JSON object")
+                        return False
             if accumulated_content or tool_calls:
                 print("OK: Streaming with tools works!")
                 return True

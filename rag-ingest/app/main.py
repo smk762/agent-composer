@@ -114,6 +114,28 @@ def _redacted(url: str) -> str:
     return url
 
 
+class _UnavailableNonceStore:
+    """Fail-closed stand-in when INGEST_NONCE_STORE=redis cannot even construct a client.
+
+    ``ping`` and ``claim_or_reject`` raise, so /health and signed requests fail closed
+    with 503 instead of the process dying at import. Unlike a constructed client whose
+    ping failed, this one cannot recover without a restart.
+    """
+
+    def __init__(self, reason: BaseException) -> None:
+        # Empty messages still name the type, so the 503 log is never a bare "unavailable:".
+        self._reason = str(reason) or type(reason).__name__
+
+    def ping(self) -> None:
+        raise RuntimeError(f"Redis nonce store unavailable: {self._reason}")
+
+    def claim_or_reject(self, nonce: str, ts: int) -> None:
+        raise RuntimeError(f"Redis nonce store unavailable: {self._reason}")
+
+    def close(self) -> None:
+        return None
+
+
 def _build_nonce_store():
     """Select the nonce backend.
 
@@ -132,22 +154,27 @@ def _build_nonce_store():
     if not INGEST_REDIS_URL:
         raise RuntimeError("INGEST_REDIS_URL is required when INGEST_NONCE_STORE=redis")
 
-    store = RedisNonceStore(
-        RedisNonceStoreConfig(
-            redis_url=INGEST_REDIS_URL,
-            nonce_ttl_s=_NONCE_TTL_S,
-            key_prefix=INGEST_NONCE_KEY_PREFIX,
-        )
-    )
+    store = None
     try:
+        store = RedisNonceStore(
+            RedisNonceStoreConfig(
+                redis_url=INGEST_REDIS_URL,
+                nonce_ttl_s=_NONCE_TTL_S,
+                key_prefix=INGEST_NONCE_KEY_PREFIX,
+            )
+        )
         store.ping()
         log.info("nonce store: redis @ %s", _redacted(INGEST_REDIS_URL))
         return store, "redis"
     except Exception as e:
         if NONCE_ALLOW_SQLITE_FALLBACK:
-            store.close()  # dropped for sqlite: don't keep its client and pool for the process's life
+            if store is not None:
+                try:
+                    store.close()  # dropped for sqlite: don't keep its client and pool for the process's life
+                except Exception as close_err:
+                    log.debug("ignored redis store close failure during sqlite fallback: %s", close_err)
             log.error(
-                "nonce store: redis unreachable (%s); INGEST_NONCE_ALLOW_SQLITE_FALLBACK=1, so replay "
+                "nonce store: redis initialization/ping failed (%s); INGEST_NONCE_ALLOW_SQLITE_FALLBACK=1, so replay "
                 "protection is DOWNGRADED to this node's sqlite at %s (not shared between replicas) "
                 "until a restart",
                 e,
@@ -155,12 +182,17 @@ def _build_nonce_store():
             )
             return NonceStore(sqlite_cfg), "sqlite-fallback"
         log.error(
-            "nonce store: redis @ %s unreachable (%s); signed requests are refused (503) until it "
+            "nonce store: redis @ %s initialization/ping failed (%s); signed requests are refused (503) until it "
             "answers. Set INGEST_NONCE_ALLOW_SQLITE_FALLBACK=1 to fall back to node-local sqlite instead.",
             _redacted(INGEST_REDIS_URL),
             e,
         )
-        return store, "redis"
+        if store is not None:
+            # Client exists: keep it so a later ping can succeed without a restart.
+            return store, "redis"
+        # Nothing to retry against. A distinct label so /health is not mistaken for a
+        # recoverable Redis client (that case stays "redis").
+        return _UnavailableNonceStore(e), "redis-unavailable"
 
 
 _nonce_store, NONCE_BACKEND = _build_nonce_store()
@@ -265,9 +297,10 @@ class IngestDoc(BaseModel):
 @app.get("/health")
 def health():
     body: Dict[str, Any] = {"ok": True, "nonce_store": NONCE_BACKEND}
-    if isinstance(_nonce_store, RedisNonceStore):
+    ping = getattr(_nonce_store, "ping", None)
+    if isinstance(_nonce_store, (RedisNonceStore, _UnavailableNonceStore)) and callable(ping):
         try:
-            _nonce_store.ping()
+            ping()
         except Exception:
             # Not ready: every signed request would be refused, so keep it out of rotation.
             return JSONResponse({**body, "ok": False, "nonce_store_reachable": False}, status_code=503)

@@ -107,7 +107,8 @@ class GitOpsTokenTests(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(200, json={"pushed": True, "remote_url": "https://example/r"})
 
         cfg = GitOpsConfig(enabled=True, commit=True, push=True)
-        with _patch_http(handler), patch.object(repair_router, "AUDIT_API_TOKEN", token):
+        with _patch_http(handler), patch.object(repair_router, "AUDIT_API_TOKEN", token), \
+                patch.dict("os.environ", {"ARGUS_PLAIN_HTTP_KEY_HOSTS": "audit"}):
             result = await repair_router._run_git_ops(
                 job_id="repair-abc", final_patch="patch", git_ops=cfg, repo="repo", audit_api_url="http://audit")
         return seen, result

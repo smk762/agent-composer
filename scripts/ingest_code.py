@@ -160,6 +160,20 @@ def positive_int(value: str) -> int:
     return n
 
 
+GIT_TIMEOUT_S = 10
+
+
+def _git_head_sha(root: Path, timeout: float = GIT_TIMEOUT_S) -> str | None:
+    try:
+        return subprocess.check_output(
+            ["git", "-C", str(root), "rev-parse", "HEAD"],
+            text=True,
+            timeout=timeout,
+        ).strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("dirs", nargs="*", default=["."], help="dirs/files under --root to ingest (default: all)")
@@ -188,10 +202,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{len(files)} files", file=sys.stderr)
         return 0
 
-    try:
-        sha = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
-    except (OSError, subprocess.CalledProcessError):
-        sha = None
+    sha = _git_head_sha(root)
     secret, url = shared_secret(), args.url.rstrip("/")
     if plaintext_remote(url):
         print(f"warning: {url} is plain http to a non-loopback host: the files are sent unencrypted "

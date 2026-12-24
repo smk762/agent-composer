@@ -33,7 +33,8 @@ class GitOpsEmptyBranchTests(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(200, json={"commit_sha": "abc", "push_url": "u"})
 
         cfg = GitOpsConfig(enabled=True, commit=True, push=True)
-        with _patch_http(handler), patch.object(repair_router, "AUDIT_API_TOKEN", "t"):
+        with _patch_http(handler), patch.object(repair_router, "AUDIT_API_TOKEN", "t"), \
+                patch.dict("os.environ", {"ARGUS_PLAIN_HTTP_KEY_HOSTS": "audit"}):
             branch, sha, push_url, err = await repair_router._run_git_ops(
                 job_id="repair-abc", final_patch="patch", git_ops=cfg, repo="repo",
                 audit_api_url="http://audit",
@@ -61,7 +62,8 @@ class GitOpsResponseShapeTests(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(200, json=push_body)
 
         cfg = GitOpsConfig(enabled=True, commit=True, push=True)
-        with _patch_http(handler), patch.object(repair_router, "AUDIT_API_TOKEN", "t"):
+        with _patch_http(handler), patch.object(repair_router, "AUDIT_API_TOKEN", "t"), \
+                patch.dict("os.environ", {"ARGUS_PLAIN_HTTP_KEY_HOSTS": "audit"}):
             result = await repair_router._run_git_ops(
                 job_id="repair-abc", final_patch="patch", git_ops=cfg, repo="repo",
                 audit_api_url="http://audit",

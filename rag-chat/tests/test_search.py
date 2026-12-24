@@ -186,9 +186,16 @@ class EmbedderCheckTests(unittest.TestCase):
 
     def test_matching_and_unlabelled_points_are_ok(self):
         self._put(retrieval.TEXT_EMBEDDER, None)
-        st = self._status()
+        st = self._status(strict=False)
         self.assertEqual((st["ok"], st["mismatched"], st["unlabelled"]), (True, 0, 1))
-        self.assertEqual(retrieval.cached_embedder_status("c"), st)
+        self.assertEqual(retrieval.cached_embedder_status("c", strict=False), st)
+
+    def test_default_strict_counts_unlabelled_points(self):
+        # pack-agent-composer-2c82cd8914: the default must not treat unlabelled points as a match.
+        self._put(retrieval.TEXT_EMBEDDER, None)
+        st = self._status()
+        self.assertTrue(retrieval.EMBEDDER_STRICT)
+        self.assertEqual((st["ok"], st["mismatched"], st["found"], st["strict"]), (False, 1, ["(unlabelled)"], True))
 
     def test_another_embedder_is_a_mismatch(self):
         self._put(retrieval.TEXT_EMBEDDER, "infinity:nomic-ai/nomic-embed-text-v1.5")

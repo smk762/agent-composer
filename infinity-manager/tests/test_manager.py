@@ -3,10 +3,12 @@
 Run from infinity-manager/: python -m unittest discover -s tests -v
 (needs fastapi, aiohttp and httpx; the image ships them with infinity_emb).
 """
+import asyncio
 import gzip
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -105,10 +107,89 @@ class ProxyEncodingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.upstream_seen, [])
         self.assertEqual(statuses, {raw: 404 for raw in spellings})
 
+    async def test_percent_encoded_admin_and_dot_segments_are_not_proxied(self):
+        spellings = (
+            b"/%61dmin",
+            b"/%61dmin/status",
+            b"/a/%2e%2e/admin",
+            b"/a/%2e%2e/admin/status",
+            b"/%2e/admin",
+            b"/%2561dmin",
+            b"/a/%252e%252e/admin",
+            b"/Admin/status",
+            b"/admin%2fstatus",
+        )
+        statuses = {raw: await self._raw_get(raw) for raw in spellings}
+        self.assertEqual(self.upstream_seen, [])
+        self.assertEqual(statuses, {raw: 404 for raw in spellings})
+        self.assertIsNone(manager._upstream_path("%61dmin"))
+        self.assertIsNone(manager._upstream_path("a/%2e%2e/admin"))
+        self.assertEqual(manager._upstream_path("v1/embeddings"), "v1/embeddings")
+
     async def test_catch_all_upstream_records_forwarded_requests(self):
         # The check above is only as good as the recorder: a proxied path must land in it.
         self.assertEqual(await self._raw_get(b"/models"), 200)
         self.assertEqual(self.upstream_seen, ["/models"])
+
+    async def test_a_body_over_the_cap_is_a_413_and_goes_nowhere(self):
+        # pack-agent-composer-a50462810c: any size was read into memory and sent on.
+        async def chunks():
+            for _ in range(17):
+                yield b"x" * (1024 * 1024)
+
+        transport = httpx.ASGITransport(app=manager.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://manager") as client:
+            resp = await client.post("/models", content=chunks())  # no Content-Length
+        self.assertEqual(resp.status_code, 413)
+        self.assertEqual(self.upstream_seen, [])
+
+    async def test_an_upstream_response_over_the_cap_is_a_502(self):
+        with mock.patch.object(manager, "MAX_RESPONSE_BYTES", 64, create=True):
+            transport = httpx.ASGITransport(app=manager.app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://manager") as client:
+                resp = await client.post("/embeddings", content=b"{}")
+        self.assertEqual(resp.status_code, 502)
+
+    # pack-agent-composer-da4bbd5604: upstream failures used to escape as bare 500s.
+    async def _status_of(self, path: str) -> int:
+        transport = httpx.ASGITransport(app=manager.app, raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=transport, base_url="http://manager") as client:
+            return (await client.get(path)).status_code
+
+    async def test_an_unreachable_or_crashing_child_is_a_502(self):
+        async def drop(request: web.Request) -> web.Response:
+            request.transport.close()  # the child dies mid-request
+            return web.Response()
+
+        app = web.Application()
+        app.router.add_get("/drop", drop)
+        server = TestServer(app)
+        await server.start_server()
+        manager.UPSTREAM = str(server.make_url("")).rstrip("/")
+        try:
+            self.assertEqual(await self._status_of("/drop"), 502)
+        finally:
+            await server.close()
+        self.assertEqual(await self._status_of("/models"), 502)  # nothing listens there now
+        self.assertEqual(manager._active_requests, 0)
+
+    async def test_a_child_that_never_answers_is_a_504(self):
+        async def hang(request: web.Request) -> web.Response:
+            await asyncio.sleep(5)
+            return web.Response()
+
+        app = web.Application()
+        app.router.add_get("/hang", hang)
+        server = TestServer(app)
+        await server.start_server()
+        saved, manager.REQUEST_TIMEOUT_S = manager.REQUEST_TIMEOUT_S, 0.2
+        manager.UPSTREAM = str(server.make_url("")).rstrip("/")
+        try:
+            self.assertEqual(await self._status_of("/hang"), 504)
+        finally:
+            manager.REQUEST_TIMEOUT_S = saved
+            await server.close()
+        self.assertEqual(manager._active_requests, 0)
 
 
 if __name__ == "__main__":

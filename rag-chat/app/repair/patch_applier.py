@@ -9,12 +9,17 @@ import logging
 import os
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
 from pathlib import Path
 from typing import Callable
 
 log = logging.getLogger("rag-chat.repair")
+
+# git apply on a local tree should finish quickly. A stuck index lock, a wedged
+# filesystem, or a grandchild holding the pipes must not hang the repair caller.
+_GIT_APPLY_TIMEOUT_S = 60.0
 
 
 # An opening fence at the start of a line, with an optional info string, then the body up
@@ -105,14 +110,13 @@ def apply_to_temp(
         patch_file = tmp_root / "changes.patch"
         patch_file.write_text(patch_text, encoding="utf-8")
 
-        result = subprocess.run(
+        result = _run_bounded(
             ["git", "apply", "--whitespace=fix", str(patch_file)],
             cwd=repo_copy,
-            capture_output=True,
-            text=True,
+            timeout=_GIT_APPLY_TIMEOUT_S,
         )
         if result.returncode != 0:
-            err = result.stderr.strip()[:600]
+            err = (result.stderr or "").strip()[:600]
             raise RuntimeError(f"git apply failed: {err}")
 
         return repo_copy, cleanup
@@ -134,15 +138,81 @@ def apply_inplace(repo_path: Path, patch_text: str) -> None:
     """
     _check_writable(repo_path)
 
-    result = subprocess.run(
+    result = _run_bounded(
         ["git", "apply", "--whitespace=fix", "-"],
         cwd=repo_path,
-        input=patch_text,
-        capture_output=True,
-        text=True,
+        input_text=patch_text,
+        timeout=_GIT_APPLY_TIMEOUT_S,
     )
     if result.returncode != 0:
-        raise RuntimeError(f"git apply failed: {result.stderr.strip()[:600]}")
+        raise RuntimeError(f"git apply failed: {(result.stderr or '').strip()[:600]}")
+
+
+def _run_bounded(
+    cmd: list[str],
+    *,
+    cwd: Path,
+    input_text: str | None = None,
+    timeout: float,
+) -> subprocess.CompletedProcess[str]:
+    """Run *cmd* and bound both the wait and the wait after a kill.
+
+    ``subprocess.run(..., timeout=)`` kills on expiry but then waits with no
+    timeout, so a child that does not die (or a grandchild holding the pipes)
+    still hangs the caller. Wait again with a timeout after the kill.
+    """
+    proc = subprocess.Popen(
+        cmd,
+        cwd=cwd,
+        stdin=subprocess.PIPE if input_text is not None else None,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        try:
+            stdout, stderr = proc.communicate(input=input_text, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _kill_and_reap(proc, timeout)
+            detail = " and did not exit after kill" if proc.poll() is None else ""
+            raise RuntimeError(f"git apply timed out after {timeout:g}s{detail}") from None
+        return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+    finally:
+        if proc.poll() is None:
+            _kill_and_reap(proc, timeout)
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+
+
+def _kill_and_reap(proc: subprocess.Popen[str], timeout: float) -> None:
+    """SIGKILL *proc* and its process group, then wait — with a timeout — so the reap cannot hang."""
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except OSError:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+    try:
+        # Retry is safe after TimeoutExpired and drains pipes a grandchild may hold.
+        proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            log.error("git apply pid %s did not exit after kill; pipes will still be closed", proc.pid)
+    finally:
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
 
 
 def _check_writable(path: Path) -> None:

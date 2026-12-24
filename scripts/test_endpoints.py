@@ -26,21 +26,47 @@ def _http_url(url: str) -> str:
     return url
 
 
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+_SAFE_CROSS_ORIGIN_HEADERS = frozenset(
+    {"accept", "accept-encoding", "accept-language", "content-type", "user-agent"}
+)
+
+
 class _SameOriginRedirect(urllib.request.HTTPRedirectHandler):
-    """Follows a redirect only to the same scheme, host and port: urllib would otherwise send this
-    request's headers (Authorization) to whatever host the Location names (6c23642fb3). Anything
-    else is not followed, so the caller sees the 3xx itself."""
+    """Follows http(s) redirects. On a redirect that leaves the request's scheme, host or port,
+    strips every header outside ``_SAFE_CROSS_ORIGIN_HEADERS`` so credential headers
+    (Authorization, X-API-Key, Api-Key, Cookie, etc.) never reach another origin
+    (6c23642fb3, pack-agent-composer-848f4996ff)."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        old, new = urllib.parse.urlsplit(req.full_url), urllib.parse.urlsplit(newurl)
-        if (old.scheme, old.hostname, old.port) != (new.scheme, new.hostname, new.port):
+        dest = urllib.parse.urlsplit(newurl)
+        if dest.scheme not in ("http", "https"):
             return None
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is None:
+            return None
+        old = urllib.parse.urlsplit(req.full_url)
+        old_origin = (
+            old.scheme.lower(),
+            (old.hostname or "").lower(),
+            old.port or _DEFAULT_PORTS.get(old.scheme.lower()),
+        )
+        dest_origin = (
+            dest.scheme.lower(),
+            (dest.hostname or "").lower(),
+            dest.port or _DEFAULT_PORTS.get(dest.scheme.lower()),
+        )
+        if old_origin != dest_origin:
+            for hdrs in (new.headers, new.unredirected_hdrs):
+                for key in list(hdrs.keys()):
+                    if key.lower() not in _SAFE_CROSS_ORIGIN_HEADERS:
+                        hdrs.pop(key, None)
+        return new
 
 
 def _http_opener() -> urllib.request.OpenerDirector:
     """urlopen's opener without the file:, ftp: and data: handlers, so a redirect can't leave http(s);
-    redirects stay on the request's own origin."""
+    a cross-origin redirect drops all headers outside the safe non-credential allowlist."""
     opener = urllib.request.OpenerDirector()
     proxies = {k: v for k, v in urllib.request.getproxies().items() if k in ("http", "https")}
     for handler in (

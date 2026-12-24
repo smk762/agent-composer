@@ -18,6 +18,7 @@ stays quiet on ``guarded.py``, and finds nothing in the services.
 
 import ast
 import re
+import sys
 import unittest
 from unittest import mock
 
@@ -47,35 +48,138 @@ def _path(fn: ast.AST, target: ast.AST) -> list[ast.AST] | None:
     return None
 
 
-def _in_finally(chain: list[ast.AST], close: ast.AST) -> bool:
-    for parent, child in zip(chain, [*chain[1:], close], strict=True):
-        if isinstance(parent, ast.Try) and child in parent.finalbody:
+def _finally_tries(chain: list[ast.AST], close: ast.AST) -> list[ast.Try]:
+    return [
+        parent
+        for parent, child in zip(chain, [*chain[1:], close], strict=True)
+        if isinstance(parent, ast.Try) and child in parent.finalbody
+    ]
+
+
+def _contains_node(roots: list[ast.AST], target: ast.AST) -> bool:
+    todo = list(roots)
+    while todo:
+        node = todo.pop()
+        if node is target:
             return True
+        if not isinstance(node, _SCOPES):
+            todo.extend(ast.iter_child_nodes(node))
+    return False
+
+
+def _stmt_lists(node: ast.AST):
+    for field in ("body", "orelse", "finalbody"):
+        stmts = getattr(node, field, None)
+        if isinstance(stmts, list):
+            yield stmts
+    for handler in getattr(node, "handlers", ()) or ():
+        if isinstance(handler.body, list):
+            yield handler.body
+
+
+def _is_trivial_assign(stmt: ast.AST) -> bool:
+    """True for a simple local assignment to a constant/name/empty container that cannot raise."""
+    if not isinstance(stmt, ast.Assign) or any(not isinstance(t, ast.Name) for t in stmt.targets):
+        return False
+    val = stmt.value
+    if isinstance(val, (ast.Constant, ast.Name)):
+        return True
+    if isinstance(val, (ast.List, ast.Tuple, ast.Set)) and not val.elts:
+        return True
+    if isinstance(val, ast.Dict) and not val.keys:
+        return True
+    return False
+
+
+def _ends_with_opened(stmt: ast.AST, opened: ast.AST) -> bool:
+    """True when *opened* is *stmt* itself or the final statement of an ``if`` branch in *stmt*
+    (e.g. ``if owns_client: client = httpx.AsyncClient(...)`` immediately before ``try:``)."""
+    if stmt is opened:
+        return True
+    if isinstance(stmt, ast.If):
+        for branch in (stmt.body, stmt.orelse):
+            if branch and _ends_with_opened(branch[-1], opened):
+                return True
+    return False
+
+
+def _try_covers_opened(fn: ast.AST, try_node: ast.Try, opened: ast.AST) -> bool:
+    """True when *try_node*'s ``finally`` runs on every path once *opened* succeeds:
+    either *opened* sits inside *try_node*'s protected blocks (body/handlers/orelse),
+    or *try_node* follows *opened* in the same statement list with only infallible local
+    assignments in between."""
+    protected: list[ast.AST] = [*try_node.body, *try_node.orelse]
+    for handler in try_node.handlers:
+        protected.extend(handler.body)
+    if _contains_node(protected, opened):
+        return True
+    todo: list[ast.AST] = [fn]
+    while todo:
+        cur = todo.pop()
+        for stmts in _stmt_lists(cur):
+            for idx, stmt in enumerate(stmts):
+                if stmt is try_node:
+                    for open_idx in range(idx - 1, -1, -1):
+                        if _ends_with_opened(stmts[open_idx], opened):
+                            return all(_is_trivial_assign(s) for s in stmts[open_idx + 1:idx])
+                    return False
+        for child in ast.iter_child_nodes(cur):
+            if not isinstance(child, _SCOPES):
+                todo.append(child)
     return False
 
 
 def _closes_on_every_path(fn: ast.AST, close: ast.Call, opened: ast.AST) -> bool:
     """*close* runs whenever the function gets past *opened*: only a ``close()`` in a ``finally``
-    does (a check there, like ``if owns_client:``, is the function's own ownership test).
-    Straight-line code after the client is used is skipped by any exception in between, the
-    commonest leak (e4ef6d236d). A *close* this can't place under *fn* was never verified, so it
-    doesn't count either (f61d6d8d72)."""
+    whose ``try`` covers *opened* does (a check there, like ``if owns_client:``, is the function's
+    own ownership test). Straight-line code after the client is used is skipped by any exception
+    in between, the commonest leak (e4ef6d236d). A *close* this can't place under *fn* was never
+    verified, so it doesn't count either (f61d6d8d72)."""
     chain = _path(fn, close)
-    return chain is not None and _in_finally(chain, close)
+    if chain is None:
+        return False
+    return any(_try_covers_opened(fn, t, opened) for t in _finally_tries(chain, close))
 
 
 _SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
 
 
+def _scope_headers(node: ast.AST) -> list[ast.AST]:
+    """Expressions on a nested def/lambda/class header evaluated in the enclosing scope."""
+    parts: list[ast.AST] = []
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        parts.extend(node.decorator_list)
+        if node.returns is not None:
+            parts.append(node.returns)
+        parts.extend(node.args.defaults)
+        parts.extend(d for d in node.args.kw_defaults if d is not None)
+        all_args = [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs]
+        if node.args.vararg is not None:
+            all_args.append(node.args.vararg)
+        if node.args.kwarg is not None:
+            all_args.append(node.args.kwarg)
+        parts.extend(a.annotation for a in all_args if a.annotation is not None)
+    elif isinstance(node, ast.Lambda):
+        parts.extend(node.args.defaults)
+        parts.extend(d for d in node.args.kw_defaults if d is not None)
+    elif isinstance(node, ast.ClassDef):
+        parts.extend(node.decorator_list)
+        parts.extend(node.bases)
+        parts.extend(kw.value for kw in node.keywords)
+    return parts
+
+
 def _own_nodes(fn: ast.AST):
-    """Every node in *fn*'s own scope: nested functions, lambdas and classes are theirs, not its.
-    Walking into them would check a closure's client once per enclosing function, and let a
-    ``return c`` inside a closure count as the outer function handing its client on."""
+    """Every node in *fn*'s own scope: nested function, lambda and class bodies are theirs, not
+    its, while their header expressions (decorators, defaults, bases, annotations) execute in
+    *fn*'s scope at definition time."""
     todo = list(ast.iter_child_nodes(fn))
     while todo:
         node = todo.pop()
         yield node
-        if not isinstance(node, _SCOPES):
+        if isinstance(node, _SCOPES):
+            todo.extend(_scope_headers(node))
+        else:
             todo.extend(ast.iter_child_nodes(node))
 
 
@@ -101,6 +205,50 @@ def _released(fn: ast.AST, var: str, opened: ast.AST | None = None) -> bool:
     return False
 
 
+def _bound_name(target: ast.AST) -> str | None:
+    if isinstance(target, ast.Name):
+        return target.id
+    if isinstance(target, ast.Attribute):
+        return ast.unparse(target)
+    return None
+
+
+def _assignment_bindings(node: ast.AST) -> list[tuple[str, ast.AST]]:
+    """Local, annotated and attribute bindings of a client, including tuple unpacking."""
+    if isinstance(node, ast.AnnAssign):
+        if node.value is None:
+            return []
+        name = _bound_name(node.target)
+        return [(name, node.value)] if name else []
+    if not isinstance(node, ast.Assign):
+        return []
+    out: list[tuple[str, ast.AST]] = []
+    for target in node.targets:
+        if isinstance(target, (ast.Tuple, ast.List)) and isinstance(node.value, (ast.Tuple, ast.List)):
+            t_elts, v_elts = target.elts, node.value.elts
+            t_starred = [i for i, e in enumerate(t_elts) if isinstance(e, ast.Starred)]
+            v_has_starred = any(isinstance(e, ast.Starred) for e in v_elts)
+            if not t_starred and not v_has_starred and len(t_elts) == len(v_elts):
+                pairs = list(zip(t_elts, v_elts, strict=True))
+            elif len(t_starred) == 1 and not v_has_starred and len(v_elts) >= len(t_elts) - 1:
+                idx = t_starred[0]
+                tail = len(t_elts) - idx - 1
+                pairs = list(zip(t_elts[:idx], v_elts[:idx], strict=True))
+                if tail > 0:
+                    pairs.extend(zip(t_elts[idx + 1 :], v_elts[len(v_elts) - tail :], strict=True))
+            else:
+                pairs = []
+            for elt, value in pairs:
+                name = _bound_name(elt)
+                if name:
+                    out.append((name, value))
+        else:
+            name = _bound_name(target)
+            if name:
+                out.append((name, node.value))
+    return out
+
+
 def violations(source: str, name: str = "<src>") -> list[str]:
     lines = source.splitlines()
     out = []
@@ -108,10 +256,15 @@ def violations(source: str, name: str = "<src>") -> list[str]:
         if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
         for node in _own_nodes(fn):
-            if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
-                cls = _client_class(node.value)
-                var = node.targets[0].id
-                if cls and not _released(fn, var, node) and not _MARK.search(lines[node.lineno - 1]):
+            for var, value in _assignment_bindings(node):
+                cls = _client_class(value)
+                if not cls:
+                    continue
+                # Storing the client on an object hands it on: the owner closes it later
+                # (guarded fixture Store.__init__). Locals and annotated locals still need a close.
+                if "." in var:
+                    continue
+                if not _released(fn, var, node) and not _MARK.search(lines[node.lineno - 1]):
                     out.append(f"{name}:{node.lineno}: {cls} bound to {var!r} in {fn.name}() is never closed")
     return out
 
@@ -123,6 +276,39 @@ class ResourceLeakGuardTests(unittest.TestCase):
     def test_silent_on_the_guarded_fixture(self) -> None:
         self.assertEqual(violations((FIXTURES / "resource_leak_guard" / "guarded.py").read_text(encoding="utf-8")), [])
 
+    def test_annotated_attribute_and_tuple_bindings_are_checked(self) -> None:
+        # pack-agent-composer-d30713970d: AnnAssign, attribute and tuple targets used to be skipped.
+        annotated = (
+            "import httpx\n\ndef f(u):\n"
+            "    c: httpx.Client = httpx.Client()\n"
+            "    return c.get(u)\n"
+        )
+        unpacked = (
+            "import httpx\n\ndef f(u):\n"
+            "    c, n = httpx.Client(), 1\n"
+            "    return c.get(u)\n"
+        )
+        for source in (annotated, unpacked):
+            with self.subTest(source=source):
+                found = violations(source)
+                self.assertEqual(len(found), 1, found)
+        # Attribute store hands the client to the object, same as the guarded fixture.
+        handed = (
+            "import httpx\n\ndef f(self, u):\n"
+            "    self._client = httpx.Client()\n"
+            "    return self._client.get(u)\n"
+        )
+        self.assertEqual(violations(handed), [])
+        closed = (
+            "import httpx\n\ndef f(u):\n"
+            "    c: httpx.Client = httpx.Client()\n"
+            "    try:\n"
+            "        return c.get(u)\n"
+            "    finally:\n"
+            "        c.close()\n"
+        )
+        self.assertEqual(violations(closed), [])
+
     # pack-agent-composer-57f194042d
     def test_a_close_on_only_some_paths_does_not_count(self) -> None:
         head = "import httpx\n\ndef f(u, x):\n    c = httpx.Client()\n"
@@ -133,9 +319,26 @@ class ResourceLeakGuardTests(unittest.TestCase):
             "    r = c.get(u)\n    x and c.close()\n    return r\n",
             # pack-agent-composer-e4ef6d236d: c.get() raising skips a straight-line close.
             "    r = c.get(u)\n    c.close()\n    return r\n",
+            # pack-agent-composer-2aacb90204: a finally in an unrelated branch or after a raising
+            # call doesn't cover the client.
+            "    if x:\n        try:\n            c.get(u)\n        finally:\n            c.close()\n    return c.get(u)\n",
+            "    r = c.get(u)\n    try:\n        pass\n    finally:\n        c.close()\n    return r\n",
         ):
             with self.subTest(body=body):
                 self.assertEqual(len(violations(head + body)), 1, violations(head + body))
+        # pack-agent-composer-2aacb90204: a finally that finishes before the client is even opened.
+        before = (
+            "import httpx\n\n"
+            "def f(u, c=None):\n"
+            "    try:\n"
+            "        pass\n"
+            "    finally:\n"
+            "        if c:\n"
+            "            c.close()\n"
+            "    c = httpx.Client()\n"
+            "    return c.get(u)\n"
+        )
+        self.assertEqual(len(violations(before)), 1, violations(before))
 
     def test_a_close_on_every_path_counts(self) -> None:
         head = "import httpx\n\ndef f(u, x):\n    c = httpx.Client()\n"
@@ -144,14 +347,32 @@ class ResourceLeakGuardTests(unittest.TestCase):
         ):
             with self.subTest(body=body):
                 self.assertEqual(violations(head + body), [])
+        inside_try = (
+            "import httpx\n\n"
+            "def f(u):\n"
+            "    c = None\n"
+            "    try:\n"
+            "        c = httpx.Client()\n"
+            "        return c.get(u)\n"
+            "    finally:\n"
+            "        if c:\n"
+            "            c.close()\n"
+        )
+        self.assertEqual(violations(inside_try), [])
 
     def test_a_close_that_cannot_be_placed_in_the_function_does_not_count(self) -> None:
         # pack-agent-composer-f61d6d8d72: a missing path read as "straight-line, closes on every path".
-        from test_resource_leak_guard import _closes_on_every_path
-
         fn = ast.parse("def f():\n    c = make()\n    use(c)\n").body[0]
         stray = ast.parse("c.close()").body[0].value  # from another tree
         self.assertFalse(_closes_on_every_path(fn, stray, fn.body[0]))
+
+    def test_this_module_does_not_import_itself_by_name(self) -> None:
+        # pack-agent-composer-4575d02017: that needs scripts/tests on sys.path, which is the runner's choice.
+        inner = ResourceLeakGuardTests("test_a_close_that_cannot_be_placed_in_the_function_does_not_count")
+        result = unittest.TestResult()
+        with mock.patch.dict(sys.modules, {"test_resource_leak_guard": None}):
+            inner.run(result)
+        self.assertTrue(result.wasSuccessful(), result.errors or result.failures)
 
     def test_a_closure_is_checked_once_in_its_own_scope(self) -> None:
         nested = ("import httpx\n\ndef outer():\n    def inner():\n        c = httpx.Client()\n"
@@ -165,6 +386,25 @@ class ResourceLeakGuardTests(unittest.TestCase):
         found = violations(handed)
         self.assertEqual(len(found), 1, found)
         self.assertIn("in outer()", found[0])
+
+    def test_nested_scope_headers_belong_to_enclosing_scope(self) -> None:
+        # pack-agent-composer-a6e73ad3a1: decorators, defaults, and class bases run when the outer
+        # function defines the inner scope, so _own_nodes must visit them while skipping the inner body.
+        src = (
+            "def outer():\n"
+            "    @dec(in_dec)\n"
+            "    def inner(x=in_default, *, y=in_kwdefault) -> in_ret:\n"
+            "        in_body()\n"
+            "    class Local(in_base, k=in_kw):\n"
+            "        in_class_body()\n"
+            "    f = lambda a=in_lambda_default: in_lambda_body()\n"
+        )
+        fn = ast.parse(src).body[0]
+        names = {n.id for n in _own_nodes(fn) if isinstance(n, ast.Name)}
+        for expected in ("in_dec", "in_default", "in_kwdefault", "in_ret", "in_base", "in_kw", "in_lambda_default"):
+            self.assertIn(expected, names)
+        for excluded in ("in_body", "in_class_body", "in_lambda_body"):
+            self.assertNotIn(excluded, names)
 
     def test_services_close_their_clients(self) -> None:
         files = list(python_files(*SERVICE_DIRS))
@@ -181,6 +421,24 @@ class ResourceLeakGuardTests(unittest.TestCase):
             result = unittest.TestResult()
             inner.run(result)
         self.assertEqual(len(result.failures), 1, result.failures or result.errors)
+
+    def test_starred_tuple_unpacking_does_not_crash(self) -> None:
+        lead = "import httpx\n\ndef f():\n    client, *rest = httpx.Client(), 1, 2\n    return client.get('u'), rest\n"
+        found = violations(lead)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("'client'", found[0])
+
+        trail = "import httpx\n\ndef f():\n    *head, client = 1, 2, httpx.Client()\n    return head, client.get('u')\n"
+        found = violations(trail)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("'client'", found[0])
+
+        for src in (
+            "def f(more):\n    a, b = 1, *more\n    return a, b\n",
+            "def f():\n    a, b = 1, 2, 3\n    return a, b\n",
+        ):
+            with self.subTest(src=src):
+                self.assertEqual(violations(src), [])
 
 
 if __name__ == "__main__":

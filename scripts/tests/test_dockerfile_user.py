@@ -26,18 +26,47 @@ SERVICES = {
 UID = "10001"
 
 
+_FROM_ARG = re.compile(r"^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?$")
+
+
+def _from_image_ref(args: str) -> str:
+    """The image token of a FROM argument list, skipping flags such as --platform."""
+    tokens = args.split()
+    while tokens and tokens[0].startswith("--"):
+        tokens.pop(0)
+    if len(tokens) >= 2 and tokens[-2].upper() == "AS":
+        tokens = tokens[:-2]
+    return tokens[0] if tokens else ""
+
+
+def _arg_defaults(text: str) -> dict[str, str]:
+    defaults: dict[str, str] = {}
+    for match in re.finditer(r"^ARG\s+([A-Za-z_][A-Za-z0-9_]*)=(\S+)", text, re.M | re.I):
+        defaults[match.group(1)] = match.group(2).strip("\"'")
+    return defaults
+
+
+def _resolve_from_image(image: str, defaults: dict[str, str]) -> str:
+    """ARG-substituted names are pinned only when the ARG default itself is pinned."""
+    match = _FROM_ARG.fullmatch(image)
+    if not match:
+        return image
+    return defaults.get(match.group(1), image)
+
+
 def _instructions(dockerfile: Path) -> list[tuple[str, str]]:
     """(INSTRUCTION, args) of the final build stage (after the last FROM: each FROM resets the
     user to root), with comments dropped and continuation lines joined. Comments go first, as
     Docker drops them: a comment's trailing backslash continues nothing."""
     lines = [line for line in dockerfile.read_text().splitlines() if not line.lstrip().startswith("#")]
-    text = re.sub(r"\\\n", " ", "\n".join(lines))
+    # Docker skips blank lines that follow a continuation backslash.
+    text = re.sub(r"\\\n(?:[ \t]*\n)*", " ", "\n".join(lines))
     out = []
     for line in text.splitlines():
         line = line.strip()
         if line:
-            word, _, rest = line.partition(" ")
-            out.append((word.upper(), rest.strip()))
+            word, *rest = line.split(None, 1)  # Docker takes any whitespace after the keyword
+            out.append((word.upper(), rest[0] if rest else ""))
     froms = [i for i, (word, _) in enumerate(out) if word == "FROM"]
     return out[froms[-1] + 1:] if froms else out
 
@@ -52,6 +81,20 @@ def _service_block(name: str, compose: str = COMPOSE) -> str:
     if not match:
         raise AssertionError(f"service {name} not found in docker-compose.yml")
     return match.group(1)
+
+
+def _strip_comment(value: str) -> str:
+    """Drop an unquoted YAML inline comment (whitespace + ``#...``) from *value*."""
+    in_quote: str | None = None
+    for idx, ch in enumerate(value):
+        if in_quote:
+            if ch == in_quote:
+                in_quote = None
+        elif ch in ("'", '"'):
+            in_quote = ch
+        elif ch == "#" and (idx == 0 or value[idx - 1].isspace()):
+            return value[:idx].rstrip()
+    return value.rstrip()
 
 
 def _volume_entries(block: str) -> list[str | dict[str, str]]:
@@ -70,11 +113,13 @@ def _volume_entries(block: str) -> list[str | dict[str, str]]:
     if head.group(2):
         # Flow style, ``volumes: ["./data:/data", vol:/x]`` (bfaa86662b): read it, or fail loudly on
         # anything else, never return [] for a list that mounts something.
-        flow = re.fullmatch(r"\[(.*)\]", head.group(2))
+        inline = _strip_comment(head.group(2))
+        flow = re.fullmatch(r"\[(.*)\]", inline)
         if flow is None or "{" in flow.group(1):
             raise AssertionError(f"unsupported volumes syntax: {line.strip()!r}")
         return [item.strip().strip("\"'") for item in flow.group(1).split(",") if item.strip()]
     indent, items = len(head.group(1)), []
+    item_depth: int | None = None
     for line in lines[i + 1:]:
         text = line.strip()
         if not text or text.startswith("#"):
@@ -83,10 +128,21 @@ def _volume_entries(block: str) -> list[str | dict[str, str]]:
         if depth < indent or (depth == indent and not text.startswith("-")):
             break  # the next key of the service
         if text.startswith("-"):
+            if item_depth is None:
+                item_depth = depth
+            if depth != item_depth:
+                continue  # nested sequence inside the current long-syntax entry
             text = text[1:].strip()
-            items.append({} if re.match(r"^[A-Za-z_][\w-]*:(\s|$)", text) else text.strip("\"'"))
+            if text.startswith(("{", "[")):
+                raise AssertionError(f"unsupported volumes syntax: {line.strip()!r}")
+            if re.match(r"^[A-Za-z_][\w-]*:(\s|$)", text):
+                items.append({})
+            else:
+                items.append(_strip_comment(text).strip("\"'"))
+        elif not items:
+            raise AssertionError(f"unsupported volumes syntax: {line.strip()!r}")
         if isinstance(items[-1], dict) and (kv := re.match(r"^([A-Za-z_][\w-]*):\s*(.*)$", text)):
-            items[-1][kv.group(1)] = kv.group(2).strip().strip("\"'")
+            items[-1][kv.group(1)] = _strip_comment(kv.group(2).strip()).strip("\"'")
     return items
 
 
@@ -126,11 +182,14 @@ class DockerfileUserTests(unittest.TestCase):
         for context in SERVICES.values():
             with self.subTest(dockerfile=f"{context}/Dockerfile"):
                 text = (ROOT / context / "Dockerfile").read_text()
-                for image in re.findall(r"^FROM\s+(\S+)", text, re.M | re.I):
+                defaults = _arg_defaults(text)
+                for raw in re.findall(r"^FROM\s+(.+)$", text, re.M | re.I):
+                    image = _resolve_from_image(_from_image_ref(raw), defaults)
                     name, _, digest = image.partition("@")
                     tag = name.rsplit("/", 1)[-1].partition(":")[2]
                     with self.subTest(image=image):
                         # A digest is the strongest pin; without one, a tag other than latest.
+                        # A bare ARG with no default stays unpinned.
                         self.assertTrue(digest.startswith("sha256:") or (tag and tag != "latest"),
                                         "pin a version tag (or digest)")
 
@@ -149,11 +208,48 @@ class DockerfileUserTests(unittest.TestCase):
                     DockerfileUserTests("test_base_images_are_pinned").run(result)
                 self.assertEqual(len(result.failures), failures, result.failures)
 
+    def test_pin_check_skips_from_flags_and_reads_arg_defaults(self) -> None:
+        # pack-agent-composer-e7847938ce: FROM --platform=... used to capture the flag as the image.
+        import tempfile
+        cases = {
+            "FROM --platform=$BUILDPLATFORM python:3.11-slim\nUSER app\nCMD x\n": 0,
+            "FROM --platform=linux/amd64 python:latest\nUSER app\nCMD x\n": 1,
+            "ARG BASE=python:3.12-slim\nFROM ${BASE}\nUSER app\nCMD x\n": 0,
+            "ARG BASE\nFROM ${BASE}\nUSER app\nCMD x\n": 1,
+        }
+        for dockerfile, failures in cases.items():
+            with self.subTest(dockerfile=dockerfile), tempfile.TemporaryDirectory() as tmp:
+                (Path(tmp) / "ctx").mkdir()
+                (Path(tmp) / "ctx" / "Dockerfile").write_text(dockerfile)
+                result = unittest.TestResult()
+                with mock.patch.dict(self.test_base_images_are_pinned.__func__.__globals__,
+                                     ROOT=Path(tmp), SERVICES={"svc": "ctx"}):
+                    DockerfileUserTests("test_base_images_are_pinned").run(result)
+                self.assertEqual(len(result.failures), failures, result.failures)
+
     def test_parser_drops_comments_before_joining_and_reads_the_final_stage(self) -> None:
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "Dockerfile"
             path.write_text("FROM a AS build\nUSER app\nFROM b\n# note \\\nUSER root\nCMD x\n")
+            self.assertEqual(_instructions(path), [("USER", "root"), ("CMD", "x")])
+
+    def test_blank_lines_inside_a_continuation_are_joined(self) -> None:
+        # pack-agent-composer-b6a784aa19: Docker skips empty lines after a trailing backslash.
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "Dockerfile"
+            path.write_text("FROM b\nRUN echo hi \\\n\nUSER app\nCMD x\n")
+            instructions = _instructions(path)
+            self.assertEqual([word for word, _ in instructions], ["RUN", "CMD"])
+            self.assertIn("USER app", instructions[0][1])
+
+    def test_a_tab_separates_an_instruction_from_its_arguments(self) -> None:
+        # pack-agent-composer-47b354e49e: "USER<tab>root" read as one word, so it was never checked.
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "Dockerfile"
+            path.write_text("FROM\tb\nUSER\troot\nCMD x\n")
             self.assertEqual(_instructions(path), [("USER", "root"), ("CMD", "x")])
 
     def test_service_lookup_reads_only_the_services_section(self) -> None:
@@ -171,6 +267,9 @@ class DockerfileUserTests(unittest.TestCase):
         self.assertEqual(_volume_entries('    image: x\n    volumes: ["./data:/data", cache:/c]\n'),
                          ["./data:/data", "cache:/c"])
         self.assertEqual(_volume_entries("    volumes: []\n"), [])
+        # pack-agent-composer-58ecf98589: trailing comments on flow-style volumes are valid YAML.
+        self.assertEqual(_volume_entries('    volumes: ["./data:/data"]  # app data\n'), ["./data:/data"])
+        self.assertEqual(_volume_entries("    volumes: [vol:/v]  # mounts\n"), ["vol:/v"])
         with self.assertRaises(AssertionError):
             _volume_entries("    volumes: [{type: volume, source: v}]\n")
 
@@ -179,13 +278,66 @@ class DockerfileUserTests(unittest.TestCase):
                  '      - type: volume\n        source: long_vol\n        target: /l\n')
         self.assertEqual(_named_volumes(block), {"rag-data", "q.store", "long_vol"})
 
+    def test_nested_sequence_inside_a_long_syntax_entry_is_not_a_volume(self) -> None:
+        # pack-agent-composer-894a4256c1: a nested `- rw` used to become its own volume item.
+        block = (
+            "    volumes:\n"
+            "      - type: bind\n"
+            "        source: ./data\n"
+            "        target: /data\n"
+            "        bind:\n"
+            "          options:\n"
+            "            - rw\n"
+        )
+        items = _volume_entries(block)
+        self.assertEqual(len(items), 1)
+        self.assertIsInstance(items[0], dict)
+        self.assertEqual(items[0]["type"], "bind")
+        self.assertEqual(items[0]["source"], "./data")
+        self.assertEqual(items[0]["target"], "/data")
+        self.assertNotIn("rw", items)
+
+    def test_flow_mapping_volume_item_fails_rather_than_read_as_a_path(self) -> None:
+        # pack-agent-composer-3e9d3640ae: `- {type: bind, ...}` used to be stored as a string.
+        with self.assertRaises(AssertionError):
+            _volume_entries("    volumes:\n      - {type: volume, source: v, target: /v}\n")
+
+    def test_trailing_inline_comments_are_stripped_from_volume_entries(self) -> None:
+        # pack-agent-composer-6a62a0eeda: inline comments must not pollute short- or long-syntax entries.
+        block = (
+            '    volumes:\n'
+            '      - ./data:/data  # app data\n'
+            '      - "q.store:/q" # note\n'
+            '      - type: volume  # named\n'
+            '        source: long_vol  # data vol\n'
+            '        target: /l  # mountpoint\n'
+        )
+        self.assertEqual(
+            _volume_entries(block),
+            [
+                "./data:/data",
+                "q.store:/q",
+                {"type": "volume", "source": "long_vol", "target": "/l"},
+            ],
+        )
+        self.assertEqual(_named_volumes(block), {"q.store", "long_vol"})
+
     def test_unreadable_inline_volumes_fail_rather_than_read_as_none(self) -> None:
         # Values this can't read (a plain flow list it can) would otherwise check nothing.
-        for inline in ("*common_volumes", "[vol:/v]  # mounts", "[vol:/v,"):
+        for inline in ("*common_volumes", "[vol:/v,"):
             with self.subTest(inline=inline), self.assertRaises(AssertionError):
                 _volume_entries(f"    volumes: {inline}\n    ports: []\n")
         # A comment after the key is not a value.
         self.assertEqual(_named_volumes("    volumes:  # mounts\n      - rag-data:/data\n"), {"rag-data"})
+
+    def test_non_dash_line_before_first_volume_item_raises_assertion_error(self) -> None:
+        # pack-agent-composer-5261f6612e: mapping/anchor under volumes: must fail cleanly, not IndexError.
+        for block in (
+            "    volumes:\n      <<: *common_volumes\n",
+            "    volumes:\n      source: myvol\n",
+        ):
+            with self.subTest(block=block), self.assertRaises(AssertionError):
+                _volume_entries(block)
 
     def test_only_volume_type_entries_of_the_volumes_list_count(self) -> None:
         # A secret's or config's source, or a bind written without ./ or /, isn't a named volume.

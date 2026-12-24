@@ -60,7 +60,7 @@ TEXT_DOC_PREFIX = doc_prefix()
 CODE_EMBEDDER = f"infinity:{EMBED_MODEL_CODE}"
 # Strict: points without an ``embedder`` label (written before labels existed) count as a
 # mismatch too. Turn on once every point of the collection is labelled.
-EMBEDDER_STRICT = os.getenv("EMBEDDER_STRICT", "0").strip().lower() in ("1", "true", "yes")
+EMBEDDER_STRICT = os.getenv("EMBEDDER_STRICT", "1").strip().lower() in ("1", "true", "yes")
 
 if os.getenv("EMBED_BACKEND", "ollama").strip().lower() not in ("", "ollama"):
     logging.getLogger("rag-ingest.embed").warning(

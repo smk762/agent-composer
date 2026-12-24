@@ -212,7 +212,7 @@ class PackFetchTests(unittest.IsolatedAsyncioTestCase):
             seen.append(request)
             return httpx.Response(200, json={"status": "resolved"})
 
-        with _patch_http(handler):
+        with _patch_http(handler), patch.dict("os.environ", {"ARGUS_PLAIN_HTTP_KEY_HOSTS": "audit.test:8765"}):
             err = await report_pack_status(PACK_ID, BASE, "resolved", note="done", api_token="tok")
         self.assertEqual(err, "")
         req = seen[0]
@@ -482,7 +482,8 @@ class RepairEndpointTests(unittest.TestCase):
             paths.append(request.url.path)
             return httpx.Response(200, json={"branch": "repair/x"})
 
-        with _patch_http(handler), patch.object(self.router_mod, "AUDIT_API_TOKEN", "t"):
+        with _patch_http(handler), patch.object(self.router_mod, "AUDIT_API_TOKEN", "t"), \
+                patch.dict("os.environ", {"ARGUS_PLAIN_HTTP_KEY_HOSTS": "audit.test:8765"}):
             branch, sha, push_url, git_error = asyncio.run(self.router_mod._run_git_ops(
                 job_id="repair-x", final_patch="p", repo="argus-cortex", audit_api_url=BASE,
                 git_ops=GitOpsConfig(enabled=True, commit=False, push=True),
@@ -729,7 +730,8 @@ class AuditValidationAuthTests(unittest.IsolatedAsyncioTestCase):
                 return httpx.Response(200, json={"findings": []})
             return httpx.Response(200, json={"patch_applied": True, "passed": True})
 
-        with patch.object(multi_model, "AUDIT_API_TOKEN", "tok"), _patch_http(handler):
+        with patch.object(multi_model, "AUDIT_API_TOKEN", "tok"), _patch_http(handler), \
+                patch.dict("os.environ", {"ARGUS_PLAIN_HTTP_KEY_HOSTS": "audit"}):
             await multi_model._validate_via_api("diff", "repo", "http://audit")
             await multi_model._validate_via_tests("diff", "repo", "http://audit")
         self.assertEqual(seen, [("/audit/diff", "tok"), ("/audit/validate_patch", "tok")])

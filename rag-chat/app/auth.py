@@ -14,12 +14,14 @@ import asyncio
 import hashlib
 import logging
 import secrets
+import time
 from datetime import datetime, timedelta
 from functools import lru_cache
-from typing import Optional
+from typing import Any, Optional
+from urllib.parse import urlsplit
 
 import jwt
-from fastapi import Depends, HTTPException, Request
+from fastapi import Depends, HTTPException, Request, Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -98,10 +100,38 @@ def _get_header(request: Request, name: str) -> Optional[str]:
 
 log = logging.getLogger("rag-chat.auth")
 
+_CERTS_TIMEOUT_S = 5
+_CERTS_RETRY_AFTER_S = 10
+
+
+class _AccessCertsClient(jwt.PyJWKClient):
+    """PyJWKClient that also waits ``_CERTS_RETRY_AFTER_S`` after a failed certs fetch.
+
+    PyJWT fetches while holding one lock per client, and its own cooldown starts only after a
+    successful fetch. With the endpoint down, every token with an unknown kid would wait out its
+    own timeout, one after another, holding up logins and the shared ``asyncio.to_thread`` pool.
+    """
+
+    _failed_at: Optional[float] = None
+
+    def fetch_data(self) -> Any:
+        if self._failed_at is not None and time.monotonic() - self._failed_at < _CERTS_RETRY_AFTER_S:
+            raise jwt.PyJWKClientConnectionError("the last Access certs fetch failed; not retrying yet")
+        try:
+            data = super().fetch_data()
+        except Exception:
+            self._failed_at = time.monotonic()
+            raise
+        self._failed_at = None
+        return data
+
+
 @lru_cache(maxsize=4)
 def _jwks_client(team_domain: str) -> jwt.PyJWKClient:
     # Caches the signing keys and refetches on an unknown kid (key rotation).
-    return jwt.PyJWKClient(f"https://{team_domain}/cdn-cgi/access/certs", cache_keys=True, lifespan=3600)
+    return _AccessCertsClient(
+        f"https://{team_domain}/cdn-cgi/access/certs", cache_keys=True, lifespan=3600, timeout=_CERTS_TIMEOUT_S
+    )
 
 
 def verify_access_jwt(token: str, *, team_domain: str, audience: str) -> str:
@@ -178,6 +208,99 @@ def _dev_user(request: Request) -> str:
     raise HTTPException(403, "X-Dev-User is not DEV_DEFAULT_USER or listed in DEV_AUTH_USERS")
 
 
+API_SESSION_COOKIE = "rag_api_session"
+API_SESSION_MAX_AGE_S = 30 * 24 * 3600
+_SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+def _request_scheme(request: Request) -> str:
+    forwarded = (_get_header(request, "X-Forwarded-Proto") or "").split(",", 1)[0].strip().lower()
+    if forwarded in ("http", "https"):
+        return forwarded
+    return (request.url.scheme or "http").lower()
+
+
+def _default_port(scheme: str) -> int:
+    return 443 if scheme == "https" else 80
+
+
+def _host_port(netloc: str, scheme: str) -> tuple[str, int] | None:
+    try:
+        parsed = urlsplit(f"{scheme}://{netloc}")
+        host = (parsed.hostname or "").lower()
+        port = parsed.port if parsed.port is not None else _default_port(scheme)
+    except ValueError:
+        return None
+    return (host, port) if host else None
+
+
+def require_csrf(request: Request) -> None:
+    """Defense-in-depth CSRF check for cookie-authenticated or session-mutating browser requests.
+
+    Requires a non-empty ``X-Requested-With`` header (browsers block cross-origin custom headers
+    without a CORS preflight) and rejects cross-site ``Sec-Fetch-Site`` or mismatched ``Origin``.
+    """
+    if not (_get_header(request, "X-Requested-With") or "").strip():
+        raise HTTPException(403, "Missing X-Requested-With header for cookie-authenticated request")
+
+    fetch_site = (_get_header(request, "Sec-Fetch-Site") or "").strip().lower()
+    if fetch_site and fetch_site not in ("same-origin", "none"):
+        raise HTTPException(403, "Cross-site cookie-authenticated request refused")
+
+    origin = (_get_header(request, "Origin") or "").strip()
+    if origin:
+        try:
+            o = urlsplit(origin)
+            o_scheme = (o.scheme or "").lower()
+            o_host = (o.hostname or "").lower()
+            o_port = o.port if o.port is not None else _default_port(o_scheme)
+        except ValueError:
+            raise HTTPException(403, "Invalid Origin header")
+        if (
+            o_scheme not in ("http", "https")
+            or not o_host
+            or o.username is not None
+            or o.password is not None
+            or o.path
+            or o.query
+            or o.fragment
+        ):
+            raise HTTPException(403, "Invalid Origin header")
+        req_scheme = _request_scheme(request)
+        raw_host = (
+            (_get_header(request, "X-Forwarded-Host") or "").split(",", 1)[0].strip()
+            or (_get_header(request, "Host") or "").strip()
+            or (request.url.netloc or "").strip()
+        )
+        expected = _host_port(raw_host, req_scheme)
+        if not expected or (o_scheme, o_host, o_port) != (req_scheme, expected[0], expected[1]):
+            raise HTTPException(403, "Cross-origin cookie-authenticated request refused")
+
+
+def set_session_cookie(response: Response, request: Request, token: str) -> None:
+    """Store an API key in an HttpOnly SameSite=Lax cookie so browser scripts cannot read it."""
+    response.set_cookie(
+        key=API_SESSION_COOKIE,
+        value=token,
+        max_age=API_SESSION_MAX_AGE_S,
+        path="/",
+        httponly=True,
+        samesite="lax",
+        secure=_request_scheme(request) == "https",
+    )
+
+
+def clear_session_cookie(response: Response, request: Request) -> None:
+    """Remove the browser API-key session cookie."""
+    response.delete_cookie(
+        key=API_SESSION_COOKIE,
+        path="/",
+        httponly=True,
+        samesite="lax",
+        secure=_request_scheme(request) == "https",
+    )
+
+
 async def require_user(
     request: Request, db: AsyncSession = Depends(get_db)
 ) -> AuthContext:
@@ -189,9 +312,20 @@ async def require_user(
             raise HTTPException(401, "Invalid API key")
         return AuthContext(user_id=key.user_id, via="apikey")
 
+    cookie_token = (request.cookies.get(API_SESSION_COOKIE) or "").strip()
+    if cookie_token:
+        if request.method.upper() not in _SAFE_METHODS:
+            require_csrf(request)
+        key = await _api_key_from_token(db, cookie_token)
+        if key:
+            return AuthContext(user_id=key.user_id, via="apikey")
+
     email = await _access_identity(request)
     if email:
         return AuthContext(user_id=email, via="access")
+
+    if cookie_token and not DEV_AUTH_BYPASS:
+        raise HTTPException(401, "Invalid session cookie")
 
     if DEV_AUTH_BYPASS:
         return AuthContext(user_id=_dev_user(request), via="dev")

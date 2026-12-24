@@ -2,6 +2,7 @@
 
 import importlib.util
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -32,13 +33,16 @@ class CatalogTests(unittest.TestCase):
 
     def test_vram_filter_keeps_a_24gb_card_and_names_unknowns(self) -> None:
         models = archive_models.load_catalog()
-        kept, unknown = archive_models.partition_vram(models, 24)
+        kept, unknown, over_budget = archive_models.partition_vram(models, 24)
         repos = {model["repo"] for model in kept}
         self.assertIn("Wan-AI/Wan2.2-TI2V-5B", repos)
         self.assertIn("openai/whisper-large-v3", repos)
         self.assertNotIn("Qwen/Qwen4-35B-A3B", repos)
         self.assertNotIn("moonshotai/Kimi-K3.1-Pro", repos)
         self.assertIn("tencent/Hy4", {model["repo"] for model in unknown})
+        # pack-agent-composer-1efa33bb72: over-budget models used to vanish from both lists.
+        self.assertEqual(len(kept) + len(unknown) + len(over_budget), len(models))
+        self.assertIn("Qwen/Qwen4-35B-A3B", {model["repo"] for model in over_budget})
 
     def test_measured_disk_is_multiple_terabytes(self) -> None:
         total, missing = archive_models.disk_gib(archive_models.load_catalog())
@@ -62,14 +66,26 @@ class CatalogTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             archive_models.repo_parts("../secrets")
 
+    def test_repo_that_reads_as_a_cli_option_is_refused(self) -> None:
+        # pack-agent-composer-222f5fafb1: the id is a positional argument of the hf CLI.
+        for repo in ("--token=x/y", "-h/name", "org/na me", "org/name\n"):
+            with self.subTest(repo=repo), self.assertRaises(ValueError):
+                archive_models.repo_parts(repo)
+        self.assertEqual(archive_models.repo_parts("Wan-AI/Wan2.2-TI2V-5B"), ("Wan-AI", "Wan2.2-TI2V-5B"))
+
 
 class GuardTests(unittest.TestCase):
+    def _dest(self) -> Path:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        return Path(tmp.name) / "model-archive"
+
     def test_list_does_not_need_a_dest(self) -> None:
         self.assertEqual(archive_models.main([]), 0)
 
     def test_flagship_download_needs_allow_large(self) -> None:
         code = archive_models.main(
-            ["--download", "--tier", "flagship", "--dest", "/tmp/model-archive-test"]
+            ["--download", "--tier", "flagship", "--dest", str(self._dest())]
         )
         self.assertEqual(code, 2)
 
@@ -78,6 +94,7 @@ class GuardTests(unittest.TestCase):
         from contextlib import redirect_stdout
 
         buf = StringIO()
+        dest = self._dest()
         with redirect_stdout(buf):
             code = archive_models.main(
                 [
@@ -88,12 +105,12 @@ class GuardTests(unittest.TestCase):
                     "--repo",
                     "moonshotai/Kimi-K3.1-Pro",
                     "--dest",
-                    "/tmp/model-archive-test",
+                    str(dest),
                 ]
             )
         self.assertEqual(code, 0)
         self.assertIn("moonshotai/Kimi-K3.1-Pro", buf.getvalue())
-        self.assertFalse(Path("/tmp/model-archive-test/index.json").exists())
+        self.assertFalse((dest / "index.json").exists())
 
     def test_dest_inside_the_repo_is_refused(self) -> None:
         root = Path(__file__).resolve().parents[2]
@@ -107,7 +124,7 @@ class GuardTests(unittest.TestCase):
         from contextlib import redirect_stdout
 
         buf = StringIO()
-        dest = Path("/tmp/model-archive-test")
+        dest = self._dest()
         with redirect_stdout(buf):
             code = archive_models.main(
                 ["--download", "--dry-run", "--tier", "practical", "--dest", str(dest)]
@@ -117,6 +134,45 @@ class GuardTests(unittest.TestCase):
         self.assertIn("Qwen/Qwen3-ASR-1.7B", text)
         self.assertNotIn("moonshotai/Kimi-K3.1-Pro", text)
         self.assertFalse((dest / "index.json").exists())
+
+    def test_download_with_vram_and_no_tier_stays_practical(self) -> None:
+        # pack-agent-composer-d5f339f502: --vram used to switch the practical-only default off.
+        from io import StringIO
+        from contextlib import redirect_stderr, redirect_stdout
+
+        buf = StringIO()
+        with redirect_stdout(buf), redirect_stderr(StringIO()):
+            code = archive_models.main(
+                ["--download", "--dry-run", "--vram", "100000", "--dest", str(self._dest())]
+            )
+        self.assertEqual(code, 0)
+        self.assertIn("Qwen/Qwen3-ASR-1.7B", buf.getvalue())
+        self.assertNotIn("moonshotai/Kimi-K3.1-Pro", buf.getvalue())
+
+    def test_a_blank_filter_is_refused_not_ignored(self) -> None:
+        # pack-agent-composer-fd389fb298: a filter naming nothing used to select everything.
+        from io import StringIO
+        from contextlib import redirect_stderr, redirect_stdout
+
+        for args in (["--tier", ","], ["--category", " "], ["--vram", ""]):
+            err = StringIO()
+            with self.subTest(args=args), redirect_stdout(StringIO()), redirect_stderr(err):
+                self.assertEqual(archive_models.main(args), 2)
+            self.assertIn(args[0], err.getvalue())
+
+    def test_git_root_from_a_relative_path_below_the_root(self) -> None:
+        # pack-agent-composer-2d221dada3: Path(".").parents is empty.
+        import os
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root / ".git").mkdir()
+            (root / "a" / "b").mkdir(parents=True)
+            self.addCleanup(os.chdir, os.getcwd())
+            os.chdir(root / "a" / "b")
+            found = archive_models.git_root(Path("."))
+            os.chdir(root)
+        self.assertEqual(found, root)
 
     def test_vram_list_hides_models_that_do_not_fit(self) -> None:
         from io import StringIO
@@ -136,6 +192,128 @@ class GuardTests(unittest.TestCase):
     def test_vram_rejects_zero(self) -> None:
         self.assertEqual(archive_models.main(["--vram", "0"]), 2)
 
+    def test_optional_number_rejects_non_finite(self) -> None:
+        # pack-agent-composer-c731c6ac36: NaN and inf are not valid non-negative numbers.
+        for bad in (float("nan"), float("inf"), float("-inf")):
+            with self.subTest(value=bad):
+                self.assertIsNone(archive_models._optional_number(bad))
+
+    def test_vram_rejects_non_finite(self) -> None:
+        # pack-agent-composer-b73bf05840: --vram must reject nan/inf instead of silently breaking filter.
+        for bad in ("nan", "inf", "-inf", "NaN", "Infinity"):
+            with self.subTest(vram=bad):
+                self.assertEqual(archive_models.main([f"--vram={bad}"]), 2)
+
+    def test_record_serialises_concurrent_index_updates(self) -> None:
+        # pack-agent-composer-a04ae0e975: concurrent _record calls must not drop each other's entries.
+        import json
+        import tempfile
+        import threading
+        import time
+        from unittest import mock
+
+        first, second = archive_models.load_catalog()[:2]
+        orig_load = archive_models._load_index
+
+        def slow_load(dest: Path) -> dict:
+            data = orig_load(dest)
+            time.sleep(0.05)
+            return data
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp)
+            errors: list[BaseException] = []
+
+            def worker(model: dict) -> None:
+                try:
+                    archive_models._record(dest, model, "hf", None)
+                except BaseException as exc:
+                    errors.append(exc)
+
+            with mock.patch.object(archive_models, "_load_index", side_effect=slow_load):
+                t1 = threading.Thread(target=worker, args=(first,))
+                t2 = threading.Thread(target=worker, args=(second,))
+                t1.start()
+                t2.start()
+                t1.join()
+                t2.join()
+
+            self.assertEqual(errors, [])
+            index = json.loads((dest / "index.json").read_text(encoding="utf-8"))
+            self.assertEqual({row["repo"] for row in index["models"]}, {first["repo"], second["repo"]})
+
+    def test_record_rebuilds_index_when_it_is_not_an_object(self) -> None:
+        # pack-agent-composer-9dc865cda7: a JSON list or undecodable index used to crash _record.
+        import tempfile
+
+        model = {
+            "repo": "org/name",
+            "category": "text",
+            "tier": "practical",
+            "license": "Apache-2.0",
+            "why": "test",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp)
+            (dest / "index.json").write_text("[]\n", encoding="utf-8")
+            archive_models._record(dest, model, "huggingface_hub", "abc123")
+            loaded = __import__("json").loads((dest / "index.json").read_text(encoding="utf-8"))
+            self.assertEqual(loaded["models"][0]["repo"], "org/name")
+            (dest / "index.json").write_bytes(b"\xff\xfe not utf-8")
+            archive_models._record(dest, model, "huggingface_hub", "abc123")
+            loaded = __import__("json").loads((dest / "index.json").read_text(encoding="utf-8"))
+            self.assertEqual(loaded["models"][0]["revision"], "abc123")
+
+    def test_a_corrupt_index_keeps_the_earlier_entries(self) -> None:
+        # pack-agent-composer-56d52dde8b: an unparsable index was overwritten with one entry.
+        import json
+        from contextlib import redirect_stderr
+        from io import StringIO
+
+        dest = self._dest()
+        first, second = archive_models.load_catalog()[:2]
+        archive_models._record(dest, first, "hf", None)
+        (dest / "index.json").write_text('{"models": [', encoding="utf-8")
+        err = StringIO()
+        with redirect_stderr(err):
+            archive_models._record(dest, second, "hf", None)
+        index = json.loads((dest / "index.json").read_text(encoding="utf-8"))
+        self.assertEqual({row["repo"] for row in index["models"]}, {first["repo"], second["repo"]})
+        self.assertEqual((dest / "index.json.corrupt").read_text(encoding="utf-8"), '{"models": [')
+        self.assertIn("index.json.corrupt", err.getvalue())
+
+    def test_download_pins_the_revision_that_gets_recorded(self) -> None:
+        # pack-agent-composer-a1c4adc2ae: revision was resolved after the download.
+        import tempfile
+        from unittest import mock
+
+        model = {
+            "repo": "org/name",
+            "category": "text",
+            "tier": "practical",
+            "license": "Apache-2.0",
+            "why": "test",
+        }
+        seen: dict = {}
+
+        def fake_download(repo, folder, revision=None):
+            seen["revision"] = revision
+            folder.mkdir(parents=True, exist_ok=True)
+            return "huggingface_hub"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp)
+            with mock.patch.object(archive_models, "downloader", return_value="huggingface_hub"), \
+                    mock.patch.object(archive_models, "_revision", return_value="deadbeef"), \
+                    mock.patch.object(archive_models, "_download", side_effect=fake_download):
+                code = archive_models.archive_models([model], dest, dry_run=False)
+            self.assertEqual(code, 0)
+            self.assertEqual(seen["revision"], "deadbeef")
+            recorded = __import__("json").loads(
+                (archive_models.model_dir(dest, model) / "ARCHIVE.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(recorded["revision"], "deadbeef")
+
     def test_dotenv_does_not_override_or_return_the_secret(self) -> None:
         import os
         import tempfile
@@ -143,6 +321,7 @@ class GuardTests(unittest.TestCase):
         previous = os.environ.get("HF_TOKEN")
         previous_dest = os.environ.get("MODEL_ARCHIVE_DIR")
         os.environ["HF_TOKEN"] = "already-set"
+        os.environ.pop("MODEL_ARCHIVE_DIR", None)  # set in the caller's shell, it would win over the file
         try:
             with tempfile.TemporaryDirectory() as tmp:
                 path = Path(tmp) / ".env"
@@ -160,6 +339,106 @@ class GuardTests(unittest.TestCase):
                 os.environ.pop("MODEL_ARCHIVE_DIR", None)
             else:
                 os.environ["MODEL_ARCHIVE_DIR"] = previous_dest
+
+    def test_dotenv_strips_inline_comments_on_unquoted_values(self) -> None:
+        # pack-agent-composer-facf1229a0: KEY=secret # rotated kept the comment in the value.
+        import os
+        import tempfile
+
+        previous = {key: os.environ.get(key) for key in ("HF_TOKEN", "MODEL_ARCHIVE_DIR")}
+        os.environ.pop("HF_TOKEN", None)
+        os.environ.pop("MODEL_ARCHIVE_DIR", None)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / ".env"
+                path.write_text(
+                    'HF_TOKEN=secret # rotated 2024\nMODEL_ARCHIVE_DIR="/data/archive # keep"\n',
+                    encoding="utf-8",
+                )
+                applied = archive_models.load_dotenv(path)
+            self.assertEqual(applied, ["HF_TOKEN", "MODEL_ARCHIVE_DIR"])
+            self.assertEqual(os.environ["HF_TOKEN"], "secret")
+            self.assertEqual(os.environ["MODEL_ARCHIVE_DIR"], "/data/archive # keep")
+        finally:
+            for key, value in previous.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+
+    def test_dotenv_strips_inline_comment_after_quoted_value(self) -> None:
+        import os
+        import tempfile
+
+        previous = {key: os.environ.get(key) for key in ("HF_TOKEN", "MODEL_ARCHIVE_DIR")}
+        os.environ.pop("HF_TOKEN", None)
+        os.environ.pop("MODEL_ARCHIVE_DIR", None)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / ".env"
+                path.write_text(
+                    'HF_TOKEN="secret" # rotated 2024\n'
+                    "MODEL_ARCHIVE_DIR='/data/archive # keep' # note\n",
+                    encoding="utf-8",
+                )
+                applied = archive_models.load_dotenv(path)
+            self.assertEqual(applied, ["HF_TOKEN", "MODEL_ARCHIVE_DIR"])
+            self.assertEqual(os.environ["HF_TOKEN"], "secret")
+            self.assertEqual(os.environ["MODEL_ARCHIVE_DIR"], "/data/archive # keep")
+        finally:
+            for key, value in previous.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+
+    def test_load_index_preserves_prior_corrupt_backup_on_repeat_corruption(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp)
+            index_path = dest / "index.json"
+            index_path.write_text("first-corrupt\n", encoding="utf-8")
+            archive_models._load_index(dest)
+            index_path.write_text("second-corrupt\n", encoding="utf-8")
+            archive_models._load_index(dest)
+            self.assertEqual((dest / "index.json.corrupt").read_text(encoding="utf-8"), "first-corrupt\n")
+            self.assertEqual((dest / "index.json.corrupt.1").read_text(encoding="utf-8"), "second-corrupt\n")
+
+    def test_the_dotenv_test_passes_with_model_archive_dir_already_set(self) -> None:
+        # pack-agent-composer-678aed5d47
+        import os
+        from unittest import mock
+
+        inner = GuardTests("test_dotenv_does_not_override_or_return_the_secret")
+        result = unittest.TestResult()
+        with mock.patch.dict(os.environ, {"MODEL_ARCHIVE_DIR": "/already/set"}):
+            inner.run(result)
+            self.assertEqual(os.environ["MODEL_ARCHIVE_DIR"], "/already/set")
+        self.assertTrue(result.wasSuccessful(), result.failures or result.errors)
+
+    def test_a_cli_download_that_hangs_is_ended(self) -> None:
+        # pack-agent-composer-66663063be: the CLI was waited on with no timeout.
+        import subprocess
+        import tempfile
+        from contextlib import redirect_stderr, redirect_stdout
+        from io import StringIO
+        from unittest import mock
+
+        def hangs(cmd, timeout=None, **kwargs):
+            if timeout is None:
+                self.fail("waited on with no timeout")
+            raise subprocess.TimeoutExpired(cmd, timeout)
+
+        model = archive_models.load_catalog()[0]
+        err = StringIO()
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(archive_models, "downloader", lambda: "hf"), \
+                mock.patch.object(archive_models.subprocess, "run", hangs), \
+                redirect_stdout(StringIO()), redirect_stderr(err):
+            code = archive_models.archive_models([model], Path(tmp), dry_run=False)
+            self.assertFalse((Path(tmp) / "index.json").exists())
+        self.assertEqual(code, 1)
+        self.assertIn("timed out", err.getvalue())
 
 
 if __name__ == "__main__":

@@ -26,6 +26,17 @@ class PageTests(unittest.TestCase):
         self.assertIn("Fast, then slow if flagged (cascade)", html)
         self.assertNotIn("llama-guard3", html)
 
+    def test_default_policy_is_not_pinned_into_every_request(self) -> None:
+        # pack-agent-composer-4f41a414e6: a blank box means the server default, so a later
+        # default change still reaches this tab. Pinning the fetched text sent it back as a
+        # custom override on every check.
+        from pathlib import Path
+
+        html = (Path(__file__).resolve().parents[1] / "app" / "routers" / "ui.py").read_text(encoding="utf-8")
+        self.assertNotIn("if (!policyEl.value) policyEl.value = defaultPolicy", html)
+        self.assertIn("policy !== defaultPolicy.trim()", html)
+        self.assertIn("if (!policyEl.value) policyEl.placeholder = defaultPolicy", html)
+
 
 class PolicyTests(unittest.TestCase):
     def test_default_rules_cover_the_template_headings(self) -> None:

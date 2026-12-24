@@ -1,5 +1,7 @@
 """Cloudflare Access identity comes only from a verified Access JWT. No network."""
 
+import io
+import json
 import time
 import unittest
 from unittest.mock import patch
@@ -134,6 +136,89 @@ class AccessAuthTest(unittest.TestCase):
                 client = TestClient(self.client.app, raise_server_exceptions=False)
                 r = client.get("/me", headers={"Cf-Access-Jwt-Assertion": _token()})
                 self.assertEqual(r.status_code, 401)
+
+
+class JwksFetchTest(unittest.TestCase):
+    """The real PyJWKClient behind the route; only its HTTP fetch is faked."""
+
+    def test_unknown_kids_do_not_each_fetch_the_certs(self) -> None:
+        # pack-agent-composer-fc5b3f1cde (CVE-2026-101917): anyone can send a token with a made-up
+        # kid, and each one used to cost a fetch of the team's certs.
+        certs = {"keys": [{**json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(_KEY.public_key())),
+                           "kid": "k1", "use": "sig", "alg": "RS256"}]}
+        fetched = []
+
+        def fake_open(opener, request, *args, **kwargs):
+            fetched.append(request.full_url)
+            return io.BytesIO(json.dumps(certs).encode())
+
+        async def no_db():
+            yield None
+
+        app = FastAPI()
+
+        @app.get("/me")
+        async def me(ctx=Depends(auth.require_user)):
+            return {"user": ctx.user_id}
+
+        app.dependency_overrides[get_db] = no_db
+        client = TestClient(app)
+        auth._jwks_client.cache_clear()
+        self.addCleanup(auth._jwks_client.cache_clear)
+        now = int(time.time())
+        claims = {"email": "alice@example.com", "aud": [AUD], "iss": f"https://{TEAM}", "iat": now, "exp": now + 300}
+        with patch.object(auth, "DEV_AUTH_BYPASS", False), patch.object(auth, "CF_ACCESS_TEAM_DOMAIN", TEAM), \
+                patch.object(auth, "CF_ACCESS_AUD", AUD), \
+                patch("urllib.request.OpenerDirector.open", fake_open):
+            for i in range(10):
+                token = jwt.encode(claims, _OTHER_KEY, algorithm="RS256", headers={"kid": f"made-up-{i}"})
+                self.assertEqual(client.get("/me", headers={"Cf-Access-Jwt-Assertion": token}).status_code, 401)
+            self.assertLessEqual(len(fetched), 2, f"{len(fetched)} fetches for 10 unknown kids")
+            # A token signed with a published key still gets in.
+            self.assertEqual(client.get("/me", headers={"Cf-Access-Jwt-Assertion": _token()}).json(),
+                             {"user": "alice@example.com"})
+
+    def test_a_failing_certs_endpoint_is_not_retried_for_every_token(self) -> None:
+        # PyJWT >= 2.14 fetches under one lock, so a retry per made-up kid queues every other login.
+        jwk = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(_KEY.public_key()))
+        certs = {"keys": [{**jwk, "kid": kid, "use": "sig", "alg": "RS256"} for kid in ("k0", "k1")]}
+        timeouts = []
+        down = False
+
+        def fake_open(opener, request, data=None, timeout=None):
+            timeouts.append(timeout)
+            if down:
+                raise TimeoutError("certs endpoint hangs")
+            return io.BytesIO(json.dumps(certs).encode())
+
+        now = int(time.time())
+        claims = {"email": "alice@example.com", "aud": [AUD], "iss": f"https://{TEAM}", "iat": now, "exp": now + 300}
+
+        def verify(kid, key=_KEY):
+            token = jwt.encode(claims, key, algorithm="RS256", headers={"kid": kid})
+            return auth.verify_access_jwt(token, team_domain=TEAM, audience=AUD)
+
+        auth._jwks_client.cache_clear()
+        self.addCleanup(auth._jwks_client.cache_clear)
+        clock = [1000.0]
+        with patch("urllib.request.OpenerDirector.open", fake_open), \
+                patch("time.monotonic", lambda: clock[0]):
+            verify("k0")
+            clock[0] += 60  # past PyJWT's cooldown after a successful fetch
+            down = True
+            timeouts.clear()
+            for i in range(10):
+                with self.assertRaises(jwt.PyJWTError):
+                    verify(f"made-up-{i}", _OTHER_KEY)
+            self.assertEqual(len(timeouts), 1, f"{len(timeouts)} fetches for 10 unknown kids")
+            self.assertEqual(timeouts, [auth._CERTS_TIMEOUT_S])
+            # A published key that no login has used yet still comes from the cached set.
+            self.assertEqual(verify("k1"), "alice@example.com")
+            # Once the endpoint is back and the wait is over, a rotated-in key is picked up.
+            down = False
+            certs["keys"].append({**certs["keys"][0], "kid": "k2"})
+            clock[0] += auth._CERTS_RETRY_AFTER_S + 1
+            self.assertEqual(verify("k2"), "alice@example.com")
 
 
 class DevBypassWithAccessTest(unittest.TestCase):

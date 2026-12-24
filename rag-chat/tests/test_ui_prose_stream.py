@@ -96,6 +96,42 @@ class ProseStreamTests(unittest.TestCase):
             "token": {"state": "error", "kept": False, "errors": 1},
         })
 
+    @unittest.skipUnless(shutil.which("node"), "node not installed")
+    def test_stale_reader_cancel_rejection_is_caught(self) -> None:
+        # pack-agent-composer-c54421007b: cancelling a stale stream whose reader.cancel() rejects
+        # must not trigger an unhandled promise rejection.
+        scenario = r"""
+let unhandled = 0;
+process.on("unhandledRejection", () => { unhandled += 1; });
+let cancelCalled = false;
+function fetch() {
+  return Promise.resolve({
+    ok: true,
+    body: {
+      getReader: () => ({
+        read: () => {
+          _stageGen[4] += 1;  // run goes stale while awaiting read()
+          return Promise.resolve({ done: false, value: new TextEncoder().encode("data: {}\n\n") });
+        },
+        cancel: () => {
+          cancelCalled = true;
+          return Promise.reject(new Error("stream already locked"));
+        },
+      }),
+    },
+  });
+}
+(async () => {
+  await runProse();
+  await new Promise(r => setTimeout(r, 20));
+  process.stdout.write(JSON.stringify({ cancelCalled, unhandled }));
+})();
+"""
+        script = _HARNESS + self.fn + scenario
+        out = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(json.loads(out.stdout), {"cancelCalled": True, "unhandled": 0})
+
 
 if __name__ == "__main__":
     unittest.main()

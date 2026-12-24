@@ -360,6 +360,24 @@ class ModernBertErrorTests(unittest.TestCase):
                 self.assertEqual(r.status_code, 503, (exc, r.url))
                 self.assertEqual(r.json()["detail"], "ModernBERT service unreachable")
 
+    def test_put_labels_forwards_admin_token(self) -> None:
+        seen: list[str | None] = []
+
+        def handler(request):
+            seen.append(request.headers.get("authorization"))
+            return httpx.Response(200, json={"labels": ["joy"], "embeddings_ready": False})
+
+        def factory(*a, **kw):
+            kw["transport"] = httpx.MockTransport(handler)
+            return _real_client(*a, **kw)
+
+        client = TestClient(_app_as_user(), raise_server_exceptions=False)
+        with patch.object(pipeline, "ARGUS_ADMIN_TOKEN", "s3cret"), \
+                patch.object(pipeline.httpx, "AsyncClient", factory):
+            r = client.put("/api/pipeline/labels", json={"labels": ["joy"]})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(seen, ["Bearer s3cret"])
+
 
 class OllamaGenerateErrorTests(unittest.TestCase):
     """Overlay/brain (non-streaming): every Ollama failure is a clean status, never a 500."""

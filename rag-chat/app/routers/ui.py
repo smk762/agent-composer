@@ -292,7 +292,8 @@ def render_page(title: str, body_html: str, extra_css: str = "") -> HTMLResponse
             <head>
               <meta charset="utf-8" />
               <title>{title}</title>
-              <script>{ESC_JS}</script>
+              <script>{ESC_JS}
+try {{ localStorage.removeItem("rag_api_key"); }} catch (e) {{}}</script>
               <style>
                 {BASE_CSS}
                 {extra_css}
@@ -318,16 +319,17 @@ def api_keys_ui():
     body = f"""
       <div class="card">
         <h1>API keys</h1>
-        <p class="sub">Create, list, and revoke API keys. Saved API key is also used by the chat UI (Authorization: Bearer ...).</p>
+        <p class="sub">Create, list, and revoke API keys. Browser UI pages authenticate with an HttpOnly session cookie (API clients continue using Authorization: Bearer ...).</p>
         <div id="banner" class="banner" style="display:none;"></div>
         <div class="row">
-          <label>Current API key (stored locally)</label>
+          <label>Browser session API key (HttpOnly cookie)</label>
           <div class="inline-row">
-            <input id="savedKey" placeholder="paste key to use for requests" />
-            <button id="saveKeyBtn" type="button">Save key</button>
+            <input id="savedKey" type="password" autocomplete="off" placeholder="paste API key to store in HttpOnly session cookie" />
+            <button id="saveKeyBtn" type="button">Save session</button>
+            <button id="clearKeyBtn" type="button">Clear session</button>
           </div>
           <div id="saveStatus" class="inline-status"></div>
-          <div class="muted">Stored in localStorage as 'rag_api_key'.</div>
+          <div class="muted">Stored in an HttpOnly SameSite=Lax cookie so page scripts cannot read it.</div>
         </div>
         <div class="row" style="display:flex; gap:10px; flex-wrap:wrap; align-items:flex-end;">
           <div style="flex:1; min-width:240px;">
@@ -356,6 +358,7 @@ def api_keys_ui():
         const DEV_BYPASS = {"true" if DEV_AUTH_BYPASS else "false"};
         const savedKeyEl = document.getElementById("savedKey");
         const saveKeyBtn = document.getElementById("saveKeyBtn");
+        const clearKeyBtn = document.getElementById("clearKeyBtn");
         const saveStatus = document.getElementById("saveStatus");
         const keyNameEl = document.getElementById("keyName");
         const secretBox = document.getElementById("secretBox");
@@ -373,23 +376,68 @@ def api_keys_ui():
           }}
         }}
 
-        function loadSavedKey() {{
-          const k = localStorage.getItem("rag_api_key") || "";
-          savedKeyEl.value = k;
-        }}
-
-        function saveKeyLocal() {{
-          const v = (savedKeyEl.value || "").trim();
-          if (v) localStorage.setItem("rag_api_key", v);
-          else localStorage.removeItem("rag_api_key");
-          saveStatus.textContent = v ? "Saved local API key." : "Cleared local API key.";
-        }}
-
         function headers() {{
-          const h = {{"Accept": "application/json"}};
-          const key = (localStorage.getItem("rag_api_key") || "").trim();
-          if (key) h["Authorization"] = "Bearer " + key;
-          return h;
+          return {{"Accept": "application/json", "X-Requested-With": "XMLHttpRequest"}};
+        }}
+
+        function dropLegacyLocalKey() {{
+          try {{ localStorage.removeItem("rag_api_key"); }} catch (e) {{}}
+        }}
+
+        async function loadSavedKey() {{
+          dropLegacyLocalKey();
+          try {{
+            const r = await fetch("/api-keys/session", {{ headers: headers() }});
+            if (!r.ok) return;
+            const data = await r.json();
+            saveStatus.textContent = data.authenticated
+              ? "Active HttpOnly session (key prefix " + (data.prefix || "") + ")."
+              : "No browser session cookie set.";
+          }} catch (e) {{}}
+        }}
+
+        async function saveKeySession() {{
+          const v = (savedKeyEl.value || "").trim();
+          dropLegacyLocalKey();
+          if (!v) {{
+            saveStatus.textContent = "Paste an API key first, or click Clear session.";
+            return;
+          }}
+          try {{
+            const r = await fetch("/api-keys/session", {{
+              method: "POST",
+              headers: Object.assign({{"Content-Type": "application/json"}}, headers()),
+              body: JSON.stringify({{ api_key: v }})
+            }});
+            if (!r.ok) {{
+              saveStatus.textContent = r.status === 401
+                ? "Invalid API key."
+                : "Failed to save session (" + r.status + ").";
+              return;
+            }}
+            const data = await r.json();
+            savedKeyEl.value = "";
+            saveStatus.textContent = "Saved HttpOnly session (key prefix " + (data.prefix || "") + ").";
+            await loadKeys();
+          }} catch (e) {{
+            saveStatus.textContent = "Failed to save session.";
+          }}
+        }}
+
+        async function clearKeySession() {{
+          dropLegacyLocalKey();
+          try {{
+            const r = await fetch("/api-keys/session", {{ method: "DELETE", headers: headers() }});
+            if (!r.ok) {{
+              saveStatus.textContent = "Failed to clear session (" + r.status + ").";
+              return;
+            }}
+            savedKeyEl.value = "";
+            saveStatus.textContent = "Cleared browser session cookie.";
+            await loadKeys();
+          }} catch (e) {{
+            saveStatus.textContent = "Failed to clear session.";
+          }}
         }}
 
         async function loadKeys() {{
@@ -480,15 +528,15 @@ def api_keys_ui():
               return;
             }}
             statusEl.textContent = "Revoked.";
+            await loadSavedKey();
             await loadKeys();
           }} catch (e) {{
             statusEl.textContent = "Revoke failed.";
           }}
         }}
 
-        savedKeyEl.addEventListener("change", saveKeyLocal);
-        savedKeyEl.addEventListener("blur", saveKeyLocal);
-        saveKeyBtn.addEventListener("click", saveKeyLocal);
+        saveKeyBtn.addEventListener("click", saveKeySession);
+        clearKeyBtn.addEventListener("click", clearKeySession);
         createBtn.addEventListener("click", createKey);
         rowsEl.addEventListener("click", (e) => {{
           if (e.target && e.target.classList.contains("revoke")) {{
@@ -524,10 +572,7 @@ def history_ui():
         const bannerEl = document.getElementById("banner");
 
         function authHeaders() {{
-          const h = {{"Accept": "application/json"}};
-          const key = (localStorage.getItem("rag_api_key") || "").trim();
-          if (key) h["Authorization"] = "Bearer " + key;
-          return h;
+          return {{"Accept": "application/json", "X-Requested-With": "XMLHttpRequest"}};
         }}
 
         function setBanner() {{
@@ -794,10 +839,7 @@ def generate_ui():
 
       <script>
         function authHeaders() {{
-          const h = {{ "Accept": "application/json" }};
-          const key = (localStorage.getItem("rag_api_key") || "").trim();
-          if (key) h["Authorization"] = "Bearer " + key;
-          return h;
+          return {{ "Accept": "application/json", "X-Requested-With": "XMLHttpRequest" }};
         }}
 
         // ---- Tabs ----
@@ -1443,6 +1485,7 @@ def chat_ui():
                 <section id="model-guide" class="model-guide" aria-label="Model guide"></section>
               </div>
               <script>
+                try {{ localStorage.removeItem("rag_api_key"); }} catch (e) {{}}
                 const MODEL_GUIDE_RULES = {guide_rules_json};
                 const MODEL_GUIDE_DEFAULT = {default_guide_json};
                 const DEV_BYPASS = {"true" if DEV_AUTH_BYPASS else "false"};
@@ -1463,20 +1506,24 @@ def chat_ui():
                 let waitStart = null;
 
                 function authHeaders() {{
-                  const h = {{ "Accept": "application/json" }};
-                  const key = (localStorage.getItem("rag_api_key") || "").trim();
-                  if (key) h["Authorization"] = "Bearer " + key;
-                  return h;
+                  return {{ "Accept": "application/json", "X-Requested-With": "XMLHttpRequest" }};
                 }}
 
-                function authStatus() {{
-                  const hasKey = !!(localStorage.getItem("rag_api_key") || "").trim();
-                  if (hasKey) {{
-                    statusEl.innerHTML = "Using stored API key for requests.";
-                  }} else if (DEV_BYPASS) {{
-                    statusEl.innerHTML = "DEV_AUTH_BYPASS active; using dev user.";
+                async function authStatus() {{
+                  try {{
+                    const r = await fetch("/api-keys/session", {{ headers: authHeaders() }});
+                    if (r.ok) {{
+                      const data = await r.json();
+                      if (data.authenticated) {{
+                        statusEl.textContent = "Using HttpOnly session cookie (key prefix " + (data.prefix || "") + ").";
+                        return;
+                      }}
+                    }}
+                  }} catch (e) {{}}
+                  if (DEV_BYPASS) {{
+                    statusEl.textContent = "DEV_AUTH_BYPASS active; using dev user.";
                   }} else {{
-                    statusEl.innerHTML = 'Provide an API key at <a href="/ui/api-keys" style="color:#38bdf8;">/ui/api-keys</a> or via Cloudflare Access.';
+                    statusEl.innerHTML = 'Set a session key at <a href="/ui/api-keys" style="color:#38bdf8;">/ui/api-keys</a> or via Cloudflare Access.';
                   }}
                 }}
 
@@ -1569,7 +1616,7 @@ def chat_ui():
 
                 async function loadModels() {{
                   modelNote.textContent = "Loading models...";
-                  authStatus();
+                  await authStatus();
                   try {{
                     const r = await fetch("/models", {{ headers: authHeaders() }});
                     const data = await r.json();
@@ -2227,13 +2274,9 @@ def pipeline_ui():
       const DEFAULT_MODEL = {js_literal(CHAT_MODEL)};
 
       // ---- auth ----
+      // Requests authenticate via the HttpOnly session cookie (set at /ui/api-keys) or Cloudflare Access.
       function apiHeaders() {{
-        const h = {{"Content-Type": "application/json"}};
-        if (!DEV_BYPASS) {{
-          const k = (localStorage.getItem("rag_api_key") || "").trim();
-          if (k) h["Authorization"] = "Bearer " + k;
-        }}
-        return h;
+        return {{"Content-Type": "application/json", "X-Requested-With": "XMLHttpRequest"}};
       }}
 
       // ---- tooltip ----
@@ -2695,7 +2738,7 @@ def pipeline_ui():
           }};
           while (true) {{
             const {{done, value}} = await reader.read();
-            if (stale()) {{ reader.cancel && reader.cancel(); return; }}
+            if (stale()) {{ if (reader.cancel) Promise.resolve(reader.cancel()).catch(() => {{}}); return; }}
             if (done) break;
             buf += dec.decode(value, {{stream:true}});
             const lines = buf.split("\\n"); buf = lines.pop();
@@ -2718,6 +2761,7 @@ def pipeline_ui():
           if (stale()) return;
           setStageState(4, "error"); showErr("stage4Error", e.toString());
         }} finally {{
+          // Counted, so a superseded run that ends does not stop the timer of the run that replaced it.
           endRun();
         }}
       }}
@@ -2941,15 +2985,10 @@ def guard_ui():
     </div>
 
     <script>
-      // Guarded API calls carry the key saved at /ui/api-keys (behind Cloudflare Access the
-      // CF_Authorization cookie also authenticates them).
+      // Guarded API calls authenticate via the HttpOnly session cookie set at /ui/api-keys
+      // (or the CF_Authorization cookie behind Cloudflare Access).
       function authHeaders(extra) {
-        const h = Object.assign({}, extra || {});
-        try {
-          const key = (localStorage.getItem("rag_api_key") || "").trim();
-          if (key) h["Authorization"] = "Bearer " + key;
-        } catch (e) {}
-        return h;
+        return Object.assign({ "X-Requested-With": "XMLHttpRequest" }, extra || {});
       }
       const inputEl = document.getElementById("guardInput");
       const imageEl = document.getElementById("guardImage");
@@ -3043,7 +3082,7 @@ def guard_ui():
           const conv = getConversation();
           if (conv) body.conversation = conv;
           const policy = policyEl.value.trim();
-          if (policy) body.policy = policy;
+          if (policy && policy !== defaultPolicy.trim()) body.policy = policy;
 
           const r = await fetch("/api/guard/check", {
             method: "POST",
@@ -3115,8 +3154,7 @@ def guard_ui():
           categories: data.categories || [],
           thinking: data.thinking || "",
           model: data.model,
-          elapsed_ms: data.elapsed_ms,
-          raw: data.raw
+          elapsed_ms: data.elapsed_ms
         });
         if (history.length > 20) history = history.slice(0, 20);
         saveHistory();
@@ -3125,9 +3163,12 @@ def guard_ui():
 
       // A full localStorage must not turn a finished check into "Request failed" (5efa8a3148): drop
       // the oldest entries until the list fits, so the list shown is the list stored.
+      // Strip sensitive raw/policy text before persisting to localStorage (7c0eb73b8a); in-memory
+      // recall during the current session still keeps the full entry.
       function saveHistory() {
         for (;;) {
-          try { localStorage.setItem("guard_history", JSON.stringify(history)); return; }
+          const persisted = history.map(({ raw, policy, ...rest }) => rest);
+          try { localStorage.setItem("guard_history", JSON.stringify(persisted)); return; }
           catch (e) {
             if (history.length <= 1) {
               try { localStorage.removeItem("guard_history"); } catch (_) {}
@@ -3201,13 +3242,13 @@ def guard_ui():
       });
 
       document.getElementById("resetPolicyBtn").addEventListener("click", () => {
-        policyEl.value = defaultPolicy;
+        policyEl.value = "";
       });
 
       fetch("/api/guard/policy").then(r => r.ok ? r.json() : null).then(data => {
         if (!data) return;
         defaultPolicy = data.policy || "";
-        if (!policyEl.value) policyEl.value = defaultPolicy;
+        if (!policyEl.value) policyEl.placeholder = defaultPolicy;
         if (data.thinking && thinkingEl.querySelector(`option[value="${data.thinking}"]`)) {
           thinkingEl.value = data.thinking;
         }
@@ -3322,15 +3363,10 @@ def voice_ui():
 
     <script>
     (function() {
-      // Guarded API calls carry the key saved at /ui/api-keys (behind Cloudflare Access the
-      // CF_Authorization cookie also authenticates them).
+      // Guarded API calls authenticate via the HttpOnly session cookie set at /ui/api-keys
+      // (or the CF_Authorization cookie behind Cloudflare Access).
       function authHeaders(extra) {
-        const h = Object.assign({}, extra || {});
-        try {
-          const key = (localStorage.getItem("rag_api_key") || "").trim();
-          if (key) h["Authorization"] = "Bearer " + key;
-        } catch (e) {}
-        return h;
+        return Object.assign({ "X-Requested-With": "XMLHttpRequest" }, extra || {});
       }
       const recBtn = document.getElementById("recBtn");
       const recLabel = document.getElementById("recLabel");
@@ -4011,14 +4047,9 @@ def voice_clone_ui():
 
     <script>
     (function() {
-      // Clone delete, download and import need the API key saved at /ui/api-keys.
+      // Clone delete, download and import authenticate via the HttpOnly session cookie set at /ui/api-keys.
       function authHeaders() {
-        const h = {};
-        try {
-          const key = (localStorage.getItem("rag_api_key") || "").trim();
-          if (key) h["Authorization"] = "Bearer " + key;
-        } catch (e) {}
-        return h;
+        return { "X-Requested-With": "XMLHttpRequest" };
       }
       const recBtn = document.getElementById("recBtn");
       const recLabel = document.getElementById("recLabel");

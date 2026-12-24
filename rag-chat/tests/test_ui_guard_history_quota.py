@@ -47,6 +47,14 @@ _SCENARIO = r"""
 """
 
 
+def _inject_once(src: str, target: str, replacement: str) -> str:
+    """Replace *target* with *replacement* exactly once, failing instead of passing vacuously."""
+    count = src.count(target)
+    if count != 1:
+        raise AssertionError(f"expected target once in harness, found {count}: {target!r}")
+    return src.replace(target, replacement, 1)
+
+
 class GuardHistoryQuotaTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "node not installed")
     def test_a_full_store_keeps_the_result_and_trims_the_history(self) -> None:
@@ -57,6 +65,41 @@ class GuardHistoryQuotaTests(unittest.TestCase):
         out = subprocess.run(["node", "-e", _HARNESS + page[start:end] + _SCENARIO],
                              capture_output=True, text=True, check=True, timeout=30).stdout
         self.assertEqual(json.loads(out), {"status": "", "shown": ["hello", "old1"], "stored": ["hello", "old1"]})
+
+    @unittest.skipUnless(shutil.which("node"), "node not installed")
+    def test_persisted_history_omits_raw_and_policy(self) -> None:
+        # pack-agent-composer-7c0eb73b8a: raw model output and custom policy text must not be written to localStorage.
+        with mock.patch.object(ui, "WHISPER_URL", "http://whisper"), mock.patch.object(ui, "TTS_URL", "http://tts"):
+            page = ui.guard_ui().body.decode("utf-8")
+        start = page.index('checkBtn.addEventListener("click"')
+        end = page.index("function renderHistory()", start)
+        harness = _inject_once(
+            _HARNESS,
+            '{ safe: true, verdict: "safe", model: "m", elapsed_ms: 1, thinking: "fast" }',
+            '{ safe: true, verdict: "safe", model: "m", elapsed_ms: 1, thinking: "fast", raw: "SENSITIVE_RAW" }',
+        ) + '\nlet defaultPolicy = "";\npolicyEl.value = "SECRET_POLICY";\nhistory = [];\n'
+        scenario = r"""
+(async () => {
+  await checkBtn.handler();
+  process.stdout.write(JSON.stringify({
+    stored: JSON.parse(store.guard_history || "[]"),
+    inMemoryPolicy: history[0] ? history[0].policy : null,
+    rawShown: rawEl.textContent,
+  }));
+})();
+"""
+        out = subprocess.run(["node", "-e", harness + page[start:end] + scenario],
+                             capture_output=True, text=True, check=True, timeout=30).stdout
+        res = json.loads(out)
+        self.assertEqual(len(res["stored"]), 1)
+        self.assertEqual(res["rawShown"], "SENSITIVE_RAW")
+        self.assertNotIn("raw", res["stored"][0])
+        self.assertNotIn("policy", res["stored"][0])
+        self.assertEqual(res["inMemoryPolicy"], "SECRET_POLICY")
+
+    def test_inject_once_raises_when_target_missing(self) -> None:
+        with self.assertRaises(AssertionError):
+            _inject_once(_HARNESS, "missing-sentinel-not-present", "replacement")
 
 
 if __name__ == "__main__":
