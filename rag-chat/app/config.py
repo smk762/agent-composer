@@ -49,6 +49,27 @@ def ollama_keep_alive() -> dict:
     return {"keep_alive": OLLAMA_KEEP_ALIVE} if OLLAMA_KEEP_ALIVE else {}
 
 
+def _model_list(env: str) -> list[str]:
+    return [m.strip() for m in os.getenv(env, "").split(",") if m.strip()]
+
+
+# Chat models only another node's Ollama has pulled. OLLAMA_URL's /api/tags can't list them, so
+# they are named here to be offered by /models and not swapped for a local tag of the family.
+# Only a lease can place a call on another node: without the broker they are ignored.
+OLLAMA_REMOTE_MODELS = (
+    _model_list("OLLAMA_REMOTE_MODELS")
+    if os.getenv("ARGUS_GPU_COORDINATOR", "none").strip().lower() == "broker" else [])
+# Models told not to think. A reasoning model can otherwise spend the whole token budget
+# before its answer. Named, not global: Ollama refuses `think: true` for models that can't,
+# and other models keep their own default.
+OLLAMA_NO_THINK_MODELS = frozenset(_model_list("OLLAMA_NO_THINK_MODELS"))
+
+
+def ollama_think(model: str) -> dict:
+    """``{"think": False}`` to splat into *model*'s Ollama payload, or ``{}``."""
+    return {"think": False} if model in OLLAMA_NO_THINK_MODELS else {}
+
+
 CHAT_MODEL = os.getenv("CHAT_MODEL", "llama3.2:3b")
 # SingGuard content checks are argus-retina's SingGuard server (ghcr.io/smk762/argus-retina-singguard);
 # /api/guard/check proxies to it. Empty: the route answers 503 "guard not configured".

@@ -29,6 +29,7 @@ Every generative, cost-bearing or state-changing rag-chat route requires auth: g
 | `OLLAMA_KEEP_ALIVE` | `15m` | The `ollama` service's default keep-alive (a duration, seconds, or `-1`; Ollama reads anything else as `5m`). Also the per-request value when `OLLAMA_REQUEST_KEEP_ALIVE` is unset |
 | `OLLAMA_REQUEST_KEEP_ALIVE` | `OLLAMA_KEEP_ALIVE` | `keep_alive` rag-chat and rag-ingest send on each Ollama request. `server` (or `none`/`off`) sends none, leaving residency to the daemon. For argus-iris: `OLLAMA_REQUEST_KEEP_ALIVE=server` with `OLLAMA_KEEP_ALIVE` left a duration; iris extends `keep_alive` per its policy and holds pinned models at `-1` |
 | `CHAT_MODEL` | `llama3.2:3b` | Default model for `/chat`, pipeline helpers and the repair fixer |
+| `OLLAMA_NO_THINK_MODELS` | (empty) | Comma list of models sent `"think": false` (chat, pipeline, repair). Others keep their own default |
 | `CHAT_SYSTEM_PROMPT` | `You are a helpful assistant.` | Prepended when the request has no system message |
 | `RAG_ENABLED` | `1` | `0` turns off retrieval; `/chat` then only proxies to Ollama |
 | `RAG_TOP_K` | `5` | Qdrant hits injected per turn |
@@ -56,6 +57,7 @@ With `ARGUS_GPU_COORDINATOR=broker`, every Ollama call holds an `ollama:<model>`
 | `RAG_CHAT_GPU_LEASE_TIMEOUT_S` / `RAG_INGEST_GPU_LEASE_TIMEOUT_S` | `60` / `300` | Wait for a grant before the 503 (compose maps each to the service's `ARGUS_GPU_LEASE_TIMEOUT_S`). Must be a finite number of seconds above 0: anything else (`nan`, `inf`, `0`, text) is a configuration error on the first lease |
 | `OLLAMA_LEASE_VRAM_MB` | nomic-embed-text `600` | `model=MiB,…`; anything unlisted is `OLLAMA_LEASE_DEFAULT_VRAM_MB` (`6000`) |
 | `OLLAMA_LEASE_MODEL_MB` | qwen3:8b `5300`, nomic-embed-text `320` | `model=MiB,…`: the weights part of the footprint (Ollama `/api/ps` `size_vram`), sent as the lease's `model_mb` so iris doesn't ask for room again while the model is loaded. The rest is the working set; a larger `num_ctx` grows that, so raise `OLLAMA_LEASE_VRAM_MB`. Unlisted models send none (all working set). Keep `gpu-tenant.yaml`'s kinds in step |
+| `OLLAMA_REMOTE_MODELS` | (empty) | rag-chat: comma list of chat models only another node's Ollama has. They are listed by `/models` and never swapped for a local tag. Ignored without the broker, which is what places the call. Declare each in `OLLAMA_LEASE_VRAM_MB` and `OLLAMA_LEASE_MODEL_MB` |
 | `OLLAMA_NODE_URLS` | (empty) | `node=url,…` when the broker's `base_url` for a node doesn't resolve in the containers |
 
 Priority comes from the call site (`chat`, `embed-query` and `pipeline` are `interactive`; `repair` and `embed-ingest` are `batch`). A request's `X-Argus-Priority` header (`realtime`, `interactive`, `batch`, `background`) can lower it, never raise it: a caller can yield to other work but not jump the broker's queue.

@@ -15,7 +15,7 @@ from app.auth import require_user
 from app.db import get_db
 from app.gpu_lease import OllamaLeaseUnavailable, ollama_lease
 from app.upstream_errors import upstream_error
-from app.config import ARGUS_ADMIN_TOKEN, CHAT_MODEL, MODERNBERT_URL, OLLAMA_TIMEOUT, ollama_keep_alive
+from app.config import ARGUS_ADMIN_TOKEN, CHAT_MODEL, MODERNBERT_URL, OLLAMA_TIMEOUT, ollama_keep_alive, ollama_think
 
 router = APIRouter(prefix="/api/pipeline", tags=["pipeline"])
 log = logging.getLogger("rag-chat.pipeline")
@@ -222,6 +222,7 @@ async def _ollama_generate(model: str, system: str, prompt: str) -> str:
         "prompt": prompt,
         "stream": False,
         **ollama_keep_alive(),
+        **ollama_think(model),
     }
     try:
         async with ollama_lease(model, kind="pipeline", priority="interactive") as base_url:
@@ -257,6 +258,7 @@ async def _ollama_stream(model: str, system: str, prompt: str) -> AsyncIterator[
         "prompt": prompt,
         "stream": True,
         **ollama_keep_alive(),
+        **ollama_think(model),
     }
     done = False
     try:
