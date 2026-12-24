@@ -6,6 +6,7 @@ Run from infinity-manager/: python -m unittest discover -s tests -v
 import asyncio
 import gzip
 import os
+import socket
 import sys
 import unittest
 from unittest import mock
@@ -13,8 +14,10 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import httpx  # noqa: E402
+import uvicorn  # noqa: E402
 from aiohttp import web  # noqa: E402
 from aiohttp.test_utils import TestServer  # noqa: E402
+from yarl import URL  # noqa: E402
 
 import manager  # noqa: E402
 
@@ -122,9 +125,59 @@ class ProxyEncodingTests(unittest.IsolatedAsyncioTestCase):
         statuses = {raw: await self._raw_get(raw) for raw in spellings}
         self.assertEqual(self.upstream_seen, [])
         self.assertEqual(statuses, {raw: 404 for raw in spellings})
-        self.assertIsNone(manager._upstream_path("%61dmin"))
-        self.assertIsNone(manager._upstream_path("a/%2e%2e/admin"))
-        self.assertEqual(manager._upstream_path("v1/embeddings"), "v1/embeddings")
+        self.assertIsNone(manager._upstream_url("%61dmin"))
+        self.assertIsNone(manager._upstream_url("a/%2e%2e/admin"))
+        self.assertEqual(manager._upstream_url("v1/embeddings").raw_path, "/v1/embeddings")
+
+    async def _over_the_wire(self, targets: list[bytes]) -> dict[bytes, int]:
+        """Status per request target, sent byte for byte over a socket to the manager under uvicorn."""
+        listener = socket.create_server(("127.0.0.1", 0))
+        server = uvicorn.Server(uvicorn.Config(manager.app, lifespan="off", log_level="error"))
+        serving = asyncio.create_task(server.serve(sockets=[listener]))
+        statuses = {}
+        try:
+            while not server.started:
+                await asyncio.sleep(0.01)
+            for target in targets:
+                reader, writer = await asyncio.open_connection(*listener.getsockname())
+                writer.write(b"GET " + target + b" HTTP/1.1\r\nHost: manager\r\nConnection: close\r\n\r\n")
+                await writer.drain()
+                statuses[target] = int((await asyncio.wait_for(reader.read(), 10)).split()[1])
+                writer.close()
+        finally:
+            server.should_exit = True
+            await serving
+        return statuses
+
+    async def test_no_encoding_of_an_admin_path_reaches_the_upstream(self):
+        # GET /admin/status is the manager's own route, so the plain spelling asks for another.
+        # %2561 reaches the app as %61: each spelling goes out encoded once and encoded twice.
+        marks = [b"%%%02x" % code for code in (*range(0x20), 0x7F)] + [b"%C2%85", b"%3f", b"%3F", b"%23", b"%5c", b"%5C"]
+        once = [b"/%61dmin", b"/%41DMIN/status", b"/a/%2e%2e/admin", b"/%2E/aDmin", b"/%2fadmin", b"/admin%2Fother"]
+        for mark in marks:
+            once += [
+                b"/" + mark + b"admin/status",
+                b"/ad" + mark + b"min/status",
+                b"/Admin" + mark + b"/status",
+                b"/." + mark + b"/admin/status",
+                b"/a/." + mark + b"./admin/status",
+            ]
+        targets = once + [target.replace(b"%", b"%25") for target in once]
+        targets += [b"/admin", b"//admin/status", b"/./ADMIN", b"/a/../admin", b"/a\\..\\admin", b"/\\admin"]
+        statuses = await self._over_the_wire(targets)
+        self.assertEqual(self.upstream_seen, [])
+        self.assertEqual({target: status for target, status in statuses.items() if status != 404}, {})
+
+    async def test_ordinary_paths_arrive_as_they_were_sent(self):
+        paths = [
+            b"/", b"/models", b"/v1/embeddings", b"/docs/", b"/v1/models/nomic-ai/CodeRankEmbed",
+            b"/administrator", b"/v1/admin", b"/a:b@c;d=e,f+g(h)!$&'*~", b"/a%20b", b"/caf%C3%A9", b"/v1/models?a=1&a=x%3Fy%23z",
+        ]
+        statuses = await self._over_the_wire(paths)
+        self.assertEqual(statuses, {path: 200 for path in paths})
+        self.assertEqual(self.upstream_seen[:-1], [path.decode() for path in paths[:-1]])
+        sent = URL(self.upstream_seen[-1])
+        self.assertEqual((sent.path, sent.query.getall("a")), ("/v1/models", ["1", "x?y#z"]))
 
     async def test_catch_all_upstream_records_forwarded_requests(self):
         # The check above is only as good as the recorder: a proxied path must land in it.
