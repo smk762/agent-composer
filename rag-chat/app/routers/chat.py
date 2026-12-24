@@ -700,10 +700,12 @@ async def chat(
         payload["tools"] = [_tool_to_ollama_format(t) for t in req.tools]
 
     async def _ollama_chat(model_name: str) -> httpx.Response:
+        payload.pop("think", None)  # set per candidate: a fallback model keeps its own default
+        payload.update(ollama_think(model_name))
         async with ollama_lease(model_name, kind="chat", priority="interactive", caller=f"chat:{auth.user_id}") as base_url:
             try:
                 async with httpx.AsyncClient(timeout=OLLAMA_TIMEOUT) as client:
-                    return await client.post(f"{base_url}/api/chat", json={**payload, "model": model_name, **ollama_think(model_name)})
+                    return await client.post(f"{base_url}/api/chat", json={**payload, "model": model_name})
             except Exception as e:
                 log.error("chat: ollama unreachable for model %r: %s", model_name, e)
                 raise HTTPException(502, "Ollama unreachable")
