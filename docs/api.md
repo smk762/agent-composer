@@ -164,7 +164,7 @@ Errors: 400 for a bad request (retina's 400/422 detail relayed), 503 when `GUARD
 
 ### Voice (`routers/voice.py`)
 
-Proxies to argus-echo's Whisper and a registry of TTS engines (echo's XTTS, Miso) (`xtts`, `miso`, and `tts` for a custom `TTS_URL`). Qwen TTS is not one of them: it lives in argus-echo (`argus-echo-qwen`), which apps call directly. Synth requests take an `engine` field; the other routes take an `?engine=` query parameter. If you leave it out, the request uses `TTS_DEFAULT_ENGINE` and, on synth, falls back to `TTS_FALLBACK_ENGINE`. For clone input guidance, see argus-echo's `docs/voice-cloning.md`. Clone create, import, download and delete carry rag-chat's `ECHO_CLONE_TOKEN` to the engine (see `docs/configuration.md`): if the engine refuses it the route answers 502, and if the engine's URL is plain http to a host not in `ARGUS_PLAIN_HTTP_KEY_HOSTS` it answers 503 without calling the engine.
+Proxies to argus-echo's Whisper and a registry of TTS engines (echo's XTTS, Miso) (`xtts`, `miso`, and `tts` for a custom `TTS_URL`). Qwen TTS is not one of them: it lives in argus-echo (`argus-echo-qwen`), which apps call directly. Synth requests take an `engine` field; the other routes take an `?engine=` query parameter. If you leave it out, the request uses `TTS_DEFAULT_ENGINE` and, on synth, falls back to `TTS_FALLBACK_ENGINE`. For clone input guidance, see argus-echo's `docs/voice-cloning.md`. **Clones are shared, not per user:** any authenticated rag-chat user can list, use, download, replace and delete every clone on the engine, whoever made it. A clone is biometric data, so give rag-chat keys only to people trusted with all of them. Clone create, import, download and delete carry rag-chat's `ECHO_CLONE_TOKEN` to the engine (see `docs/configuration.md`): if the engine refuses it the route answers 502, and if the engine's URL is plain http to a host not in `ARGUS_PLAIN_HTTP_KEY_HOSTS` it answers 503 without calling the engine.
 
 | Method | Path | Auth | Notes |
 |---|---|---|---|
@@ -177,7 +177,7 @@ Proxies to argus-echo's Whisper and a registry of TTS engines (echo's XTTS, Miso
 | GET | `/api/voice/speakers` | auth | Built-in speakers |
 | POST | `/api/voice/analyze` | auth | multipart `audio` (one or more clips) → per-clip scores and a recommended subset |
 | POST | `/api/voice/clone` | auth | multipart `audio` (one or more), `voice_name`, `companion_id?`, `reference_text?`, `replace?`. Writes a clone (biometric data) into the engine's clone store; the `/ui/voice-clone` page sends the key saved at `/ui/api-keys`. An id the engine already lists is a 409 unless `replace=true`. `companion_id` is `[A-Za-z0-9_-]{1,64}`, else 400 (also on download/delete). At most `VOICE_MAX_CLIPS` clips of `VOICE_CLIP_MAX_BYTES` each (413) |
-| GET | `/api/voice/clones` | auth | Stored clones |
+| GET | `/api/voice/clones` | auth | Every stored clone, whoever made it |
 | POST | `/api/voice/clones/import` | auth | multipart `archive`, `voice_name?`, `companion_id?`. Writes into the engine's clone store. Composer forwards the archive unopened; argus-echo's engine validates and extracts its members. An archive over `VOICE_ARCHIVE_MAX_BYTES` is a 413. The `/ui/voice-clone` page sends the key saved at `/ui/api-keys`. |
 | GET | `/api/voice/clones/{companion_id}/download` | auth | Clone archive (biometric data). The `/ui/voice-clone` page fetches it with the saved key. |
 | DELETE | `/api/voice/clones/{companion_id}` | auth | Permanent. The `/ui/voice-clone` page sends the key saved at `/ui/api-keys`. |

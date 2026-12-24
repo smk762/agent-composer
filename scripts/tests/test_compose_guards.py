@@ -35,6 +35,14 @@ class ComposeGuardTests(unittest.TestCase):
         self._assert_required("S3_SECRET_ACCESS_KEY")
         self.assertNotIn("minioadmin", COMPOSE)
 
+    def test_rag_chat_trusts_forwarded_headers_only_from_its_own_network(self) -> None:
+        # The trusted range has to be the network's own, or https sign-in through cloudflared is a 403.
+        subnets = re.findall(r"^\s*- subnet: (\S+)$", COMPOSE, re.M)
+        self.assertEqual(len(subnets), 1, subnets)
+        self.assertRegex(subnets[0], r"^\$\{RAG_INTERNAL_SUBNET:-[0-9.]+/\d+\}$")
+        self.assertEqual(_env_values("FORWARDED_ALLOW_IPS"),
+                         [f"${{RAG_CHAT_FORWARDED_ALLOW_IPS:-127.0.0.1,{subnets[0]}}}"])
+
     def test_log_level_defaults_to_info(self) -> None:
         # DEBUG can log prompts and upstream payloads: an explicit opt-in, never the default.
         values = _env_values("LOG_LEVEL")
