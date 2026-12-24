@@ -36,8 +36,8 @@ for _ in $(seq 1 300); do
 done
 [[ -s "$tmp/url" ]] || { echo "serve.py did not start:" >&2; cat out/server.log >&2; exit 2; }
 
-# shellcheck disable=SC2086  # BOMBADIL_ARGS is a list of flags
 status=0
+# shellcheck disable=SC2086  # BOMBADIL_ARGS is a list of flags
 "$bombadil" browser test --headless --exit-on-violation --time-limit "${TIME_LIMIT:-60s}" \
   --output-path out/ui --output-path-overwrite ${BOMBADIL_ARGS:-} "$(cat "$tmp/url")" spec.ts || status=$?
 [[ "$status" -eq 0 ]] || exit "$status"
