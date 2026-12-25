@@ -75,6 +75,18 @@ class SectionTests(unittest.TestCase):
             with self.subTest(wrapped=wrapped):
                 self.assertEqual(release_notes.unwrap(wrapped), expected)
 
+    def test_rules_and_heading_underlines_keep_their_own_line(self) -> None:
+        # pack-agent-composer-3f8f753248: "Title\n---" became the paragraph "Title ---".
+        for wrapped, expected in (
+            ("Title\n---\nbody\nmore", "Title\n---\nbody more"),
+            ("Title\n===\nbody", "Title\n===\nbody"),
+            ("Title\n  -----  \nbody", "Title\n  -----  \nbody"),
+            ("text\n***\nafter\nit", "text\n***\nafter it"),
+            ("a wrapped\n--flag stays", "a wrapped --flag stays"),
+        ):
+            with self.subTest(wrapped=wrapped):
+                self.assertEqual(release_notes.unwrap(wrapped), expected)
+
     def _main(self, *argv: str) -> tuple[int, str]:
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):

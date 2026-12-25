@@ -46,7 +46,9 @@ DEVICE = os.getenv("INFINITY_DEVICE", "cuda")
 EXTRA_ARGS = [item for item in os.getenv("INFINITY_EXTRA_ARGS", "").split(" ") if item]
 CHILD_CMD = os.getenv("INFINITY_CHILD_CMD", "").strip()
 
-UPSTREAM = f"http://{CHILD_HOST}:{CHILD_PORT}"
+# An IPv6 literal (INFINITY_CHILD_HOST=::1) needs brackets in a URL.
+_CHILD_URL_HOST = f"[{CHILD_HOST}]" if ":" in CHILD_HOST and not CHILD_HOST.startswith("[") else CHILD_HOST
+UPSTREAM = f"http://{_CHILD_URL_HOST}:{CHILD_PORT}"
 HOP_BY_HOP_HEADERS = {
     "connection",
     "keep-alive",
