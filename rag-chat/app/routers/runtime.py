@@ -143,7 +143,9 @@ async def ollama_evict(req: RuntimeModelRequest):
 
 
 def _admin_headers() -> Dict[str, str]:
-    return {"Authorization": f"Bearer {ARGUS_ADMIN_TOKEN}"} if ARGUS_ADMIN_TOKEN else {}
+    if not ARGUS_ADMIN_TOKEN:
+        raise HTTPException(503, detail="ARGUS_ADMIN_TOKEN is unset; sidecar admin calls are disabled")
+    return {"Authorization": f"Bearer {ARGUS_ADMIN_TOKEN}"}
 
 
 async def _infinity_get(path: str, *, wake: bool = False) -> Dict[str, Any]:

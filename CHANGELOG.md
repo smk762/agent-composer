@@ -90,8 +90,10 @@ release's section is what its GitHub Release shows, so write for the person who 
   (`docs/api.md` lists what stays open).
 - **Breaking:** the sidecars' admin routes answer 503 until `ARGUS_ADMIN_TOKEN` is set, with no way to open them
   without a token (#96, #146).
-- **Breaking:** only users in `RAG_CHAT_ADMIN_USERS` may change ModernBERT's labels, which everyone shares. Empty means
-  nobody (#222).
+- **Breaking:** only users in `RAG_CHAT_ADMIN_USERS` may change ModernBERT's labels, which everyone shares, or call
+  sidecar admin POSTs (`/api/runtime/residents/{name}/admin/*`, `/api/runtime/infinity/{wake,evict}`) that forward
+  `ARGUS_ADMIN_TOKEN` (include `argus-iris` in `RAG_CHAT_ADMIN_USERS` when the GPU broker manages residents). Empty
+  means nobody (#222, #247).
 - **Breaking:** saving an image or video provider key needs `PROVIDER_ENCRYPTION_KEY`. Keys saved by 0.1.0 without it are
   effectively plain text: encrypt them with `python -m app.providers.reencrypt_keys --apply`, then replace them at the
   provider (#122).
