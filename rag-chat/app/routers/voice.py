@@ -48,6 +48,7 @@ from app.gpu_lease import GpuLeaseUnavailable, service_lease
 from app.uploads import read_upload
 from app.upstream_errors import upstream_error
 from app.config import (
+    ECHO_API_TOKEN,
     ECHO_CLONE_TOKEN,
     MAX_SENTENCE_PAUSE_MS,
     TTS_DEFAULT_ENGINE,
@@ -107,14 +108,26 @@ def _require_tts():
         raise HTTPException(503, detail="No TTS engine configured")
 
 
+def _token_refused(service: str) -> HTTPException:
+    """An engine's 401 as a 502: it is about rag-chat's token, not the caller's key.
+
+    Relayed as it is, the UI would ask a signed-in user to sign in again.
+    """
+    log.error("voice: %s refused rag-chat's token (ECHO_API_TOKEN or ECHO_CLONE_TOKEN: unset, not sent or wrong)", service)
+    return HTTPException(502, detail=f"{service} refused rag-chat's token")
+
+
 def _upstream_error(exc: httpx.HTTPError, service: str) -> HTTPException:
     """Map a failed sidecar call to a client-facing error instead of a bare 500.
 
-    An HTTP error response keeps its status and body (the sidecar's own message);
+    An HTTP error response keeps its status and body (the sidecar's own message),
+    except a 401 (``_token_refused``);
     a timeout is a 504 and any other transport failure a 503. Transport errors
     are logged here, not echoed: their text names internal hosts and ports.
     """
     if isinstance(exc, httpx.HTTPStatusError):
+        if exc.response.status_code == 401:
+            return _token_refused(service)
         return upstream_error(exc.response, service)
     log.warning("voice: %s request failed: %r", service, exc)
     if isinstance(exc, httpx.TimeoutException):
@@ -143,23 +156,29 @@ def _clone_auth(base: str) -> dict:
     return {"Authorization": f"Bearer {ECHO_CLONE_TOKEN}"}
 
 
-def _synth_auth(url: str, payload: dict) -> dict:
-    """The bearer header for a synthesis call that speaks in a stored clone's voice, else nothing.
+def _caller_auth(url: str, payload: Optional[dict] = None) -> dict:
+    """The bearer header for a synthesis, clip analysis or transcription call, or nothing.
 
-    An engine reads an owned clone only for its owner, and answers anyone else as if the clone were missing. Where the token can't go (plain http to a host nobody allowed) the call is
-    made without it: the engine still speaks in an unowned clone's voice, and refuses an owned one itself.
+    Speech in a stored clone's voice (``payload`` names one) carries ECHO_CLONE_TOKEN: an engine reads an owned clone
+    only for its owner, and takes that token as a caller's too. Everything else, and a clone when that token is
+    unset, carries ECHO_API_TOKEN, which echo requires off loopback. Where a token can't go (plain http to a host
+    nobody allowed) the call is made without it: an engine that needs one refuses the call itself.
     """
-    if not ECHO_CLONE_TOKEN or not payload.get("voice_clone_id"):
+    if ECHO_CLONE_TOKEN and (payload or {}).get("voice_clone_id"):
+        name, token = "ECHO_CLONE_TOKEN", ECHO_CLONE_TOKEN
+    else:
+        name, token = "ECHO_API_TOKEN", ECHO_API_TOKEN
+    if not token:
         return {}
     refused = _plaintext_host(url)
     if refused is not None:
         log.warning(
-            "voice: synthesis on %s is plain http, so rag-chat's ECHO_CLONE_TOKEN was not sent and the engine will "
-            "refuse an owned clone; use an https engine URL or list the host in ARGUS_PLAIN_HTTP_KEY_HOSTS",
-            refused,
+            "voice: %s is plain http, so rag-chat's %s was not sent and the engine may refuse the call; use an https "
+            "engine URL or list the host in ARGUS_PLAIN_HTTP_KEY_HOSTS",
+            refused, name,
         )
         return {}
-    return {"Authorization": f"Bearer {ECHO_CLONE_TOKEN}"}
+    return {"Authorization": f"Bearer {token}"}
 
 
 def _clone_upstream_error(exc: httpx.HTTPError) -> HTTPException:
@@ -454,7 +473,7 @@ async def _synthesise_paced(chain, base_payload: dict, sentences: list[str], gap
                 payload = {**extra, "text": sentence}
                 try:
                     r = await client.post(
-                        f"{engine_url}/synthesise", json=payload, headers=_synth_auth(engine_url, payload)
+                        f"{engine_url}/synthesise", json=payload, headers=_caller_auth(engine_url, payload)
                     )
                     r.raise_for_status()
                 except _UNREACHABLE as exc:
@@ -463,7 +482,7 @@ async def _synthesise_paced(chain, base_payload: dict, sentences: list[str], gap
                     log.warning("voice: paced engine=%s unreachable, trying next: %s", name, exc)
                     continue
                 except httpx.HTTPStatusError as exc:
-                    raise upstream_error(exc.response, f"TTS engine {name}")
+                    raise _upstream_error(exc, f"TTS engine {name}")
                 data = r.json()
                 url = data.get("audio_url")
                 if not url:
@@ -584,7 +603,9 @@ async def transcribe(
     t0 = time.monotonic()
     try:
         async with httpx.AsyncClient(timeout=VOICE_TIMEOUT) as client:
-            r = await client.post(f"{WHISPER_URL}/transcribe", files=files, params=params)
+            r = await client.post(
+                f"{WHISPER_URL}/transcribe", files=files, params=params, headers=_caller_auth(WHISPER_URL)
+            )
             r.raise_for_status()
     except httpx.HTTPError as exc:
         raise _upstream_error(exc, "Whisper STT")
@@ -642,7 +663,7 @@ async def synthesise(req: SynthesiseRequest):
             try:
                 async with httpx.AsyncClient(timeout=VOICE_TIMEOUT) as client:
                     # nosemgrep: request-url-outbound -- base URL is a configured engine's, looked up by name
-                    r = await client.post(f"{url}/synthesise", json=body, headers=_synth_auth(url, body))
+                    r = await client.post(f"{url}/synthesise", json=body, headers=_caller_auth(url, body))
                     r.raise_for_status()
             except _UNREACHABLE as exc:
                 last_exc = exc
@@ -650,7 +671,7 @@ async def synthesise(req: SynthesiseRequest):
                 log.warning("voice: synthesise engine=%s unreachable, trying next: %s", name, exc)
                 continue
             except httpx.HTTPStatusError as exc:
-                raise upstream_error(exc.response, f"TTS engine {name}")
+                raise _upstream_error(exc, f"TTS engine {name}")
             break
         else:
             raise _no_engine_error(last_exc, slots)
@@ -711,7 +732,7 @@ async def synthesise_stream(req: SynthesiseStreamRequest):
                     try:
                         async with httpx.AsyncClient(timeout=VOICE_TIMEOUT) as client:
                             r = await client.post(
-                                f"{url}/synthesise", json=payload, headers=_synth_auth(url, payload)
+                                f"{url}/synthesise", json=payload, headers=_caller_auth(url, payload)
                             )
                             r.raise_for_status()
                         resolved = (name, base, url, extra)
@@ -732,6 +753,8 @@ async def synthesise_stream(req: SynthesiseStreamRequest):
                         # The upstream body and exception text can name internal
                         # hosts: log them, send the client only the status.
                         status = exc.response.status_code
+                        if status == 401:  # rag-chat's token, not the caller's key
+                            status = _token_refused(f"TTS engine {name}").status_code
                         log.warning("voice: stream engine=%s HTTP %s: %s", name, status, exc.response.text[:500])
                         yield f"data: {json.dumps({'error': 'TTS engine error', 'status': status, 'chunk_index': i})}\n\n"
                         return
@@ -781,7 +804,7 @@ async def synthesise_pcm(req: SynthesiseRequest):
             url, body = slot
             try:
                 upstream_req = client.build_request(
-                    "POST", f"{url}/synthesise/stream", json=body, headers=_synth_auth(url, body)
+                    "POST", f"{url}/synthesise/stream", json=body, headers=_caller_auth(url, body)
                 )
                 upstream = await client.send(upstream_req, stream=True)
             except _UNREACHABLE as exc:
@@ -808,6 +831,8 @@ async def synthesise_pcm(req: SynthesiseRequest):
         if upstream.status_code != 200:
             body = await upstream.aread()
             await upstream.aclose()
+            if upstream.status_code == 401:
+                raise _token_refused(f"TTS engine {name}")
             detail = body.decode(errors="ignore") or "TTS stream error"
             raise HTTPException(upstream.status_code, detail=detail)
     except BaseException:
@@ -1029,7 +1054,7 @@ async def analyze_clips(
     try:
         async with httpx.AsyncClient(timeout=VOICE_TIMEOUT) as client:
             # nosemgrep: request-url-outbound -- base URL is a configured engine's, looked up by name
-            r = await client.post(f"{base}/analyze-clips", files=files)
+            r = await client.post(f"{base}/analyze-clips", files=files, headers=_caller_auth(base))
             r.raise_for_status()
     except httpx.HTTPError as exc:
         raise _upstream_error(exc, "TTS server")
