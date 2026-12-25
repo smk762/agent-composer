@@ -132,7 +132,7 @@ It prints the secret once (only the hash is stored). The key acts as `--user`.
 
 ### Media generation (`routers/generation.py`, `routers/media.py`, `routers/providers.py`)
 
-Image and video generation go through pluggable providers (`app/providers/`: `openai`, `stability`, `replicate`, `together`, `comfyui`). Each user configures their own provider API keys. Keys are encrypted at rest with `PROVIDER_ENCRYPTION_KEY`; without it, saving or updating a key is a 503 (never stored as base64). Keys stored as base64 by older versions stay readable; re-save them once the key is set to encrypt them (see [configuration.md](configuration.md#security-relevant)).
+Image and video generation go through pluggable providers (`app/providers/`: `openai`, `stability`, `replicate`, `together`, `comfyui`). Each user configures their own provider API keys. Keys are encrypted at rest with `PROVIDER_ENCRYPTION_KEY`; without it, saving or updating a key is a 503 (never stored as base64). Keys stored as base64 by older versions are not used until they are encrypted (`reencrypt_keys --apply`) or saved again (see [configuration.md](configuration.md#security-relevant)).
 
 | Method | Path | Auth | Key fields |
 |---|---|---|---|

@@ -18,9 +18,10 @@ Fails closed: with no PROVIDER_ENCRYPTION_KEY a key is refused, never stored
 as reversible base64. A key that is set but can't be used (``cryptography``
 missing) is an error, never a silent downgrade.
 
-Reading still accepts values written by older versions (un-prefixed base64, or
-``plain:``-prefixed base64 from the retired ALLOW_PLAINTEXT_PROVIDER_KEYS opt-in),
-so existing deployments keep working; re-save those keys to encrypt them.
+Base64 values written by older versions (un-prefixed, or ``plain:``-prefixed from the
+retired ALLOW_PLAINTEXT_PROVIDER_KEYS opt-in) are not encrypted, so they are not used:
+``decrypt_value`` refuses them. Only ``reencrypt_keys`` reads them (``read_unencrypted``),
+to encrypt them; startup logs how many are left.
 """
 
 import base64
@@ -50,17 +51,10 @@ _FERNET = None  # the legacy (static-salt) Fernet, cached for _FERNET_FOR
 _FERNET_FOR: Optional[str] = None
 _V2_FERNETS: "OrderedDict[tuple[str, bytes], object]" = OrderedDict()  # (passphrase, salt) -> Fernet
 _V2_LOCK = threading.Lock()
-_warned: set[str] = set()
 
 
 class ProviderKeyEncryptionError(RuntimeError):
     """A provider key can't be stored (or read) encrypted, and plaintext isn't allowed."""
-
-
-def _warn_once(key: str, msg: str) -> None:
-    if key not in _warned:
-        _warned.add(key)
-        log.warning(msg)
 
 
 def _passphrase() -> str:
@@ -122,7 +116,7 @@ def check_provider_encryption() -> None:
         return
     log.error(
         "PROVIDER_ENCRYPTION_KEY is not set: saving a provider API key will be refused. Set it to "
-        "enable provider keys. Keys already stored stay readable."
+        "enable provider keys."
     )
 
 
@@ -168,9 +162,14 @@ def _decrypt_v2(token: str) -> Optional[str]:
         return None
 
 
-def _b64_text(value: str) -> Optional[str]:
-    """Decode a ``plain:``/legacy base64 value; None when it doesn't decode (never the raw
-    stored value, which would be sent upstream as if it were the key)."""
+def is_unencrypted(token: Optional[str]) -> bool:
+    """Whether a stored value is base64 from an older version: readable by anyone who has the database."""
+    return bool(token) and not token.startswith((V2_PREFIX, _FERNET_PREFIX))
+
+
+def read_unencrypted(value: str) -> Optional[str]:
+    """Decode a ``plain:``/legacy base64 value, for ``reencrypt_keys`` only; None when it doesn't
+    decode (never the raw stored value, which would be encrypted as if it were the key)."""
     if value.startswith(PLAIN_PREFIX):
         value = value[len(PLAIN_PREFIX):]
     if not value or not _URLSAFE_B64_RE.fullmatch(value):
@@ -187,27 +186,21 @@ def _b64_text(value: str) -> Optional[str]:
 
 
 def decrypt_value(token: str) -> Optional[str]:
-    """Decrypt a previously encrypted token back to plaintext."""
+    """Decrypt a previously encrypted token back to plaintext; None for one that isn't encrypted."""
     if not token:
+        return None
+    if is_unencrypted(token):
+        log.error("A stored provider API key is not encrypted, so it is not used: run "
+                  "`python -m app.providers.reencrypt_keys --apply`, or save the key again")
         return None
     if token.startswith(V2_PREFIX):
         return _decrypt_v2(token)
-    if token.startswith(PLAIN_PREFIX):
-        _warn_once("plain-read", "a provider API key is stored unencrypted; re-save it once "
-                   "PROVIDER_ENCRYPTION_KEY is set")
-        return _b64_text(token[len(PLAIN_PREFIX):])
-    if token.startswith(_FERNET_PREFIX):  # written before v2: the static salt
-        f = _get_fernet()
-        if f is None:
-            log.error("A provider API key is encrypted but PROVIDER_ENCRYPTION_KEY is not set")
-            return None
-        try:
-            return f.decrypt(token.encode()).decode()
-        except Exception:
-            log.error("Failed to decrypt provider API key (wrong PROVIDER_ENCRYPTION_KEY?)")
-            return None
-    # Written before storage failed closed: un-prefixed base64. Still read, so existing
-    # deployments keep working; re-saving the key encrypts it.
-    _warn_once("legacy-read", "a provider API key is stored in the old unencrypted format; "
-               "re-save it to encrypt it")
-    return _b64_text(token)
+    f = _get_fernet()  # written before v2: the static salt
+    if f is None:
+        log.error("A provider API key is encrypted but PROVIDER_ENCRYPTION_KEY is not set")
+        return None
+    try:
+        return f.decrypt(token.encode()).decode()
+    except Exception:
+        log.error("Failed to decrypt provider API key (wrong PROVIDER_ENCRYPTION_KEY?)")
+        return None

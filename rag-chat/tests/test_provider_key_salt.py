@@ -1,6 +1,7 @@
 """Provider keys get a per-record PBKDF2 salt (v2); keys written under the old static salt
 stay readable and can be rewritten (pack-agent-composer-7610076aaa). No network."""
 
+import asyncio
 import base64
 import os
 import unittest
@@ -95,6 +96,7 @@ class ReencryptTests(_Fresh, unittest.IsolatedAsyncioTestCase):
         self.rows = {
             "legacy": _legacy_token("sk-legacy"),
             "plain": "plain:" + base64.urlsafe_b64encode(b"sk-plain").decode(),
+            "base64": base64.urlsafe_b64encode(b"sk-base64").decode(),
             "current": encrypt_value("sk-current"),
             "unreadable": _legacy_token("sk-other", passphrase="someone else's passphrase"),
         }
@@ -117,18 +119,49 @@ class ReencryptTests(_Fresh, unittest.IsolatedAsyncioTestCase):
 
         async with self.Session() as db:
             c = await reencrypt(db, apply=False)
-        self.assertEqual((c.rewritten, c.current, c.unreadable), (2, 1, 1))
+        self.assertEqual((c.rewritten, c.current, c.unreadable), (3, 1, 1))
         stored = await self._stored()
         self.assertEqual({k: stored[k] for k in self.rows}, self.rows)
+
+    async def test_startup_says_how_many_keys_are_unencrypted(self) -> None:
+        from app.providers.reencrypt_keys import reencrypt, report_unencrypted_keys
+
+        async with self.Session() as db:
+            with self.assertLogs("rag-chat.crypto", level="ERROR") as logged:
+                self.assertEqual(await report_unencrypted_keys(db), 2)
+            self.assertIn("2 stored provider API key(s) are not encrypted", logged.output[0])
+            await reencrypt(db, apply=True)
+            with self.assertNoLogs("rag-chat.crypto", level="ERROR"):
+                self.assertEqual(await report_unencrypted_keys(db), 0)
+
+    async def test_startup_runs_the_check_and_survives_a_database_that_is_down(self) -> None:
+        from app import main, retrieval
+
+        async def embedder_ok(**kw):
+            return {}
+
+        def down():
+            raise OSError("no database")
+
+        for session, said in ((self.Session, "2 stored provider API key(s)"), (down, "check skipped")):
+            with mock.patch.object(main, "SessionLocal", session), \
+                    mock.patch.object(retrieval, "embedder_status", embedder_ok), \
+                    self.assertLogs("rag-chat", level="WARNING") as logged:
+                async with main.lifespan(main.app):
+                    for _ in range(200):
+                        if any(said in line for line in logged.output):
+                            break
+                        await asyncio.sleep(0.01)
+            self.assertIn(said, "\n".join(logged.output))
 
     async def test_apply_rewrites_old_rows_as_v2_and_leaves_unreadable_ones(self) -> None:
         from app.providers.reencrypt_keys import reencrypt
 
         async with self.Session() as db:
             c = await reencrypt(db, apply=True)
-        self.assertEqual((c.rewritten, c.current, c.unreadable), (2, 1, 1))
+        self.assertEqual((c.rewritten, c.current, c.unreadable), (3, 1, 1))
         stored = await self._stored()
-        for name, plaintext in (("legacy", "sk-legacy"), ("plain", "sk-plain")):
+        for name, plaintext in (("legacy", "sk-legacy"), ("plain", "sk-plain"), ("base64", "sk-base64")):
             self.assertTrue(stored[name].startswith("v2:"), name)
             self.assertEqual(decrypt_value(stored[name]), plaintext)
         self.assertEqual(stored["current"], self.rows["current"])
