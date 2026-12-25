@@ -15,10 +15,12 @@ prometheus-client==0.27.0
 # aggressively, so pin the 0.x line until we've validated upgrades.
 tree-sitter==0.25.2
 tree-sitter-language-pack==0.13.0
-# BM25 sparse vectors for hybrid retrieval (HYBRID_SPARSE=1). 0.6.x is the first line that installs
-# from wheels alone on Python 3.13: 0.5.1 needs mmh3<5, whose last release (4.1.0) has no 3.13 wheel
-# and so wants a C compiler. Its Qdrant/bm25 vectors match 0.5.1's and 0.4.2's.
-fastembed==0.6.1
+# BM25 sparse vectors for hybrid retrieval (HYBRID_SPARSE=1). 0.10.0 allows pillow 13 (0.6.1 capped it
+# below 12); its Qdrant/bm25 vectors match 0.6.1's, 0.5.1's and 0.4.2's.
+fastembed==0.10.0
+# Only fastembed needs it (rag-ingest decodes no images). Pinned to the first release with the fixes for
+# CVE-2026-112390, CVE-2026-96638 and the other 2026 decoder advisories.
+pillow==13.0.0
 # argus-iris GPU leases around Ollama calls (app/gpu_lease.py): the broker client
 # (argus_cortex.gpu_broker, httpx) and gpu-tenant.yaml loading (PyYAML).
 argus-cortex[remote,yaml]==0.20.0
