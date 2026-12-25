@@ -461,8 +461,12 @@ class RepairEndpointTests(unittest.TestCase):
 
     def test_failed_git_ops_is_a_failed_job_and_leaves_the_pack_open(self) -> None:
         # pack-agent-composer-e8629cb9dd
-        for failing, resolved, status in (("push", False, "failed"), ("commit", False, "failed"), ("", True, "completed")):
-            with self.subTest(failing=failing):
+        for failing, timed_out, resolved, status in (
+            ("push", False, False, "failed"), ("commit", False, False, "failed"),
+            ("push", True, False, "failed"), ("commit", True, False, "failed"), ("branch", True, False, "failed"),
+            ("", False, True, "completed"),
+        ):
+            with self.subTest(failing=failing, timed_out=timed_out):
                 posts: list[str] = []
 
                 def handler(request: httpx.Request) -> httpx.Response:
@@ -471,6 +475,8 @@ class RepairEndpointTests(unittest.TestCase):
                         return _ok_handler(request)
                     posts.append(path)
                     if failing and path.endswith(f"/audit/git/{failing}"):
+                        if timed_out:
+                            raise httpx.ReadTimeout("", request=request)  # httpx gives a timeout no message
                         return httpx.Response(500, text="no")
                     return httpx.Response(200, json={"branch": "repair/x", "sha": "abc123", "pushed": True})
 

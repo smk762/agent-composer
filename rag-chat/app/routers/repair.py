@@ -642,8 +642,10 @@ async def _run_git_ops(
                     error_parts.append(f"push failed ({r.status_code}): {r.text[:200]}")
 
     except Exception as exc:
-        log.warning("Git ops failed for job %s: %s", job_id, exc)
-        error_parts.append(str(exc)[:300])
+        # Name the type: a timeout has no message, and an empty git_error reads as success.
+        reason = f"{type(exc).__name__}: {exc}"[:300]
+        log.warning("Git ops failed for job %s: %s", job_id, reason)
+        error_parts.append(reason)
 
     git_error = "; ".join(error_parts)
     return branch, commit_sha, push_url, git_error
