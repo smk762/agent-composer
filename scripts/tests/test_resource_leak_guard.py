@@ -78,11 +78,12 @@ def _stmt_lists(node: ast.AST):
 
 
 def _is_trivial_assign(stmt: ast.AST) -> bool:
-    """True for a simple local assignment to a constant/name/empty container that cannot raise."""
+    """True for a simple local assignment to a constant or an empty container, which cannot raise.
+    A name can: reading one that is unbound is a NameError."""
     if not isinstance(stmt, ast.Assign) or any(not isinstance(t, ast.Name) for t in stmt.targets):
         return False
     val = stmt.value
-    if isinstance(val, (ast.Constant, ast.Name)):
+    if isinstance(val, ast.Constant):
         return True
     if isinstance(val, (ast.List, ast.Tuple, ast.Set)) and not val.elts:
         return True
@@ -317,6 +318,22 @@ class ResourceLeakGuardTests(unittest.TestCase):
                 found = violations(f"import httpx\n\ndef f(xs):\n    {line}\n    return 1\n")
                 self.assertEqual({v.split("bound to '")[1].split("'")[0] for v in found}, names, found)
         self.assertEqual(violations("import httpx\n\ndef f(xs):\n    a, b = *xs, 1\n    return a\n"), [])
+
+    def test_a_name_read_between_open_and_try_can_raise(self) -> None:
+        # pack-agent-composer-454a75194c: an unbound name raises NameError, and the finally never runs.
+        source = (
+            "import httpx\n\ndef f(u):\n"
+            "    c = httpx.Client()\n"
+            "    x = {value}\n"
+            "    try:\n"
+            "        return c.get(u)\n"
+            "    finally:\n"
+            "        c.close()\n"
+        )
+        self.assertEqual(len(violations(source.format(value="maybe_unbound"))), 1)
+        for value in ("None", "[]", "{}"):
+            with self.subTest(value=value):
+                self.assertEqual(violations(source.replace("{value}", value)), [])
 
     # pack-agent-composer-57f194042d
     def test_a_close_on_only_some_paths_does_not_count(self) -> None:

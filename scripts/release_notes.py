@@ -12,6 +12,8 @@ import sys
 from pathlib import Path
 
 CHANGELOG = Path(__file__).resolve().parents[1] / "CHANGELOG.md"
+# A setext heading underline (=== or ---) or a thematic break: a line of its own, never joined to its neighbours.
+RULE = re.compile(r"[ ]{0,3}(=+|-+|\*{3,}|_{3,})\s*$")
 
 
 def section(changelog: str, version: str) -> str:
@@ -53,7 +55,9 @@ def unwrap(markdown: str) -> str:
             fence_len = len(fence_match.group(1))
             lines.append(line)
             continue
-        starts_block = not line.strip() or re.match(r"\s*([-*+]|\d+\.|#+|>|\|)(\s|$)", line)
+        starts_block = (
+            not line.strip() or RULE.match(line) or re.match(r"\s*([-*+]|\d+\.|#+|>|\|)(\s|$)", line)
+        )
         prev = lines[-1] if lines else ""
         # Preserve explicit CommonMark hard line breaks (two+ trailing spaces or an unescaped trailing \).
         hard_break = prev.endswith("  ") or (
@@ -63,6 +67,7 @@ def unwrap(markdown: str) -> str:
         after_text = (
             bool(prev.strip())
             and not prev_was_fence
+            and not RULE.match(prev)
             and not re.match(r"#+\s|\s*\|", prev)
             and not hard_break
         )

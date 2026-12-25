@@ -212,6 +212,28 @@ def _synth_error(exc: httpx.HTTPStatusError, name: str, url: str, payload: dict)
     return withheld or _upstream_error(exc, f"TTS engine {name}")
 
 
+def warn_unsent_echo_tokens() -> None:
+    """Called at startup: name each configured engine that won't be sent rag-chat's echo tokens.
+
+    Its URL is plain http to a host missing from ARGUS_PLAIN_HTTP_KEY_HOSTS, so its clone routes answer 503 and an
+    engine that needs a token refuses speech and transcription. Not a startup failure: an engine without tokens works.
+    """
+    if not (ECHO_CLONE_TOKEN or ECHO_API_TOKEN):
+        return
+    for name, url in {"whisper": WHISPER_URL, **TTS_ENGINES}.items():
+        try:
+            refused = _plaintext_host(url) if url else None
+        except ValueError:  # an unclosed IPv6 bracket, say: that engine fails when called, not the whole startup
+            log.warning("voice: the URL configured for %s is malformed", name)
+            continue
+        if refused is not None:
+            log.warning(
+                "voice: %s (%s) is plain http and not in ARGUS_PLAIN_HTTP_KEY_HOSTS, so rag-chat's echo tokens won't "
+                "be sent to it. Use an https URL, or list the host if you trust the network: the tokens then travel "
+                "in cleartext", name, refused,
+            )
+
+
 def _clone_upstream_error(exc: httpx.HTTPError) -> HTTPException:
     """``_upstream_error`` for a clone route, except the engine's 401.
 

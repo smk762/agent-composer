@@ -14,6 +14,7 @@ import json
 import logging
 import secrets
 import threading
+import weakref
 from typing import Any
 
 from argus_cortex.timestamps import utc_now_iso
@@ -51,6 +52,17 @@ _jobs_lock = threading.Lock()
 _MAX_JOBS = 200
 _FINISHED = ("completed", "failed")
 _tasks: set[asyncio.Task] = set()  # strong refs so running jobs aren't garbage-collected
+
+
+# One lock per repo name, held while a job writes to its checkout. In-process: rag-chat runs one worker.
+_checkout_locks: "weakref.WeakValueDictionary[str, asyncio.Lock]" = weakref.WeakValueDictionary()
+
+
+def _checkout_lock(repo: str) -> asyncio.Lock:
+    lock = _checkout_locks.get(repo)
+    if lock is None:
+        lock = _checkout_locks[repo] = asyncio.Lock()
+    return lock
 
 
 def _store_job(result: RepairResult, owner: str = "") -> bool:
@@ -110,7 +122,10 @@ async def run_repair(
     # The server sends requests (the patch, the audit token) to these client-supplied URLs:
     # only admins (RAG_CHAT_ADMIN_USERS) may supply client audit URLs (pack-agent-composer-d00da62142),
     # and only configured or allow-listed audit API origins are accepted (issue #28).
-    if request.audit_api_url or request.audit_api_base:
+    # An apply or git ops writes to the server's checkouts and commits with its audit token, so those
+    # need an admin too (pack-agent-composer-2fe954ccc8).
+    writes = request.apply or (request.git_ops is not None and request.git_ops.enabled)
+    if request.audit_api_url or request.audit_api_base or writes:
         await require_admin(auth)
     for field, value in (("audit_api_url", request.audit_api_url), ("audit_api_base", request.audit_api_base)):
         if value:
@@ -123,8 +138,7 @@ async def run_repair(
 
     # With no audit API nothing is validated, so nothing may be written: an apply (or git ops,
     # which follow one) would land an unchecked patch.
-    if (request.apply or (request.git_ops is not None and request.git_ops.enabled)) \
-            and not (request.audit_api_url or AUDIT_API_URL):
+    if writes and not (request.audit_api_url or AUDIT_API_URL):
         raise HTTPException(
             status_code=422,
             detail="apply and git_ops need an audit API to validate the patch: set AUDIT_API_URL or send audit_api_url.",
@@ -272,36 +286,39 @@ async def run_repair(
             # Apply in-place if requested
             applied = False
             repo_path = None
-            if request.apply and request.mode == "auto_fix" and accepted_patch:
-                try:
-                    repo_path = await _resolve_repo_path(repo)
-                    if repo_path:
-                        # git apply runs as a subprocess: keep it off the event loop.
-                        await asyncio.to_thread(apply_inplace, repo_path, accepted_patch)
-                        applied = True
-                    else:
-                        error_msg = f"Patch generated but not applied: no local checkout for {repo!r}"
-                        if not ECOSYSTEM_CONFIG_PATH:
-                            error_msg += " (ECOSYSTEM_CONFIG_PATH is not set)"
-                except Exception as exc:
-                    log.warning("apply_inplace failed: %s", exc)
-                    error_msg = f"Patch generated but apply failed: {exc}"
-            elif request.apply and request.mode == "auto_fix" and final_patch:
-                error_msg = "No patch passed validation; nothing was applied."
-
-            # Git operations after successful apply
             branch = ""
             commit_sha = ""
             push_url = ""
             git_error = ""
-            if applied and request.git_ops and request.git_ops.enabled:
-                branch, commit_sha, push_url, git_error = await _run_git_ops(
-                    job_id=job_id,
-                    final_patch=final_patch,
-                    git_ops=request.git_ops,
-                    repo=repo,
-                    audit_api_url=effective_audit_url,
-                )
+            if request.apply and request.mode == "auto_fix" and accepted_patch:
+                # One job at a time per checkout, from the apply to the push: a commit lands on whatever
+                # branch is checked out, so another job's branch must not get in between.
+                async with _checkout_lock(repo):
+                    try:
+                        repo_path = await _resolve_repo_path(repo)
+                        if repo_path:
+                            # git apply runs as a subprocess: keep it off the event loop.
+                            await asyncio.to_thread(apply_inplace, repo_path, accepted_patch)
+                            applied = True
+                        else:
+                            error_msg = f"Patch generated but not applied: no local checkout for {repo!r}"
+                            if not ECOSYSTEM_CONFIG_PATH:
+                                error_msg += " (ECOSYSTEM_CONFIG_PATH is not set)"
+                    except Exception as exc:
+                        log.warning("apply_inplace failed: %s", exc)
+                        error_msg = f"Patch generated but apply failed: {exc}"
+
+                    # Git operations after successful apply
+                    if applied and request.git_ops and request.git_ops.enabled:
+                        branch, commit_sha, push_url, git_error = await _run_git_ops(
+                            job_id=job_id,
+                            final_patch=final_patch,
+                            git_ops=request.git_ops,
+                            repo=repo,
+                            audit_api_url=effective_audit_url,
+                        )
+            elif request.apply and request.mode == "auto_fix" and final_patch:
+                error_msg = "No patch passed validation; nothing was applied."
 
             # Tell the audit API the pack is resolved — only after a clean, applied
             # auto_fix (``applied`` implies the applied patch itself passed validation).
@@ -312,6 +329,7 @@ async def run_repair(
                 and pack_ctx is not None
                 and pack_ctx.ok
                 and applied
+                and not git_error  # an uncommitted or unpushed fix isn't delivered yet
             ):
                 status_err = await report_pack_status(
                     request.pack_id,
@@ -328,9 +346,10 @@ async def run_repair(
                 if status_err:
                     log.info("Repair %s: pack status callback skipped: %s", job_id, status_err)
 
-            # An apply was asked for and nothing was applied: the job failed at its task, whatever
-            # else it produced. "completed" would read as success to anything keying on status.
-            status = "failed" if (request.apply and request.mode == "auto_fix" and not applied) else "completed"
+            # An apply was asked for and nothing was applied, or its git ops failed: the job failed at its
+            # task, whatever else it produced. "completed" would read as success to anything keying on status.
+            not_applied = request.apply and request.mode == "auto_fix" and not applied
+            status = "failed" if (not_applied or git_error) else "completed"
             _update_job(
                 job_id,
                 status=status,
@@ -585,8 +604,11 @@ async def _run_git_ops(
                     error_parts.append("commit response unreadable: expected a JSON object")
                 elif r.status_code == 200:
                     commit_sha = str(data.get("sha") or "")
-                    if data.get("skipped"):
-                        log.info("Git ops: nothing to commit for job %s", job_id)
+                    if data.get("skipped") or not commit_sha:
+                        # The patch was just applied, so an empty commit means it was left behind (the audit
+                        # server doesn't stage secret-like paths): not delivered, and there is nothing to push.
+                        log.warning("Git ops: the audit server reported no commit for job %s", job_id)
+                        error_parts.append("commit skipped: the audit server reported no commit")
                     else:
                         log.info(
                             "Git ops: committed %s (%d files) for job %s",
@@ -623,8 +645,10 @@ async def _run_git_ops(
                     error_parts.append(f"push failed ({r.status_code}): {r.text[:200]}")
 
     except Exception as exc:
-        log.warning("Git ops failed for job %s: %s", job_id, exc)
-        error_parts.append(str(exc)[:300])
+        # Name the type: a timeout has no message, and an empty git_error reads as success.
+        reason = f"{type(exc).__name__}: {exc}"[:300]
+        log.warning("Git ops failed for job %s: %s", job_id, reason)
+        error_parts.append(reason)
 
     git_error = "; ".join(error_parts)
     return branch, commit_sha, push_url, git_error

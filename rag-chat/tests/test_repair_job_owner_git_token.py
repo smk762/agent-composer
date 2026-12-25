@@ -143,7 +143,7 @@ class GitOpsNeedTokenUpFrontTests(unittest.TestCase):
         app = FastAPI()
         app.include_router(repair_router.router)
         app.dependency_overrides[get_db] = no_db
-        app.dependency_overrides[require_user] = lambda: AuthContext(user_id="u", via="apikey")
+        app.dependency_overrides[require_user] = lambda: AuthContext(user_id="u", via="dev")
         with patch.object(repair_router, "AUDIT_API_TOKEN", ""), \
                 patch.object(repair_router, "AUDIT_API_URL", "http://audit"):
             r = TestClient(app).post("/api/repair/run", json={

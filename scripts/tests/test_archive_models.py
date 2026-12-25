@@ -460,6 +460,88 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("timed out", err.getvalue())
 
+    def test_a_library_download_that_hangs_is_ended(self) -> None:
+        # pack-agent-composer-8b15600821: snapshot_download ran in process with no deadline.
+        # A stand-in huggingface_hub that never returns, found through PYTHONPATH like the real one.
+        import os
+        import sys
+        import tempfile
+        import threading
+        from contextlib import redirect_stderr, redirect_stdout
+        from io import StringIO
+        from unittest import mock
+
+        model = archive_models.load_catalog()[0]
+        err = StringIO()
+        codes: list[int] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            lib = Path(tmp) / "lib"
+            lib.mkdir()
+            (lib / "huggingface_hub.py").write_text(
+                "import threading\ndef snapshot_download(**kwargs):\n    threading.Event().wait(20)\n", encoding="utf-8"
+            )
+            dest = Path(tmp) / "dest"
+
+            def run() -> None:
+                codes.append(archive_models.archive_models([model], dest, dry_run=False))
+
+            with mock.patch.object(archive_models, "downloader", lambda: "huggingface_hub"), \
+                    mock.patch.object(archive_models, "_revision", lambda repo: None), \
+                    mock.patch.object(archive_models, "DOWNLOAD_TIMEOUT_S", 1), \
+                    mock.patch.dict(os.environ, {"PYTHONPATH": str(lib)}), \
+                    mock.patch.object(sys, "path", [str(lib), *sys.path]), \
+                    redirect_stdout(StringIO()), redirect_stderr(err):
+                worker = threading.Thread(target=run, daemon=True)
+                worker.start()
+                worker.join(10)
+                hung = worker.is_alive()
+                if hung:
+                    worker.join()
+            sys.modules.pop("huggingface_hub", None)
+        self.assertFalse(hung, "the download outlived its deadline")
+        self.assertEqual(codes, [1])
+        self.assertIn("timed out", err.getvalue())
+
+    def test_a_library_download_passes_repo_folder_and_revision(self) -> None:
+        import json
+        import os
+        import tempfile
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "huggingface_hub.py").write_text(
+                "import json, os\ndef snapshot_download(**kwargs):\n"
+                "    open(os.path.join(kwargs['local_dir'], 'seen.json'), 'w').write(json.dumps(kwargs))\n",
+                encoding="utf-8",
+            )
+            with mock.patch.object(archive_models, "downloader", lambda: "huggingface_hub"), \
+                    mock.patch.dict(os.environ, {"PYTHONPATH": tmp}):
+                for revision in ("deadbeef", None):
+                    folder = Path(tmp) / f"out-{revision}"
+                    self.assertEqual(archive_models._download("org/name", folder, revision), "huggingface_hub")
+                    seen = json.loads((folder / "seen.json").read_text(encoding="utf-8"))
+                    self.assertEqual(seen, {"repo_id": "org/name", "local_dir": str(folder), "revision": revision})
+
+    def test_a_library_download_ignores_modules_in_the_current_directory(self) -> None:
+        # The user may run this from a downloaded model's folder: a huggingface_hub.py there must not run.
+        import os
+        import tempfile
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = "def snapshot_download(**kwargs):\n    open({!r}, 'w').close()\n"
+            for name in ("lib", "cwd"):
+                (Path(tmp) / name).mkdir()
+                (Path(tmp) / name / "huggingface_hub.py").write_text(
+                    marker.format(str(Path(tmp) / f"ran-{name}")), encoding="utf-8"
+                )
+            self.addCleanup(os.chdir, os.getcwd())
+            os.chdir(Path(tmp) / "cwd")
+            with mock.patch.object(archive_models, "downloader", lambda: "huggingface_hub"), \
+                    mock.patch.dict(os.environ, {"PYTHONPATH": str(Path(tmp) / "lib")}):
+                archive_models._download("org/name", Path(tmp) / "out")
+            self.assertEqual(sorted(p.name for p in Path(tmp).glob("ran-*")), ["ran-lib"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -21,6 +21,7 @@ async def lifespan(app: FastAPI):
 
     refuse_dev_bypass_on_lan_bind()
     auth.warn_if_dev_bypass()
+    voice.warn_unsent_echo_tokens()
     # Raises if PROVIDER_ENCRYPTION_KEY is set but unusable; logs if provider keys can't be saved.
     check_provider_encryption()
 
