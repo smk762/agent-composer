@@ -15,7 +15,7 @@ from app.db import get_db
 from app.models.orm import ProviderConfig
 from app.models.schemas import AuthContext, ProviderConfigCreate, ProviderConfigOut, ProviderInfo
 from app.providers._crypto import ProviderKeyEncryptionError, encrypt_value
-from app.providers.registry import ProviderRegistry, _PROVIDER_CLASSES
+from app.providers.registry import ProviderRegistry, _PROVIDER_CLASSES, endpoint_settings, provider_kwargs
 
 log = logging.getLogger("rag-chat.providers")
 
@@ -68,6 +68,11 @@ async def configure_provider(
     """Store (or update) API key and settings for a provider."""
     if provider_name not in _PROVIDER_CLASSES:
         raise HTTPException(400, f"Unknown provider: {provider_name}")
+    refused = endpoint_settings(body.settings or {})
+    if refused:
+        raise HTTPException(
+            422, f"settings can't choose where a provider connects ({', '.join(refused)}); the server's config does"
+        )
 
     stmt = (
         select(ProviderConfig)
@@ -147,9 +152,8 @@ async def test_provider(
         settings = json.loads(pc.settings_json) if pc.settings_json else {}
         if not isinstance(settings, dict):
             raise ValueError("settings must be a JSON object")
-        settings.pop("api_key", None)  # reserved: passed explicitly below
         cls = _PROVIDER_CLASSES[provider_name]
-        instance = cls(api_key=api_key, **settings)
+        instance = cls(api_key=api_key, **provider_kwargs(provider_name, settings))
     except Exception as e:
         log.warning("provider %s: stored settings are invalid: %s", provider_name, e)
         return {"ok": False, "error": "Stored provider settings are invalid; re-save them"}

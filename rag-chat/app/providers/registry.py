@@ -2,6 +2,7 @@
 
 import json
 import logging
+import re
 from typing import Dict, List, Optional, Type
 
 from sqlalchemy import select
@@ -19,6 +20,27 @@ _PROVIDER_CLASSES: Dict[str, Type[BaseProvider]] = {}
 def register_provider(name: str, cls: Type[BaseProvider]):
     """Register a provider class by name so the registry can instantiate it."""
     _PROVIDER_CLASSES[name] = cls
+
+
+# Where a provider connects is the operator's choice (COMFYUI_URL): a user's stored settings must not point
+# rag-chat's own requests at another host (SSRF, pack-agent-composer-e62560e664).
+_ENDPOINT_SETTING = re.compile(r"(^|_)(url|uri|host|hostname|port|endpoint|proxy)(_|$)", re.IGNORECASE)
+
+
+def endpoint_settings(settings: dict) -> List[str]:
+    """The keys of *settings* that would choose where the provider connects."""
+    return sorted(k for k in settings if _ENDPOINT_SETTING.search(k))
+
+
+def provider_kwargs(provider_name: str, settings: dict) -> dict:
+    """The stored *settings* a provider's constructor may be given.
+
+    The key comes from the encrypted column only: a stored "api_key" would also collide with the explicit
+    argument (TypeError) and lock the provider out. Endpoints come from the server's config only."""
+    refused = {k for k in ("api_key",) if k in settings} | set(endpoint_settings(settings))
+    if refused:
+        log.warning("Ignoring %s in settings_json for provider %s", sorted(refused), provider_name)
+    return {k: v for k, v in settings.items() if k not in refused}
 
 
 class ProviderRegistry:
@@ -80,13 +102,9 @@ class ProviderRegistry:
 
             api_key = decrypt_value(pc.encrypted_api_key) if pc.encrypted_api_key else None
             settings = json.loads(pc.settings_json) if pc.settings_json else {}
-            # The key comes from the encrypted column only; a stored "api_key" setting would
-            # also collide with the explicit argument (TypeError) and lock the provider out.
-            if isinstance(settings, dict) and settings.pop("api_key", None) is not None:
-                log.warning("Ignoring 'api_key' in settings_json for provider %s", pc.provider_name)
-            elif not isinstance(settings, dict):
+            if not isinstance(settings, dict):
                 settings = {}
-            instance = cls(api_key=api_key, **settings)
+            instance = cls(api_key=api_key, **provider_kwargs(pc.provider_name, settings))
             return instance
 
         available = [n for n, c in _PROVIDER_CLASSES.items() if c.__new__(c).supports(capability)]

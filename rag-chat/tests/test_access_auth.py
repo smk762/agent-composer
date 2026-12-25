@@ -49,6 +49,10 @@ class AccessAuthTest(unittest.TestCase):
         async def me(ctx=Depends(auth.require_user)):
             return {"user": ctx.user_id, "via": ctx.via}
 
+        @app.post("/me")
+        async def change_me(ctx=Depends(auth.require_user)):
+            return {"user": ctx.user_id, "via": ctx.via}
+
         app.dependency_overrides[get_db] = no_db
         self.client = TestClient(app)
         for name, value in (("DEV_AUTH_BYPASS", False), ("CF_ACCESS_TEAM_DOMAIN", TEAM),
@@ -76,6 +80,23 @@ class AccessAuthTest(unittest.TestCase):
     def test_cookie_token_is_accepted(self) -> None:
         self.client.cookies.set("CF_Authorization", _token())
         self.assertEqual(self._get().json()["user"], "alice@example.com")
+
+    def test_a_cross_site_post_cannot_ride_the_access_session(self) -> None:
+        # pack-agent-composer-185c1c3e06: Cloudflare turns the browser's cookie into the header, so
+        # neither form of the identity shows that our own page sent the request.
+        for name, identity in (("header", {"Cf-Access-Jwt-Assertion": _token()}),
+                               ("cookie", {"Cookie": f"CF_Authorization={_token()}"})):
+            for forged in (
+                {"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"},  # a plain cross-site form
+                {"Origin": "https://evil.example", "X-Requested-With": "XMLHttpRequest"},
+                {},
+            ):
+                with self.subTest(identity=name, forged=forged):
+                    self.assertEqual(self.client.post("/me", headers={**identity, **forged}).status_code, 403)
+            ours = {"X-Requested-With": "XMLHttpRequest", "Origin": "http://testserver", "Sec-Fetch-Site": "same-origin"}
+            r = self.client.post("/me", headers={**identity, **ours})
+            self.assertEqual((r.status_code, r.json()), (200, {"user": "alice@example.com", "via": "access"}))
+            self.assertEqual(self.client.get("/me", headers=identity).status_code, 200)
 
     def test_bad_tokens_are_rejected(self) -> None:
         bad = {
