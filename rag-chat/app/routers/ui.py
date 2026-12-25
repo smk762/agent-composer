@@ -5,6 +5,7 @@ chat, history, API keys, image generation, Pipeline Lab, Guard tester, voice
 (STT/TTS) and voice cloning (/ui/*), each with inline JavaScript calling the JSON APIs.
 """
 
+import html
 import json
 from textwrap import dedent
 
@@ -291,7 +292,7 @@ def render_page(title: str, body_html: str, extra_css: str = "") -> HTMLResponse
             <html>
             <head>
               <meta charset="utf-8" />
-              <title>{title}</title>
+              <title>{html.escape(title)}</title>
               <script>{ESC_JS}
 try {{ localStorage.removeItem("rag_api_key"); }} catch (e) {{}}</script>
               <style>
