@@ -323,6 +323,10 @@ async def require_user(
 
     email = await _access_identity(request)
     if email:
+        # Cloudflare turns the browser's CF_Authorization cookie into the Access header, so either way the
+        # browser sent it by itself: a state-changing request needs the same proof as our own cookie.
+        if request.method.upper() not in _SAFE_METHODS:
+            require_csrf(request)
         return AuthContext(user_id=email, via="access")
 
     if cookie_token and not DEV_AUTH_BYPASS:

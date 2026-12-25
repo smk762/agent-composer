@@ -77,6 +77,9 @@ release's section is what its GitHub Release shows, so write for the person who 
 - A busy GPU, a timeout or an unreachable backend answers 503 or 504 with a reason instead of a bare 500 (#80, #119,
   #121).
 - XTTS falls back to the CPU when it can't get the GPU (#80).
+- `INFINITY_CHILD_HOST` accepts an IPv6 address such as `::1` (#250).
+- `scripts/archive_models.py` stops a model download that hangs for three days when it uses the `huggingface_hub`
+  library, as it already did with the command-line tools (#250).
 
 ### Security
 
@@ -109,6 +112,14 @@ release's section is what its GitHub Release shows, so write for the person who 
   proxy reaches it from another address, saving a key at `/ui/api-keys` is a 403 until you list the proxy in
   `RAG_CHAT_FORWARDED_ALLOW_IPS`. That replaces the default, so keep `127.0.0.1` and `10.90.18.0/24` in the list. The
   tunnel in this Compose file needs nothing (#223, #226).
+- **Breaking:** a repair run with `apply` or `git_ops` needs a user in `RAG_CHAT_ADMIN_USERS`, or it is a 403.
+- **Breaking:** a script that signs in to rag-chat with a Cloudflare Access token must send an `X-Requested-With` header
+  on every request that changes something, or it is a 403. Requests with an API key need nothing. The browser pages
+  send it, but behind your own HTTPS proxy they get the 403 too until `RAG_CHAT_FORWARDED_ALLOW_IPS` lists the proxy.
+- **Breaking:** a user's provider settings can no longer name a ComfyUI URL (or any other host): set `COMFYUI_URL`.
+- **Breaking:** rag-chat won't start with `DEV_AUTH_BYPASS=1` while `CF_TUNNEL_TOKEN` is set.
+- A repair run whose commit or push fails ends as failed and leaves its audit pack open. Runs that write to the same repo
+  take turns.
 - A repair patch is applied only when the audit server checked it; a failed or missing check counts as a rejection (#29,
   #75, #118).
 

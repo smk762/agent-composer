@@ -6,7 +6,7 @@ from app.providers._crypto import read_unencrypted
 
 
 class PlainPrefixDecodeTests(unittest.TestCase):
-    def testread_unencrypted_accepts_a_plain_prefix(self) -> None:
+    def test_read_unencrypted_accepts_a_plain_prefix(self) -> None:
         # pack-agent-composer-71c877d63e: ':' in the prefix used to fail the alphabet check.
         stored = "plain:" + base64.urlsafe_b64encode(b"sk-dev").decode()
         self.assertEqual(read_unencrypted(stored), "sk-dev")

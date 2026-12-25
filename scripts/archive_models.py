@@ -422,9 +422,15 @@ def _revision(repo: str) -> str | None:
         return None
 
 
-# Ends a CLI download that hangs. The largest catalog repo is about 1.5 TB, which takes some 35 hours
+# Ends a download that hangs, by the CLI or the library. The largest catalog repo is about 1.5 TB, which takes some 35 hours
 # at 100 Mbit/s, and a re-run resumes, so this is generous rather than tight.
 DOWNLOAD_TIMEOUT_S = 3 * 24 * 3600
+
+# `python -c` looks for modules in the current directory first. That may be a downloaded model's folder, so drop it.
+_SNAPSHOT = (
+    "import sys; sys.path[:] = [p for p in sys.path if p]; from huggingface_hub import snapshot_download; "
+    "snapshot_download(repo_id=sys.argv[1], local_dir=sys.argv[2], revision=sys.argv[3] or None)"
+)
 
 
 def _download(repo: str, folder: Path, revision: str | None = None) -> str:
@@ -436,16 +442,12 @@ def _download(repo: str, folder: Path, revision: str | None = None) -> str:
         )
     folder.mkdir(parents=True, exist_ok=True)
     if tool == "huggingface_hub":
-        from huggingface_hub import snapshot_download
-
-        kwargs = {"repo_id": repo, "local_dir": str(folder)}
+        # snapshot_download has no overall deadline, so it runs in a child process the timeout can end.
+        cmd = [sys.executable, "-c", _SNAPSHOT, repo, str(folder), revision or ""]
+    else:
+        cmd = [tool, "download", repo, "--local-dir", str(folder)]
         if revision:
-            kwargs["revision"] = revision
-        snapshot_download(**kwargs)
-        return tool
-    cmd = [tool, "download", repo, "--local-dir", str(folder)]
-    if revision:
-        cmd.extend(["--revision", revision])
+            cmd.extend(["--revision", revision])
     subprocess.run(cmd, check=True, timeout=DOWNLOAD_TIMEOUT_S)
     return tool
 

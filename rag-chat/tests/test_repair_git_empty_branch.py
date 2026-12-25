@@ -80,7 +80,7 @@ class GitOpsResponseShapeTests(unittest.IsolatedAsyncioTestCase):
         seen, (branch, sha, push_url, err) = await self._run({"sha": None, "files_staged": 1})
         self.assertEqual(sha, "")
         self.assertEqual(seen, ["/audit/git/branch", "/audit/git/commit"])
-        self.assertEqual(err, "")
+        self.assertIn("reported no commit", err)  # an empty error reads as success and resolves the pack
 
     async def test_non_object_push_body_keeps_the_commit_sha(self) -> None:
         seen, (branch, sha, push_url, err) = await self._run({"sha": "abc123"}, ["pushed"])
