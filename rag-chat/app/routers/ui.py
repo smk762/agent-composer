@@ -3396,9 +3396,13 @@ def voice_ui():
       let lastTranscript = "";
 
       // ── Health check ──
-      fetch("/api/voice/health")
-        .then(r => r.json())
+      fetch("/api/voice/health", { headers: authHeaders() })
+        .then(r => {
+          if (r.status === 401) { healthBanner.textContent = "Save an API key at /ui/api-keys to use voice."; return null; }
+          return r.json();
+        })
         .then(d => {
+          if (!d) return;
           const parts = [];
           if (d.whisper) parts.push("STT: " + (d.whisper.status || "?"));
           if (d.tts) parts.push("TTS: " + (d.tts.status || "?"));
@@ -4121,7 +4125,11 @@ def voice_clone_ui():
       vcEngine.addEventListener("change", () => { applyEngineHint(); loadClones(); });
 
       // ── Health ──
-      fetch("/api/voice/health").then(r => r.json()).then(d => {
+      fetch("/api/voice/health", { headers: authHeaders() }).then(r => {
+        if (r.status === 401) { healthBanner.textContent = "Save an API key at /ui/api-keys to use voice."; return null; }
+        return r.json();
+      }).then(d => {
+        if (!d) return;
         const tts = d.tts || {};
         const ok = tts.status === "ok";
         const state = tts.model_state ? (" (" + tts.model_state + ")") : "";

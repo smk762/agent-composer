@@ -9,6 +9,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.auth import require_user
+from app.models.schemas import AuthContext
 from app.routers import voice
 
 BASE = "http://tts:8031"
@@ -52,7 +53,7 @@ class CloneTransportErrorTests(unittest.TestCase):
         app = FastAPI()
         app.include_router(voice.router)
         # import/download need a user; these tests are about upstream errors.
-        app.dependency_overrides[require_user] = lambda: "u@example.com"
+        app.dependency_overrides[require_user] = lambda: AuthContext(user_id="u@example.com", via="dev")
         self.client = TestClient(app, raise_server_exceptions=False)
         for p in (
             patch.object(voice, "TTS_ENGINES", {"xtts": BASE}),

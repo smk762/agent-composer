@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from app import auth
 from app.db import get_db
 from app.routers import voice
+from tests.clone_db import CloneDb
 
 TOKEN = "c" * 32
 BEARER = {"Authorization": f"Bearer {TOKEN}"}
@@ -83,12 +84,9 @@ class _Base(unittest.TestCase):
     allowed = ""
 
     def setUp(self) -> None:
-        async def no_db():
-            yield None
-
         app = FastAPI()
         app.include_router(voice.router)
-        app.dependency_overrides[get_db] = no_db
+        app.dependency_overrides[get_db] = CloneDb(self).get_db
         self.client = TestClient(app)
         for p in (
             patch.object(auth, "DEV_AUTH_BYPASS", True),

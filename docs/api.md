@@ -14,7 +14,7 @@ Routes marked **auth** below resolve a user in this order (`rag-chat/app/auth.py
 
 Otherwise the route returns `401 Authentication required`.
 
-> **Open routes.** Every generative, cost-bearing or state-changing route needs auth: guard checks, voice synthesis, transcription, clip analysis and clone/speaker listing, every pipeline stage and `classify` (on the default model too), and every repair run and job lookup. Routes marked **open** have no auth dependency and are limited to health and status reads: `/health`, `/models`, `/metrics` (left open for the Prometheus scrape; keep it off the public tunnel), `/api/guard/categories`, `/api/guard/policy`, `/api/voice/engines`, `/api/voice/health` (fans out to Whisper and every TTS engine, so it reveals internal engine names and reachability; keep it off the public tunnel), `/api/pipeline/status`, `GET /api/pipeline/labels`, and the HTML UI pages. The pages themselves are unauthenticated HTML shells whose own API calls (including listing, creating and revoking keys on `/ui/api-keys`) send the API key saved at `/ui/api-keys`, and behind Cloudflare Access the `CF_Authorization` cookie authenticates them too. Because `/` and `/ui` link to every app page and service dashboard, they reveal internal service names and topology; keep the UI pages behind Cloudflare Access or off any public unauthenticated tunnel.
+> **Open routes.** Every generative, cost-bearing or state-changing route needs auth: guard checks, voice synthesis, transcription, clip analysis and clone/speaker listing, every pipeline stage and `classify` (on the default model too), and every repair run and job lookup. Routes marked **open** have no auth dependency and are limited to health and status reads: `/health`, `/models`, `/api/guard/categories`, `/api/guard/policy`, `/api/voice/engines`, `/api/pipeline/status`, `GET /api/pipeline/labels`, and the HTML UI pages. The pages themselves are unauthenticated HTML shells whose own API calls (including listing, creating and revoking keys on `/ui/api-keys`) send the API key saved at `/ui/api-keys`, and behind Cloudflare Access the `CF_Authorization` cookie authenticates them too. Because `/` and `/ui` link to every app page and service dashboard, they reveal internal service names and topology; keep the UI pages behind Cloudflare Access or off any public unauthenticated tunnel.
 
 ### rag-ingest
 
@@ -164,25 +164,25 @@ Errors: 400 for a bad request (retina's 400/422 detail relayed), 503 when `GUARD
 
 ### Voice (`routers/voice.py`)
 
-Proxies to argus-echo's Whisper and a registry of TTS engines (echo's XTTS, Miso) (`xtts`, `miso`, and `tts` for a custom `TTS_URL`). Qwen TTS is not one of them: it lives in argus-echo (`argus-echo-qwen`), which apps call directly. Synth requests take an `engine` field; the other routes take an `?engine=` query parameter. If you leave it out, the request uses `TTS_DEFAULT_ENGINE` and, on synth, falls back to `TTS_FALLBACK_ENGINE`. For clone input guidance, see argus-echo's `docs/voice-cloning.md`. **Clones are shared, not per user:** argus-echo sees every rag-chat user as one consumer (`ECHO_CLONE_TOKEN`), so any authenticated user, by API key or Cloudflare Access, can list, download, replace and delete the clones other rag-chat users made, and those with no recorded owner. Clones another echo consumer owns are listed but answer 404 to the rest. A clone is biometric data, so give rag-chat access only to people trusted with all of them. Clone create, import, download and delete carry rag-chat's `ECHO_CLONE_TOKEN` to the engine (see `docs/configuration.md`): if the engine refuses it the route answers 502, and if the engine's URL is plain http to a host not in `ARGUS_PLAIN_HTTP_KEY_HOSTS` it answers 503 without calling the engine. Synthesis, `/analyze` and `/transcribe` carry `ECHO_API_TOKEN` (synthesis in a clone's voice, `ECHO_CLONE_TOKEN` when set); an engine that refuses the token is a 502 on these routes too.
+Proxies to argus-echo's Whisper and a registry of TTS engines (echo's XTTS, Miso) (`xtts`, `miso`, and `tts` for a custom `TTS_URL`). Qwen TTS is not one of them: it lives in argus-echo (`argus-echo-qwen`), which apps call directly. Synth requests take an `engine` field; the other routes take an `?engine=` query parameter. If you leave it out, the request uses `TTS_DEFAULT_ENGINE` and, on synth, falls back to `TTS_FALLBACK_ENGINE`. For clone input guidance, see argus-echo's `docs/voice-cloning.md`. **A clone belongs to the user who made or imported it.** argus-echo sees every rag-chat user as one consumer (`ECHO_CLONE_TOKEN`), so rag-chat records the owner itself, per engine and `companion_id`. Only the owner and the users in `RAG_CHAT_ADMIN_USERS` can list, speak in, replace, download or delete a clone; to anyone else it is a 404, as if it didn't exist. A clone with no recorded owner (made before owners were recorded, or on the engine directly) is for admins only, until one is assigned: `docker exec rag-chat python -m app.voice_owners --engine xtts --clone <companion_id> --user <user>` (without arguments it lists the owners). Clones another echo consumer owns are listed for admins but answer 404. Calls made to echo directly don't pass this check. Clone create, import, download and delete carry rag-chat's `ECHO_CLONE_TOKEN` to the engine (see `docs/configuration.md`): if the engine refuses it the route answers 502, and if the engine's URL is plain http to a host not in `ARGUS_PLAIN_HTTP_KEY_HOSTS` it answers 503 without calling the engine. Synthesis, `/analyze` and `/transcribe` carry `ECHO_API_TOKEN` (synthesis in a clone's voice, `ECHO_CLONE_TOKEN` when set); an engine that refuses the token is a 502 on these routes too.
 
-Synthesis with a `voice_clone_id` carries the same token, because an engine speaks in an owned clone's voice only for its owner; to anyone else it answers 422, as if the clone didn't exist (argus-echo after 0.4.0). If the token is unset, or can't be sent over plain http, the request goes ahead without it.
+Synthesis with a `voice_clone_id` carries the same token, because an engine speaks in an owned clone's voice only for its owner; to anyone else it answers 422, as if the clone didn't exist (argus-echo after 0.4.0). If the token is unset, or can't be sent over plain http, the request goes ahead without it; when the engine then doesn't find the clone and it was plain http that kept the token back, the answer is a 503 naming `ARGUS_PLAIN_HTTP_KEY_HOSTS`, not the 422. On the default chain, only the engines where the clone is yours are tried.
 
 | Method | Path | Auth | Notes |
 |---|---|---|---|
 | GET | `/api/voice/engines` | open | Configured engines and the default |
-| GET | `/api/voice/health` | open | Fans out to Whisper and every engine. The body names each configured engine and whether it is reachable, so keep this route off the public tunnel |
+| GET | `/api/voice/health` | auth | Fans out to Whisper and every engine. The body names each configured engine and whether it is reachable |
 | POST | `/api/voice/transcribe` | auth | multipart `audio`, `?language=` → text |
 | POST | `/api/voice/synthesise` | auth | JSON `{text, engine?, voice_clone_id?, speaker?, emotion="neutral", language="en", speed?, pause_ms?}` → audio URL |
 | POST | `/api/voice/synthesise/stream` | auth | Same fields → SSE, one WAV per sentence |
 | POST | `/api/voice/synthesise/pcm` | auth | Raw 24 kHz float32 PCM stream (XTTS only) |
 | GET | `/api/voice/speakers` | auth | Built-in speakers |
 | POST | `/api/voice/analyze` | auth | multipart `audio` (one or more clips) → per-clip scores and a recommended subset |
-| POST | `/api/voice/clone` | auth | multipart `audio` (one or more), `voice_name`, `companion_id?`, `reference_text?`, `replace?`. Writes a clone (biometric data) into the engine's clone store; the `/ui/voice-clone` page sends the key saved at `/ui/api-keys`. An id the engine already lists is a 409 unless `replace=true`. `companion_id` is `[A-Za-z0-9_-]{1,64}`, else 400 (also on download/delete). At most `VOICE_MAX_CLIPS` clips of `VOICE_CLIP_MAX_BYTES` each (413) |
-| GET | `/api/voice/clones` | auth | Every stored clone, whichever user made it |
+| POST | `/api/voice/clone` | auth | multipart `audio` (one or more), `voice_name`, `companion_id?`, `reference_text?`, `replace?`. Writes a clone (biometric data) into the engine's clone store; the `/ui/voice-clone` page sends the key saved at `/ui/api-keys`. An id the engine already lists is a 409 unless `replace=true`, and a 403 when it is someone else's. If the engine's list can't be read, only the owner or an admin can write (503). `companion_id` is `[A-Za-z0-9_-]{1,64}`, else 400 (also on download/delete). At most `VOICE_MAX_CLIPS` clips of `VOICE_CLIP_MAX_BYTES` each (413) |
+| GET | `/api/voice/clones` | auth | Your clones; an admin gets every stored clone |
 | POST | `/api/voice/clones/import` | auth | multipart `archive`, `voice_name?`, `companion_id?`. Writes into the engine's clone store. Composer forwards the archive unopened; argus-echo's engine validates and extracts its members. An archive over `VOICE_ARCHIVE_MAX_BYTES` is a 413. The `/ui/voice-clone` page sends the key saved at `/ui/api-keys`. |
-| GET | `/api/voice/clones/{companion_id}/download` | auth | Clone archive (biometric data). The `/ui/voice-clone` page fetches it with the saved key. |
-| DELETE | `/api/voice/clones/{companion_id}` | auth | Permanent. The `/ui/voice-clone` page sends the key saved at `/ui/api-keys`. |
+| GET | `/api/voice/clones/{companion_id}/download` | owner or admin | Clone archive (biometric data). The `/ui/voice-clone` page fetches it with the saved key. |
+| DELETE | `/api/voice/clones/{companion_id}` | owner or admin | Permanent. The `/ui/voice-clone` page sends the key saved at `/ui/api-keys`. |
 
 ### Pipeline (`routers/pipeline.py`)
 
@@ -234,7 +234,17 @@ Read and Ollama routes require **auth**; sidecar admin POSTs that forward `ARGUS
 
 ### Metrics
 
-`GET /metrics` (open, for the Prometheus scrape) returns request counters and latency histograms (`app/metrics.py`). Keep it off the public tunnel.
+`GET /metrics` (auth) returns request counters and latency histograms (`app/metrics.py`). Give Prometheus an API key of its own (`docker exec rag-chat python -m app.issue_api_key --user prometheus`) and set it as the scrape job's bearer token:
+
+```yaml
+  - job_name: rag-chat
+    authorization:
+      credentials_file: /etc/prometheus/rag-chat.key
+    static_configs:
+      - targets: ["<host>:9150"]
+```
+
+rag-ingest's `/metrics` (port 9050) has no login: it knows no users.
 
 ### UI pages (`routers/ui.py`)
 

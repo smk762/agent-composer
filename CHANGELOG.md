@@ -77,6 +77,8 @@ release's section is what its GitHub Release shows, so write for the person who 
 - A busy GPU, a timeout or an unreachable backend answers 503 or 504 with a reason instead of a bare 500 (#80, #119,
   #121).
 - XTTS falls back to the CPU when it can't get the GPU (#80).
+- Speech in a voice clone answers 503 and names `ARGUS_PLAIN_HTTP_KEY_HOSTS` when the engine can't find the clone because
+  rag-chat had to keep its token back, instead of a 422 that says the clone doesn't exist.
 
 ### Security
 
@@ -94,6 +96,12 @@ release's section is what its GitHub Release shows, so write for the person who 
   sidecar admin POSTs (`/api/runtime/residents/{name}/admin/*`, `/api/runtime/infinity/{wake,evict}`) that forward
   `ARGUS_ADMIN_TOKEN` (include `argus-iris` in `RAG_CHAT_ADMIN_USERS` when the GPU broker manages residents). Empty
   means nobody (#222, #247).
+- **Breaking:** a voice clone belongs to the user who made or imported it. Only that user and `RAG_CHAT_ADMIN_USERS` can
+  list, use, replace, download or delete it. Existing clones have no owner, so only admins see them until you assign
+  each one: `docker exec rag-chat python -m app.voice_owners --engine xtts --clone <id> --user <user>`.
+- **Breaking:** `/metrics` and `/api/voice/health` on rag-chat need an API key or a signed-in user. Make a key for
+  Prometheus (`docker exec rag-chat python -m app.issue_api_key --user prometheus`) and set it as the scrape job's
+  bearer token, or the scrape gets a 401 (`docs/api.md`, Metrics).
 - **Breaking:** saving an image or video provider key needs `PROVIDER_ENCRYPTION_KEY`. Keys saved by 0.1.0 without it are
   effectively plain text: encrypt them with `python -m app.providers.reencrypt_keys --apply`, then replace them at the
   provider (#122).

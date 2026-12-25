@@ -13,7 +13,9 @@ from fastapi.testclient import TestClient
 
 from app import auth
 from app.db import get_db
+from app.models.schemas import AuthContext
 from app.routers import voice
+from tests.clone_db import CloneDb
 
 BASE = "http://tts:8031"
 
@@ -86,12 +88,9 @@ class _Base(unittest.TestCase):
     bypass = False
 
     def setUp(self) -> None:
-        async def no_db():
-            yield None
-
         app = FastAPI()
         app.include_router(voice.router)
-        app.dependency_overrides[get_db] = no_db
+        app.dependency_overrides[get_db] = CloneDb(self).get_db
         self.client = TestClient(app)
         for p in (
             patch.object(auth, "DEV_AUTH_BYPASS", self.bypass),
@@ -264,6 +263,27 @@ class SlugFallbackTests(unittest.TestCase):
         self.assertEqual(voice._slugify("Alice Smith!"), "alice-smith")
 
 
+class AnotherUsersCloneTests(_Base):
+    """Ann makes a clone through the route; Bob, signed in too, must not reach it (tests/test_voice_clone_owners.py
+    covers the rest)."""
+
+    def test_a_clone_one_user_made_is_out_of_another_users_reach(self) -> None:
+        who = {}
+        self.client.app.dependency_overrides[auth.require_user] = lambda: AuthContext(via="apikey", **who)
+        files, form = {"audio": ("a.wav", b"RIFF0000", "audio/wav")}, {"voice_name": "Alice"}
+        who["user_id"] = "ann"
+        self._with()
+        self.assertEqual(self.client.post("/api/voice/clone", files=files, data=form).status_code, 200)
+        who["user_id"] = "bob"
+        calls = self._with([{"companion_id": "alice"}])
+        self.assertEqual(self.client.get("/api/voice/clones").json(), {"clones": []})
+        self.assertEqual(self.client.get("/api/voice/clones/alice/download").status_code, 404)
+        self.assertEqual(self.client.delete("/api/voice/clones/alice").status_code, 404)
+        r = self.client.post("/api/voice/clone", files=files, data=form | {"replace": "true"})
+        self.assertEqual(r.status_code, 403)
+        self.assertEqual({c for c in calls if c[1] != f"{BASE}/clones"}, set())  # only the list was read
+
+
 class ConcurrentCreateTests(unittest.IsolatedAsyncioTestCase):
     """Two creates of one new id at once: the second must see the first, not overwrite it."""
 
@@ -292,11 +312,15 @@ class ConcurrentCreateTests(unittest.IsolatedAsyncioTestCase):
                 stored[data["companion_id"]] = stored.get(data["companion_id"], 0) + 1
                 return _Resp({"voice_clone_id": data["companion_id"]})
 
+        owners = CloneDb(self)
+        user = AuthContext(user_id="ann", via="apikey")
+
         async def create():
             audio = [UploadFile(file=io.BytesIO(b"RIFF0000"), filename="a.wav")]
             try:
-                await voice.clone_voice(audio=audio, voice_name="Alice", companion_id=None,
-                                        reference_text="", replace=False, engine=None)
+                async for db in owners.get_db():
+                    await voice.clone_voice(audio=audio, voice_name="Alice", companion_id=None,
+                                            reference_text="", replace=False, engine=None, user=user, db=db)
                 return 200
             except HTTPException as e:
                 return e.status_code

@@ -5,9 +5,11 @@ from __future__ import annotations
 import re
 import time
 
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, Depends, Request, Response
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
 from starlette.middleware.base import BaseHTTPMiddleware
+
+from app.auth import require_user
 
 metrics_router = APIRouter()
 
@@ -95,6 +97,6 @@ class MetricsMiddleware(BaseHTTPMiddleware):
             )
 
 
-@metrics_router.get("/metrics", include_in_schema=False)
+@metrics_router.get("/metrics", include_in_schema=False, dependencies=[Depends(require_user)])
 def metrics() -> Response:
     return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)

@@ -5,6 +5,9 @@ that all speak the same sidecar contract. Every TTS endpoint accepts an
 ``engine`` selector (JSON field on synth requests, ``?engine=`` query param
 elsewhere); omitting it uses the configured default engine.
 
+A clone belongs to the rag-chat user who made or imported it (``app/voice_owners.py``): only that user and admins
+can list, use, replace, download or delete it. To anyone else it is a missing clone.
+
 Endpoints:
   GET  /api/voice/engines           — list configured TTS engines + the default
   POST /api/voice/transcribe        — proxy audio to Whisper STT
@@ -41,10 +44,15 @@ from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.background import BackgroundTask
 
-from app.auth import require_user
+from app import voice_owners
+from app.auth import is_admin, require_user
+from app.db import get_db
 from app.gpu_lease import GpuLeaseUnavailable, service_lease
+from app.models.schemas import AuthContext
 from app.uploads import read_upload
 from app.upstream_errors import upstream_error
 from app.config import (
@@ -179,6 +187,29 @@ def _caller_auth(url: str, payload: Optional[dict] = None) -> dict:
         )
         return {}
     return {"Authorization": f"Bearer {token}"}
+
+
+def _clone_token_withheld(url: str, payload: dict, status: int, body: str) -> Optional[HTTPException]:
+    """A 503 when an engine says it has no such clone and rag-chat had to withhold ECHO_CLONE_TOKEN from it.
+
+    An engine answers 422 "Voice clone not found" for an owned clone it isn't shown the owner's token for, which
+    sends the caller looking for a clone that is there. Any other refusal, or one with the token sent, is None.
+    """
+    if status != 422 or "clone not found" not in body.lower():
+        return None
+    if not ECHO_CLONE_TOKEN or not payload.get("voice_clone_id") or _plaintext_host(url) is None:
+        return None
+    return HTTPException(
+        503,
+        detail="The TTS engine did not find this voice clone, and rag-chat could not send it the clone token: the "
+        "engine's URL is plain http and its host is not in ARGUS_PLAIN_HTTP_KEY_HOSTS",
+    )
+
+
+def _synth_error(exc: httpx.HTTPStatusError, name: str, url: str, payload: dict) -> HTTPException:
+    """``_upstream_error`` for a synthesis call, except a clone refused for want of its token (a 503)."""
+    withheld = _clone_token_withheld(url, payload, exc.response.status_code, exc.response.text)
+    return withheld or _upstream_error(exc, f"TTS engine {name}")
 
 
 def _clone_upstream_error(exc: httpx.HTTPError) -> HTTPException:
@@ -482,7 +513,7 @@ async def _synthesise_paced(chain, base_payload: dict, sentences: list[str], gap
                     log.warning("voice: paced engine=%s unreachable, trying next: %s", name, exc)
                     continue
                 except httpx.HTTPStatusError as exc:
-                    raise _upstream_error(exc, f"TTS engine {name}")
+                    raise _synth_error(exc, name, engine_url, payload)
                 data = r.json()
                 url = data.get("audio_url")
                 if not url:
@@ -616,13 +647,16 @@ async def transcribe(
     return data
 
 
-@router.post("/synthesise", dependencies=[Depends(require_user)])
-async def synthesise(req: SynthesiseRequest):
+@router.post("/synthesise")
+async def synthesise(
+    req: SynthesiseRequest, user: AuthContext = Depends(require_user), db: AsyncSession = Depends(get_db)
+):
     """Proxy text to the selected TTS engine (falling back if it's unreachable)."""
     _require_tts()
     chain = tts_engine_chain(req.engine)
     if not chain:
         raise HTTPException(503, detail="No TTS engine configured")
+    chain = await _engines_for_clone(db, user, chain, req.voice_clone_id)
     payload = req.model_dump(exclude_none=True, exclude=_PROXY_ONLY_FIELDS)
 
     t0 = time.monotonic()
@@ -671,7 +705,7 @@ async def synthesise(req: SynthesiseRequest):
                 log.warning("voice: synthesise engine=%s unreachable, trying next: %s", name, exc)
                 continue
             except httpx.HTTPStatusError as exc:
-                raise _upstream_error(exc, f"TTS engine {name}")
+                raise _synth_error(exc, name, url, body)
             break
         else:
             raise _no_engine_error(last_exc, slots)
@@ -687,8 +721,10 @@ async def synthesise(req: SynthesiseRequest):
     return data
 
 
-@router.post("/synthesise/stream", dependencies=[Depends(require_user)])
-async def synthesise_stream(req: SynthesiseStreamRequest):
+@router.post("/synthesise/stream")
+async def synthesise_stream(
+    req: SynthesiseStreamRequest, user: AuthContext = Depends(require_user), db: AsyncSession = Depends(get_db)
+):
     """SSE streaming TTS — split text into sentences and synthesise each chunk.
 
     Each SSE event contains a JSON object with the audio_url for one chunk,
@@ -698,6 +734,7 @@ async def synthesise_stream(req: SynthesiseStreamRequest):
     chain = tts_engine_chain(req.engine)
     if not chain:
         raise HTTPException(503, detail="No TTS engine configured")
+    chain = await _engines_for_clone(db, user, chain, req.voice_clone_id)
 
     sentences = [s.strip() for s in _SENTENCE_RE.split(req.text) if s.strip()]
     if not sentences:
@@ -756,7 +793,11 @@ async def synthesise_stream(req: SynthesiseStreamRequest):
                         if status == 401:  # rag-chat's token, not the caller's key
                             status = _token_refused(f"TTS engine {name}").status_code
                         log.warning("voice: stream engine=%s HTTP %s: %s", name, status, exc.response.text[:500])
-                        yield f"data: {json.dumps({'error': 'TTS engine error', 'status': status, 'chunk_index': i})}\n\n"
+                        error = "TTS engine error"
+                        withheld = _clone_token_withheld(url, payload, status, exc.response.text)
+                        if withheld is not None:
+                            status, error = withheld.status_code, withheld.detail
+                        yield f"data: {json.dumps({'error': error, 'status': status, 'chunk_index': i})}\n\n"
                         return
                     except Exception as exc:
                         log.warning("voice: stream engine=%s failed: %r", name, exc)
@@ -771,8 +812,10 @@ async def synthesise_stream(req: SynthesiseStreamRequest):
     return StreamingResponse(event_stream(), media_type="text/event-stream")
 
 
-@router.post("/synthesise/pcm", dependencies=[Depends(require_user)])
-async def synthesise_pcm(req: SynthesiseRequest):
+@router.post("/synthesise/pcm")
+async def synthesise_pcm(
+    req: SynthesiseRequest, user: AuthContext = Depends(require_user), db: AsyncSession = Depends(get_db)
+):
     """Low-latency passthrough of the TTS sidecar's raw PCM stream.
 
     Proxies `{TTS_URL}/synthesise/stream` byte-for-byte (24 kHz mono float32,
@@ -786,6 +829,7 @@ async def synthesise_pcm(req: SynthesiseRequest):
     chain = tts_engine_chain(req.engine)
     if not chain:
         raise HTTPException(503, detail="No TTS engine configured")
+    chain = await _engines_for_clone(db, user, chain, req.voice_clone_id)
 
     payload = req.model_dump(exclude_none=True, exclude=_PROXY_ONLY_FIELDS)
 
@@ -829,11 +873,14 @@ async def synthesise_pcm(req: SynthesiseRequest):
         if upstream is None:
             raise _no_engine_error(last_exc, slots)
         if upstream.status_code != 200:
-            body = await upstream.aread()
+            refusal = await upstream.aread()
             await upstream.aclose()
             if upstream.status_code == 401:
                 raise _token_refused(f"TTS engine {name}")
-            detail = body.decode(errors="ignore") or "TTS stream error"
+            detail = refusal.decode(errors="ignore") or "TTS stream error"
+            withheld = _clone_token_withheld(url, body, upstream.status_code, detail)
+            if withheld is not None:
+                raise withheld
             raise HTTPException(upstream.status_code, detail=detail)
     except BaseException:
         await slots.aclose()
@@ -958,6 +1005,52 @@ def _clone_lock(base: str, companion_id: str) -> asyncio.Lock:
     return lock
 
 
+def _engine_name(engine: Optional[str]) -> str:
+    """The name of the engine ``_tts_base(engine)`` calls: an unknown one means the default."""
+    name = (engine or "").strip().lower()
+    return name if name in TTS_ENGINES else TTS_DEFAULT_ENGINE
+
+
+def _no_such_clone() -> HTTPException:
+    # Another user's clone and a missing one get the same answer.
+    return HTTPException(404, detail="Voice clone not found")
+
+
+async def _may_use_clone(db: AsyncSession, user: AuthContext, engine: str, companion_id: str) -> bool:
+    return is_admin(user) or await voice_owners.owner_of(db, engine, companion_id) == user.user_id
+
+
+async def _engines_for_clone(db: AsyncSession, user: AuthContext, chain: list, voice_clone_id: Optional[str]) -> list:
+    """``chain`` without the engines where ``voice_clone_id`` isn't the user's: the same id on a fallback engine can
+    be someone else's voice. A 404 when none is left."""
+    if not voice_clone_id or is_admin(user):
+        return chain
+    companion_id = voice_owners.companion_of(voice_clone_id)
+    owned = await voice_owners.engines_owned(db, companion_id, user.user_id) if companion_id else set()
+    allowed = [(name, base) for name, base in chain if name in owned]
+    if not allowed:
+        raise _no_such_clone()
+    return allowed
+
+
+async def _record_owner(db: AsyncSession, engine: str, stored: object, sent_id: str, user_id: str) -> None:
+    """Record ``user_id`` as the owner of the clone an engine just stored, under the id its answer names
+    (an import takes its id from the archive)."""
+    answer = stored if isinstance(stored, dict) else {}
+    companion_id = voice_owners.companion_of(answer.get("voice_clone_id"))
+    companion_id = companion_id or voice_owners.companion_of(answer.get("companion_id")) or sent_id
+    if not companion_id:
+        log.error("voice: engine %s named no id for a stored clone, so it has no owner (admins only)", engine)
+        return
+    try:
+        await voice_owners.set_owner(db, engine, companion_id, user_id)
+    except SQLAlchemyError as exc:
+        log.error("voice: clone %s on %s is stored, but its owner could not be saved: %r", companion_id, engine, exc)
+        raise HTTPException(
+            503, detail="The voice clone was stored, but its owner could not be saved; ask an admin to assign it"
+        )
+
+
 def _slugify(name: str) -> str:
     # TTS sidecars accept companion ids of at most 64 chars ([A-Za-z0-9_-]).
     slug = _SLUG_RE.sub("-", (name or "").strip().lower()).strip("-")[:64].strip("-")
@@ -965,7 +1058,7 @@ def _slugify(name: str) -> str:
     return slug or f"voice-{secrets.token_hex(6)}"
 
 
-@router.post("/clone", dependencies=[Depends(require_user)])
+@router.post("/clone")
 async def clone_voice(
     audio: list[UploadFile] = File(...),
     voice_name: str = Form(...),
@@ -973,6 +1066,8 @@ async def clone_voice(
     reference_text: str = Form(default=""),
     replace: bool = Form(default=False),
     engine: Optional[str] = Query(default=None),
+    user: AuthContext = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
 ):
     """Create a voice clone from one or more reference clips on the chosen engine.
 
@@ -986,11 +1081,14 @@ async def clone_voice(
 
     Overwriting is destructive, so the guard lives here rather than in the
     engine (not every engine has one): an id the engine already lists answers
-    409 unless `replace` is true. If the engine's clone list can't be read, the
-    clone goes ahead, as with `replace`.
+    409 unless `replace` is true, and a 403 when it is someone else's, whatever
+    `replace` says. If the engine's clone list can't be read, the clone goes
+    ahead, as with `replace`, for the id's owner or an admin; for anyone else it
+    is a 503, since the id could be someone's.
     """
     _require_tts()
     base = _tts_base(engine)
+    name = _engine_name(engine)
     auth = _clone_auth(base)
 
     if not audio:
@@ -1010,9 +1108,15 @@ async def clone_voice(
     async with _clone_lock(base, cid):
         # Checked under the lock, right before the engine call, so the check still holds when
         # the clone is written.
-        if not replace:
-            if await _clone_exists(base, cid):
-                raise HTTPException(409, detail=f"Voice clone '{cid}' already exists; send replace=true to overwrite it")
+        owner = await voice_owners.owner_of(db, name, cid)
+        mine = is_admin(user) or owner == user.user_id
+        exists = await _clone_exists(base, cid) if not (replace and mine) else None
+        if exists and not mine:
+            raise HTTPException(403, detail=f"Voice clone '{cid}' belongs to someone else; choose another name")
+        if exists is None and not mine:
+            raise HTTPException(503, detail="The TTS server's clone list can't be read, so this name can't be checked")
+        if exists and not replace:
+            raise HTTPException(409, detail=f"Voice clone '{cid}' already exists; send replace=true to overwrite it")
 
         t0 = time.monotonic()
         try:
@@ -1022,9 +1126,11 @@ async def clone_voice(
                 r.raise_for_status()
         except httpx.HTTPError as exc:
             raise _clone_upstream_error(exc)
+        data = _json_body(r, "TTS server")
+        # An admin who replaces a user's clone doesn't take it over; a row left by a clone that is gone doesn't count.
+        await _record_owner(db, name, data, cid, owner if owner and exists is not False else user.user_id)
 
     elapsed_ms = int((time.monotonic() - t0) * 1000)
-    data = _json_body(r, "TTS server")
     log.info(
         "voice: clone engine=%s elapsed=%dms id=%s clips=%d",
         engine or TTS_DEFAULT_ENGINE, elapsed_ms, cid, len(audio),
@@ -1063,9 +1169,13 @@ async def analyze_clips(
     return _json_body(r, "TTS server")
 
 
-@router.get("/clones", dependencies=[Depends(require_user)])
-async def clones(engine: Optional[str] = Query(default=None)):
-    """List stored voice clones from the selected TTS engine."""
+@router.get("/clones")
+async def clones(
+    engine: Optional[str] = Query(default=None),
+    user: AuthContext = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """List the caller's voice clones on the selected TTS engine; an admin gets every clone."""
     _require_tts()
     base = _tts_base(engine)
 
@@ -1077,20 +1187,34 @@ async def clones(engine: Optional[str] = Query(default=None)):
     except httpx.HTTPError as exc:  # timeout -> 504, other transport -> 503, HTTP status relayed
         raise _upstream_error(exc, "TTS server")
 
-    return _json_body(r, "TTS server")
+    data = _json_body(r, "TTS server")
+    if is_admin(user):
+        return data
+    listed = data.get("clones") if isinstance(data, dict) else None
+    owned = await voice_owners.owned_ids(db, _engine_name(engine), user.user_id)
+    return {
+        "clones": [
+            c for c in (listed if isinstance(listed, list) else [])
+            if isinstance(c, dict) and c.get("companion_id") in owned
+        ]
+    }
 
 
-@router.post("/clones/import", dependencies=[Depends(require_user)])
+@router.post("/clones/import")
 async def import_clone(
     archive: UploadFile = File(...),
     voice_name: str = Form(default=""),
     companion_id: Optional[str] = Form(default=None),
     engine: Optional[str] = Query(default=None),
+    user: AuthContext = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
 ):
     """Import a previously downloaded voice archive (zip) into the chosen engine.
 
     Needs a user: it writes into the engine's clone store. The archive is
-    forwarded as-is; echo's engine validates and extracts its members.
+    forwarded as-is; echo's engine validates and extracts its members, picks the
+    clone's id, and refuses one it already has (409), so an import never
+    replaces anyone's clone. The caller owns the imported clone.
     """
     _require_tts()
     base = _tts_base(engine)
@@ -1108,15 +1232,24 @@ async def import_clone(
     except httpx.HTTPError as exc:  # timeout -> 504, other transport -> 503, HTTP status relayed
         raise _clone_upstream_error(exc)
 
-    return _json_body(r, "TTS server")
+    data = _json_body(r, "TTS server")
+    await _record_owner(db, _engine_name(engine), data, "", user.user_id)
+    return data
 
 
-@router.get("/clones/{companion_id}/download", dependencies=[Depends(require_user)])
-async def download_clone(companion_id: str, engine: Optional[str] = Query(default=None)):
-    """Download a clone's latents + metadata sidecar as a zip (needs a user: biometric data)."""
+@router.get("/clones/{companion_id}/download")
+async def download_clone(
+    companion_id: str,
+    engine: Optional[str] = Query(default=None),
+    user: AuthContext = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Download a clone's latents + metadata sidecar as a zip (its owner or an admin: biometric data)."""
     segment = _companion_segment(companion_id)
     _require_tts()
     base = _tts_base(engine)
+    if not await _may_use_clone(db, user, _engine_name(engine), companion_id):
+        raise _no_such_clone()
     auth = _clone_auth(base)
 
     url = f"{base}/clones/{segment}/download"
@@ -1147,26 +1280,49 @@ async def download_clone(companion_id: str, engine: Optional[str] = Query(defaul
     )
 
 
-@router.delete("/clones/{companion_id}", dependencies=[Depends(require_user)])
-async def delete_clone(companion_id: str, engine: Optional[str] = Query(default=None)):
+@router.delete("/clones/{companion_id}")
+async def delete_clone(
+    companion_id: str,
+    engine: Optional[str] = Query(default=None),
+    user: AuthContext = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+):
     """Permanently delete a stored voice clone from the selected TTS engine.
 
     Engine-specific (like the other clone ops): the request goes only to the
     named engine, never the fallback chain. An engine whose sidecar has no
-    delete route surfaces its upstream 404/405 to the caller.
+    delete route surfaces its upstream 404/405 to the caller. Only the clone's
+    owner or an admin can delete it; to anyone else it doesn't exist.
     """
     segment = _companion_segment(companion_id)
     _require_tts()
     base = _tts_base(engine)
-    auth = _clone_auth(base)
+    name = _engine_name(engine)
 
-    try:
-        async with httpx.AsyncClient(timeout=VOICE_TIMEOUT) as client:
-            # nosemgrep: request-url-outbound -- base URL is a configured engine's, looked up by name
-            r = await client.delete(f"{base}/clones/{segment}", headers=auth)
-            r.raise_for_status()
-    except httpx.HTTPError as exc:
-        raise _clone_upstream_error(exc)
+    async with _clone_lock(base, companion_id):
+        if not await _may_use_clone(db, user, name, companion_id):
+            raise _no_such_clone()
+        auth = _clone_auth(base)
+        # An engine may match the id against clone names too (Miso does), so a user's id must be one it lists: else
+        # a clone of theirs that is gone could stand in for someone else's of that name.
+        if not is_admin(user):
+            exists = await _clone_exists(base, companion_id)
+            if exists is None:
+                raise HTTPException(503, detail="The TTS server's clone list can't be read, so nothing was deleted")
+            if not exists:
+                await voice_owners.clear_owner(db, name, companion_id)
+                raise _no_such_clone()
+        try:
+            async with httpx.AsyncClient(timeout=VOICE_TIMEOUT) as client:
+                # nosemgrep: request-url-outbound -- base URL is a configured engine's, looked up by name
+                r = await client.delete(f"{base}/clones/{segment}", headers=auth)
+                r.raise_for_status()
+        except httpx.HTTPError as exc:
+            raise _clone_upstream_error(exc)
+        try:
+            await voice_owners.clear_owner(db, name, companion_id)
+        except SQLAlchemyError as exc:  # the clone is gone: a leftover row gives nobody anything
+            log.warning("voice: clone %s on %s is deleted, but its owner row is not: %r", companion_id, name, exc)
 
     log.info("voice: delete engine=%s id=%s", engine or TTS_DEFAULT_ENGINE, companion_id)
     # The clone is gone upstream by now: an empty (204) or non-JSON success body
@@ -1177,9 +1333,9 @@ async def delete_clone(companion_id: str, engine: Optional[str] = Query(default=
         return {"deleted": companion_id}
 
 
-@router.get("/health")
+@router.get("/health", dependencies=[Depends(require_user)])
 async def voice_health():
-    """Fan-out health check to Whisper and every configured TTS engine.
+    """Fan-out health check to Whisper and every configured TTS engine (needs a user: it names them).
 
     ``engines`` carries each engine's health individually; ``tts`` mirrors the
     default engine for back-compat with older UI code. Overall status is OK when

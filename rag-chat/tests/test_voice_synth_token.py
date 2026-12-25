@@ -119,10 +119,34 @@ class PlainHttpTests(_Base):
         with self.assertLogs("rag-chat", level="WARNING") as logged:
             unowned = self._say(ROUTES[0], voice_clone_id="voice_clones/open/prompt.pt")
             owned = self._say(ROUTES[0], voice_clone_id=CLONE)
-        self.assertEqual((unowned.status_code, owned.status_code), (200, 422))
+        # The engine's 422 "not found" would send the user looking for a clone that is there: say why instead.
+        self.assertEqual((unowned.status_code, owned.status_code), (200, 503))
+        self.assertIn("ARGUS_PLAIN_HTTP_KEY_HOSTS", owned.json()["detail"])
+        self.assertNotIn("miso-host", owned.text)
         self.assertEqual(self._sent(), [None, None])
         self.assertIn("miso-host:8034", "\n".join(logged.output))
         self.assertNotIn(TOKEN, "\n".join(logged.output))
+
+    def test_every_synth_route_says_the_token_was_withheld(self) -> None:
+        with patch.object(voice, "VOICE_S3_REHOST", True):
+            paced = self._say(ROUTES[0], voice_clone_id=CLONE, pause_ms=100)
+        self.assertEqual(paced.status_code, 503, paced.text)
+        self.assertEqual(self._say(ROUTES[2], voice_clone_id=CLONE).status_code, 503)
+        event = json.loads(self._say(ROUTES[1], voice_clone_id=CLONE).text.split("\n")[0].removeprefix("data: "))
+        self.assertEqual(event["status"], 503)
+        self.assertIn("ARGUS_PLAIN_HTTP_KEY_HOSTS", event["error"])
+
+    def test_another_refusal_keeps_its_422(self) -> None:
+        self._route(lambda req: httpx.Response(422, json={"detail": "text is required"}))
+        self.assertEqual(self._say(ROUTES[0], voice_clone_id=CLONE).status_code, 422)
+        self.assertEqual(self._say(ROUTES[2], voice_clone_id=CLONE).status_code, 422)
+
+
+class MissingCloneTests(_Base):
+    def test_a_missing_clone_is_a_422_when_the_token_was_sent(self) -> None:
+        self._route(lambda req: httpx.Response(422, json={"error": "Voice clone not found: x"}))
+        self.assertEqual(self._say(ROUTES[0], voice_clone_id="x").status_code, 422)
+        self.assertEqual(self._sent(), [BEARER])
 
 
 class NoTokenTests(_Base):
