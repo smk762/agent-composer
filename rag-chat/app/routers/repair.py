@@ -604,8 +604,11 @@ async def _run_git_ops(
                     error_parts.append("commit response unreadable: expected a JSON object")
                 elif r.status_code == 200:
                     commit_sha = str(data.get("sha") or "")
-                    if data.get("skipped"):
-                        log.info("Git ops: nothing to commit for job %s", job_id)
+                    if data.get("skipped") or not commit_sha:
+                        # The patch was just applied, so an empty commit means it was left behind (the audit
+                        # server doesn't stage secret-like paths): not delivered, and there is nothing to push.
+                        log.warning("Git ops: the audit server reported no commit for job %s", job_id)
+                        error_parts.append("commit skipped: the audit server reported no commit")
                     else:
                         log.info(
                             "Git ops: committed %s (%d files) for job %s",

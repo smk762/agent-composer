@@ -492,6 +492,32 @@ class RepairEndpointTests(unittest.TestCase):
                 self.assertEqual(self.router_mod._get_job(done["job_id"])["status"], status)
                 self.assertEqual(f"/audit/packs/{PACK_ID}/status" in posts, resolved, posts)
 
+    def test_a_commit_that_staged_nothing_is_a_failed_job_and_leaves_the_pack_open(self) -> None:
+        # The audit server answers 200 with no sha when it stages nothing (every file is a secret-like path, say).
+        for answer in ({"sha": "", "skipped": True}, {}):
+            for push in (True, False):
+                with self.subTest(answer=answer, push=push):
+                    posts: list[str] = []
+
+                    def handler(request: httpx.Request) -> httpx.Response:
+                        path = request.url.path
+                        if request.method != "POST":
+                            return _ok_handler(request)
+                        posts.append(path)
+                        return httpx.Response(200, json=answer if path.endswith("/commit") else {"branch": "repair/x"})
+
+                    with self._applying():
+                        _, events = self._post(
+                            {"pack_id": PACK_ID, "diff": "--- a\n+++ b\n", "apply": True, "mode": "auto_fix",
+                             "audit_api_url": BASE, "git_ops": {"enabled": True, "commit": True, "push": push}},
+                            handler=handler,
+                        )
+                    name, done = events[-1]
+                    self.assertEqual((name, done["applied"], done["status"]), ("complete", True, "failed"))
+                    self.assertIn("reported no commit", done["git_error"])
+                    self.assertNotIn(f"/audit/packs/{PACK_ID}/status", posts)
+                    self.assertNotIn("/audit/git/push", posts)
+
     def test_two_jobs_on_one_checkout_do_not_interleave(self) -> None:
         # pack-agent-composer-c23e54ac51: a commit lands on whatever branch is checked out, so
         # apply → branch → commit → push of one job must finish before another's starts.
