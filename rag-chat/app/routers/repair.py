@@ -158,7 +158,7 @@ async def run_repair(
         raise HTTPException(status_code=503, detail="Too many repair jobs are running; try again later.")
 
     # Use configured AUDIT_API_URL as default when the client doesn't override it
-    effective_audit_url = request.audit_api_url or AUDIT_API_URL
+    effective_audit_url = (request.audit_api_url or "").strip() or AUDIT_API_URL
 
     queue: asyncio.Queue[str | None] = asyncio.Queue()
 
