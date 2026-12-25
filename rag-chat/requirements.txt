@@ -15,7 +15,7 @@ cryptography==51.0.1
 # >= 2.14 limits JWKS refetches on an unknown kid (CVE-2026-101917); 2.15 fixes CVE-2026-101918.
 PyJWT==2.15.1
 python-multipart==0.0.20
-prometheus-client>=0.20.0
+prometheus-client==0.27.0
 # argus-iris GPU leases around Ollama calls (app/gpu_lease.py): the broker client
 # (argus_cortex.gpu_broker, httpx) and gpu-tenant.yaml loading (PyYAML).
-argus-cortex[remote,yaml]>=0.20,<0.21
+argus-cortex[remote,yaml]==0.20.0
