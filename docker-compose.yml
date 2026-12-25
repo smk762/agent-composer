@@ -282,9 +282,10 @@ services:
       - RAG_CHAT_ADMIN_USERS=${RAG_CHAT_ADMIN_USERS:-}
       - CF_ACCESS_TEAM_DOMAIN=${CF_ACCESS_TEAM_DOMAIN:-}
       - CF_ACCESS_AUD=${CF_ACCESS_AUD:-}
-      # Peers whose X-Forwarded-Proto/-For uvicorn believes: loopback and the rag-internal network
-      # (cloudflared). Without its proxy here, an https page can't sign in (the Origin check is a 403).
-      - FORWARDED_ALLOW_IPS=${RAG_CHAT_FORWARDED_ALLOW_IPS:-127.0.0.1,${RAG_INTERNAL_SUBNET:-10.90.18.0/24}}
+      # Peers whose X-Forwarded-Proto/-For uvicorn believes: loopback and cloudflared's pinned
+      # static IP on rag-internal (never the whole subnet). Without cloudflared here, an https
+      # page can't sign in (the Origin check is a 403).
+      - FORWARDED_ALLOW_IPS=${RAG_CHAT_FORWARDED_ALLOW_IPS:-127.0.0.1,${CLOUDFLARED_INTERNAL_IP:-10.90.18.2}}
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
       - OLLAMA_TIMEOUT=${OLLAMA_TIMEOUT:-300}
       - MEDIA_DIR=/data/media
@@ -439,14 +440,17 @@ services:
       # start; see `docker compose logs cloudflared`.
       - TUNNEL_TOKEN=${CF_TUNNEL_TOKEN}
     command: tunnel --no-autoupdate run
-    networks: [internal]
+    networks:
+      internal:
+        ipv4_address: ${CLOUDFLARED_INTERNAL_IP:-10.90.18.2}
 
 networks:
   internal:
     name: rag-internal
     driver: bridge
-    # Pinned, since rag-chat trusts this range's X-Forwarded-Proto. Outside the pools Docker assigns
-    # from by default, so no other network can take it while the stack is down.
+    # Pinned subnet so cloudflared can hold a fixed ipv4_address (CLOUDFLARED_INTERNAL_IP) that
+    # rag-chat trusts for X-Forwarded-Proto, without trusting every sidecar on the network.
+    # Outside the pools Docker assigns from by default, so no other network can take it while the stack is down.
     # A change here needs one full `up -d`: a single-service one fails and leaves that service stopped.
     ipam:
       config:
