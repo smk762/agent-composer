@@ -64,6 +64,9 @@ release's section is what its GitHub Release shows, so write for the person who 
 - `python -m app.issue_api_key` creates an API key from the command line (#47).
 - `ECHO_CLONE_TOKEN`: rag-chat's token for argus-echo's voice clones, sent when making, moving or deleting one and when
   speaking in one (#110, #227).
+- `ECHO_API_TOKEN`: argus-echo's caller token, sent on speech, clip analysis and transcription. **Set it before you
+  update argus-echo past 0.4** if echo's ports aren't on loopback: that version refuses those calls without it. A token
+  echo refuses is a 502, not a 401 that reads as your own API key.
 - `scripts/archive_models.py` keeps local copies of open-weight models (#135).
 
 ### Fixed
