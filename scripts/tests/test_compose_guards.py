@@ -110,6 +110,11 @@ class ComposeGuardTests(unittest.TestCase):
         # refuse DEV_AUTH_BYPASS when that bind is not loopback.
         self.assertIn("RAG_CHAT_BIND_IP=${RAG_CHAT_BIND_IP:-${BIND_ADDR:-127.0.0.1}}", COMPOSE)
 
+    def test_rag_chat_knows_a_tunnel_is_configured_but_not_its_token(self) -> None:
+        # pack-agent-composer-d2777a2cd1: cloudflared reaches rag-chat past the published bind.
+        self.assertEqual(_env_values("RAG_CHAT_TUNNEL_CONFIGURED"), ["${CF_TUNNEL_TOKEN:+1}"])
+        self.assertEqual(COMPOSE.count("${CF_TUNNEL_TOKEN}"), 1)  # cloudflared's own
+
     def test_ollama_port_ignores_bind_addr(self) -> None:
         ports = re.findall(r'^\s*-\s*"([^"]*):11434"$', COMPOSE, re.M)
         self.assertEqual(ports, ["${OLLAMA_BIND_IP:-127.0.0.1}:${OLLAMA_PORT:-11434}"])

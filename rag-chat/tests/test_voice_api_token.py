@@ -4,9 +4,11 @@ No network: httpx is mocked (test_voice_lease's harness). The engine stand-in an
 401 without a token it knows.
 """
 
+import asyncio
 import json
 import os
-from unittest.mock import patch
+import unittest
+from unittest.mock import AsyncMock, patch
 
 import httpx
 
@@ -134,3 +136,35 @@ class PlainHttpTests(_Base):
         self.assertEqual(self._sent(), {None})
         self.assertIn("whisper-host:8144", "\n".join(logged.output))
         self.assertNotIn(API, "\n".join(logged.output))
+
+
+class StartupWarningTests(unittest.TestCase):
+    """pack-agent-composer-e9cb75c5eb: an engine the tokens can't go to is named when rag-chat starts."""
+
+    def _start(self, token: str, allowed: str) -> str:
+        from app import main, retrieval
+
+        async def start_and_stop() -> None:
+            async with main.lifespan(main.app):
+                pass
+
+        with patch.object(voice, "ECHO_API_TOKEN", token), patch.object(voice, "ECHO_CLONE_TOKEN", ""), \
+                patch.object(voice, "WHISPER_URL", WHISPER), \
+                patch.object(voice, "TTS_ENGINES", {"xtts": "https://xtts-host", "miso": "http://127.0.0.1:8034"}), \
+                patch.object(retrieval, "embedder_status", AsyncMock(return_value={})), \
+                patch.dict(os.environ, {"ARGUS_PLAIN_HTTP_KEY_HOSTS": allowed}), \
+                self.assertLogs("rag-chat", level="WARNING") as logged:
+            voice.log.warning("assertLogs needs a line")
+            asyncio.run(start_and_stop())
+        return "\n".join(line for line in logged.output if "ARGUS_PLAIN_HTTP_KEY_HOSTS" in line)
+
+    def test_only_an_unlisted_plain_http_engine_is_named(self) -> None:
+        out = self._start(API, "")
+        self.assertIn("whisper-host:8144", out)
+        self.assertIn("cleartext", out)
+        for quiet in ("xtts-host", "127.0.0.1", API):
+            self.assertNotIn(quiet, out)
+
+    def test_silent_when_the_host_is_listed_or_no_token_is_set(self) -> None:
+        self.assertEqual(self._start(API, "whisper-host"), "")
+        self.assertEqual(self._start("", ""), "")

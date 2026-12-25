@@ -192,8 +192,15 @@ def refuse_dev_bypass_on_lan_bind(
     bypass: bool = DEV_AUTH_BYPASS,
     bind: str | None = None,
 ) -> None:
-    """DEV_AUTH_BYPASS authenticates anyone who can reach the port, so a published
-    non-loopback bind with the bypass on is refused at startup (pack-agent-composer-7cc2b4a4ac)."""
+    """DEV_AUTH_BYPASS authenticates anyone who can reach the port, so with the bypass on, startup is refused
+    for a published non-loopback bind (pack-agent-composer-7cc2b4a4ac) and when a Cloudflare tunnel is configured:
+    cloudflared reaches rag-chat over the internal network, whatever the bind (pack-agent-composer-d2777a2cd1).
+    Compose sets RAG_CHAT_TUNNEL_CONFIGURED when CF_TUNNEL_TOKEN is set, never the token itself."""
+    if bypass and os.getenv("RAG_CHAT_TUNNEL_CONFIGURED", "").strip():
+        raise RuntimeError(
+            "DEV_AUTH_BYPASS=1 is refused when a Cloudflare tunnel is configured (CF_TUNNEL_TOKEN): the tunnel "
+            "reaches rag-chat past its loopback bind. Unset the token or turn the bypass off"
+        )
     published = bind if bind is not None else (
         os.getenv("RAG_CHAT_BIND_IP") or os.getenv("BIND_ADDR") or "127.0.0.1"
     )

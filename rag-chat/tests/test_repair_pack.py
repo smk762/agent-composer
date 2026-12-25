@@ -437,6 +437,93 @@ class RepairEndpointTests(unittest.TestCase):
             self.assertIn(why, done["error"])
             self.assertEqual(self.router_mod._get_job(done["job_id"])["status"], "failed", why)
 
+    def _applying(self, apply_fn=lambda path, patch_text: None):
+        """The patches under which an auto_fix run proposes a patch, passes validation and applies it."""
+        import contextlib
+
+        async def fake_generate(prompt: str, model: str, system: str) -> str:
+            return "```diff\n--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-a\n+b\n```"
+
+        async def fake_path(repo: str):
+            return self.repo_dir
+
+        stack = contextlib.ExitStack()
+        for p in (
+            patch.object(multi_model, "_generate", fake_generate),
+            patch.object(multi_model, "_validate_via_api", _audit_passes),
+            patch.object(self.router_mod, "_resolve_repo_path", fake_path),
+            patch.object(self.router_mod, "apply_inplace", apply_fn),
+            patch.object(self.router_mod, "AUDIT_API_TOKEN", "t"),
+            patch.dict("os.environ", {"ARGUS_PLAIN_HTTP_KEY_HOSTS": "audit.test:8765"}),
+        ):
+            stack.enter_context(p)
+        return stack
+
+    def test_failed_git_ops_is_a_failed_job_and_leaves_the_pack_open(self) -> None:
+        # pack-agent-composer-e8629cb9dd
+        for failing, resolved, status in (("push", False, "failed"), ("commit", False, "failed"), ("", True, "completed")):
+            with self.subTest(failing=failing):
+                posts: list[str] = []
+
+                def handler(request: httpx.Request) -> httpx.Response:
+                    path = request.url.path
+                    if request.method != "POST":
+                        return _ok_handler(request)
+                    posts.append(path)
+                    if failing and path.endswith(f"/audit/git/{failing}"):
+                        return httpx.Response(500, text="no")
+                    return httpx.Response(200, json={"branch": "repair/x", "sha": "abc123", "pushed": True})
+
+                with self._applying():
+                    _, events = self._post(
+                        {"pack_id": PACK_ID, "diff": "--- a\n+++ b\n", "apply": True, "mode": "auto_fix",
+                         "audit_api_url": BASE, "git_ops": {"enabled": True, "commit": True, "push": True}},
+                        handler=handler,
+                    )
+                name, done = events[-1]
+                self.assertEqual((name, done["applied"], done["status"]), ("complete", True, status))
+                self.assertEqual(bool(done["git_error"]), bool(failing))
+                self.assertEqual(self.router_mod._get_job(done["job_id"])["status"], status)
+                self.assertEqual(f"/audit/packs/{PACK_ID}/status" in posts, resolved, posts)
+
+    def test_two_jobs_on_one_checkout_do_not_interleave(self) -> None:
+        # pack-agent-composer-c23e54ac51: a commit lands on whatever branch is checked out, so
+        # apply → branch → commit → push of one job must finish before another's starts.
+        import asyncio
+
+        from app.models.schemas import AuthContext
+        from app.repair.models import RepairRequest
+
+        steps: list[tuple[str, str]] = []
+        running = {"now": 0, "most": 0}
+
+        async def git_ops(*, job_id, repo, **kw):
+            steps.append((job_id, repo))
+            running["now"] += 1
+            running["most"] = max(running["most"], running["now"])
+            for _ in range(20):
+                await asyncio.sleep(0.005)
+            running["now"] -= 1
+            steps.append((job_id, repo))
+            return "repair/x", "abc", "", ""
+
+        async def run(*repos: str) -> None:
+            steps.clear()
+            running.update(now=0, most=0)
+            for repo in repos:
+                await self.router_mod.run_repair(
+                    RepairRequest(repo=repo, diff="--- a\n+++ b\n", validate_tests=False, apply=True, mode="auto_fix",
+                                  audit_api_url=BASE, git_ops={"enabled": True}),
+                    auth=AuthContext(user_id="u", via="dev"))
+            await asyncio.gather(*list(self.router_mod._tasks))
+
+        with self._applying(), patch.object(self.router_mod, "_run_git_ops", git_ops):
+            asyncio.run(run("one", "one"))
+            self.assertEqual(len(steps), 4)
+            self.assertEqual(running["most"], 1)
+            asyncio.run(run("one", "two"))  # different checkouts still run side by side
+            self.assertEqual(running["most"], 2)
+
     def test_apply_without_an_audit_api_is_refused(self) -> None:
         """No audit API means no validation, so nothing may be written (2ddf94f0cd)."""
         for body in ({"apply": True, "mode": "auto_fix"}, {"git_ops": {"enabled": True}}):
@@ -722,14 +809,37 @@ class RepairAuthGateTest(unittest.TestCase):
 
         body = {"repo": "argus-cortex", "diff": "--- a\n+++ b\n", "validate_tests": False, "apply": True}
         with patch.object(auth, "CF_ACCESS_TEAM_DOMAIN", TEAM), patch.object(auth, "CF_ACCESS_AUD", AUD), \
+                patch.object(auth, "RAG_CHAT_ADMIN_USERS", frozenset({"ops@example.com"})), \
                 patch.object(auth, "_jwks_client", lambda team: _FakeJwks()):
             r = self.client.post("/api/repair/run", json=body,
-                                 headers={"Cf-Access-Jwt-Assertion": _token(email="ops@example.com")})
+                                 headers={"Cf-Access-Jwt-Assertion": _token(email="ops@example.com"),
+                                          "X-Requested-With": "XMLHttpRequest"})
             self.assertEqual(r.status_code, 200)
             # The bare email header is forgeable and never enough on its own.
             r = self.client.post("/api/repair/run", json=body,
                                  headers={"Cf-Access-Authenticated-User-Email": "ops@example.com"})
             self.assertEqual(r.status_code, 401)
+
+    def test_writes_need_an_admin(self) -> None:
+        # pack-agent-composer-2fe954ccc8: any user could write to the server's checkouts and push
+        # with its audit token by leaving the audit URLs out.
+        from app import auth
+        from app.auth import require_user
+        from app.models.schemas import AuthContext
+
+        self.client.app.dependency_overrides[require_user] = lambda: AuthContext(user_id="bob@example.com", via="apikey")
+        writes = ({"apply": True, "mode": "auto_fix"}, {"git_ops": {"enabled": True}})
+        with patch.object(auth, "RAG_CHAT_ADMIN_USERS", frozenset({"admin@example.com"})), \
+                patch.object(multi_model, "_generate") as generate:
+            for body in writes:
+                with self.subTest(body=body):
+                    self.assertEqual(self._run(**body).status_code, 403)
+            generate.assert_not_called()
+        with patch.object(auth, "RAG_CHAT_ADMIN_USERS", frozenset({"bob@example.com"})), \
+                patch.object(url_policy, "_resolve", _fake_resolve):
+            self.assertEqual(self._run(apply=True, mode="review").status_code, 200)
+        with patch.object(auth, "RAG_CHAT_ADMIN_USERS", frozenset()):  # read-only runs stay open to every user
+            self.assertEqual(self._run(mode="review", git_ops={"enabled": False}).status_code, 200)
 
     def test_read_only_runs_require_auth(self) -> None:
         # Read-only runs still drive the LLM loop, search the private code index and fetch

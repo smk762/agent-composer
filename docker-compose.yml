@@ -279,6 +279,9 @@ services:
       - DEV_AUTH_BYPASS=${DEV_AUTH_BYPASS:-0}
       # The published bind, so startup can refuse DEV_AUTH_BYPASS on a LAN address.
       - RAG_CHAT_BIND_IP=${RAG_CHAT_BIND_IP:-${BIND_ADDR:-127.0.0.1}}
+      # "1" when a tunnel token is set (never the token): cloudflared reaches rag-chat over rag-internal,
+      # past that bind, so startup refuses DEV_AUTH_BYPASS then too.
+      - RAG_CHAT_TUNNEL_CONFIGURED=${CF_TUNNEL_TOKEN:+1}
       - BIND_ADDR=${BIND_ADDR:-127.0.0.1}
       - DEV_DEFAULT_USER=${DEV_DEFAULT_USER:-dev@example.com}
       - DEV_AUTH_USERS=${DEV_AUTH_USERS:-}
