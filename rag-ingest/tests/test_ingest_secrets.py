@@ -113,6 +113,25 @@ class WhitespaceSecretTests(unittest.TestCase):
                 self.assertNotEqual(r.returncode, 0)
                 self.assertIn("INGEST_SHARED_SECRET", r.stderr)
 
+    def test_low_entropy_secret_refuses_to_start(self) -> None:
+        # pack-agent-composer-d685fb29d1: repeated characters or low-diversity strings must be rejected.
+        for secret in (
+            "a" * 32,
+            "ab" * 20,
+            "abcd" * 16,
+            "passwordpasswordpasswordpassword",
+            "a" * 24 + "bcdefghij",
+        ):
+            with self.subTest(secret=repr(secret)):
+                r = subprocess.run(
+                    [sys.executable, "-c", "import app.main"],
+                    cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                    env={**os.environ, "INGEST_SHARED_SECRET": secret},
+                    capture_output=True, text=True, timeout=120,
+                )
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("INGEST_SHARED_SECRET", r.stderr)
+
 
 class RedactedQueryTests(unittest.TestCase):
     def test_password_in_query_is_not_logged(self) -> None:
