@@ -13,8 +13,9 @@
 # The sidecars listen on loopback, so iris reaches every argus-http resident through
 # rag-chat's gateway, <rag-chat>/api/runtime/residents/<name>. The gateway needs a
 # rag-chat API key as Bearer even for reads (RAG_CHAT_API_KEY on the broker; issue one
-# with `docker exec rag-chat python -m app.issue_api_key --user argus-iris`; iris's
-# config sends it with token_env: RAG_CHAT_API_KEY). rag-chat adds ARGUS_ADMIN_TOKEN
+# with `docker exec rag-chat python -m app.issue_api_key --user argus-iris` and list
+# `argus-iris` in RAG_CHAT_ADMIN_USERS so admin POSTs are allowed; iris's config sends
+# it with token_env: RAG_CHAT_API_KEY). rag-chat adds ARGUS_ADMIN_TOKEN
 # itself when it calls a sidecar's /admin/*, so these residents have admin_auth false:
 # true would make iris send the admin token as the Bearer, which rag-chat refuses as an
 # unknown API key. Tokens live in each host's .env, never here.

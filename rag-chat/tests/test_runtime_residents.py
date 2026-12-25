@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from app import auth
 from app.db import get_db
+from app.models.schemas import AuthContext
 from app.routers import runtime
 
 
@@ -46,6 +47,12 @@ class _Upstream:
         status, body = answer
         return httpx.Response(status, json=body, request=request)
 
+    async def get(self, url, **kwargs):
+        return await self.request("GET", url, **kwargs)
+
+    async def post(self, url, **kwargs):
+        return await self.request("POST", url, **kwargs)
+
 
 class ResidentGatewayTest(unittest.TestCase):
     def setUp(self) -> None:
@@ -74,7 +81,65 @@ class ResidentGatewayTest(unittest.TestCase):
         with patch.object(auth, "DEV_AUTH_BYPASS", False):
             self.assertEqual(self.client.get("/api/runtime/residents").status_code, 401)
             self.assertEqual(self.client.post("/api/runtime/residents/infinity/admin/unload").status_code, 401)
+            self.assertEqual(self.client.post("/api/runtime/infinity/wake").status_code, 401)
+            self.assertEqual(self.client.post("/api/runtime/infinity/evict").status_code, 401)
         self.assertEqual(_Upstream.calls, [])
+
+    def test_admin_routes_require_admin_user(self) -> None:
+        # pack-agent-composer-f36f2b1c37: non-admin authenticated users must not drive
+        # sidecar /admin/* POSTs that attach ARGUS_ADMIN_TOKEN.
+        app = self.client.app
+        _Upstream.answers["http://inf:7997/admin/unload"] = (200, {"ok": True})
+        _Upstream.answers["http://inf:7997/admin/evict"] = (200, {"ok": True})
+        _Upstream.answers["http://inf:7997/admin/wake"] = (200, {"ok": True})
+        _Upstream.answers["http://mb:7998/admin/unload"] = (200, {"ok": True})
+
+        admin_paths = (
+            "/api/runtime/residents/infinity/admin/unload",
+            "/api/runtime/residents/infinity/admin/evict",
+            "/api/runtime/residents/infinity/admin/wake",
+            "/api/runtime/residents/modernbert/admin/unload",
+            "/api/runtime/infinity/wake",
+            "/api/runtime/infinity/evict",
+        )
+
+        try:
+            # Default empty RAG_CHAT_ADMIN_USERS refuses everyone (fail closed).
+            app.dependency_overrides[auth.require_user] = lambda: AuthContext(user_id="argus-iris", via="apikey")
+            with patch.object(auth, "RAG_CHAT_ADMIN_USERS", frozenset()), \
+                    patch.object(runtime, "ARGUS_ADMIN_TOKEN", "s3cret"):
+                for path in admin_paths:
+                    with self.subTest(empty_admins=path):
+                        self.assertEqual(self.client.post(path).status_code, 403, path)
+                self.assertEqual(_Upstream.calls, [])
+
+            # Non-admin user is refused even when another user is in RAG_CHAT_ADMIN_USERS.
+            app.dependency_overrides[auth.require_user] = lambda: AuthContext(user_id="ordinary@example.com", via="apikey")
+            with patch.object(auth, "RAG_CHAT_ADMIN_USERS", frozenset({"argus-iris"})), \
+                    patch.object(runtime, "ARGUS_ADMIN_TOKEN", "s3cret"):
+                for path in admin_paths:
+                    with self.subTest(non_admin=path):
+                        self.assertEqual(self.client.post(path).status_code, 403, path)
+                self.assertEqual(_Upstream.calls, [])
+
+                # Read-only resident status stays available to ordinary authenticated users.
+                _Upstream.answers["http://inf:7997/health"] = (200, {"gpu": {"loaded": False}})
+                self.assertEqual(self.client.get("/api/runtime/residents/infinity/health").status_code, 200)
+
+            # Listed admin (case-insensitive ASCII match, e.g. argus-iris) succeeds and forwards token.
+            _Upstream.calls.clear()
+            app.dependency_overrides[auth.require_user] = lambda: AuthContext(user_id="Argus-Iris", via="apikey")
+            with patch.object(auth, "RAG_CHAT_ADMIN_USERS", frozenset({"argus-iris"})), \
+                    patch.object(runtime, "ARGUS_ADMIN_TOKEN", "s3cret"):
+                for path in admin_paths:
+                    with self.subTest(admin=path):
+                        r = self.client.post(path)
+                        self.assertEqual(r.status_code, 200, path)
+                self.assertEqual(len(_Upstream.calls), len(admin_paths))
+                for _method, _url, headers in _Upstream.calls:
+                    self.assertEqual(headers, {"Authorization": "Bearer s3cret"})
+        finally:
+            app.dependency_overrides.pop(auth.require_user, None)
 
     def test_unknown_resident_and_action(self) -> None:
         self.assertEqual(self.client.get("/api/runtime/residents/nope/health").status_code, 404)
@@ -146,7 +211,13 @@ class ResidentGatewayTest(unittest.TestCase):
         self.assertEqual(_Upstream.calls, [("GET", "http://inf:7997/x?a=1", {})])
 
     def test_unreachable_admin_is_503(self) -> None:
+        with patch.object(runtime, "ARGUS_ADMIN_TOKEN", "s3cret"):
+            self.assertEqual(self.client.post("/api/runtime/residents/modernbert/admin/wake").status_code, 503)
+
+    def test_unset_admin_token_fails_closed_without_calling_sidecar(self) -> None:
         self.assertEqual(self.client.post("/api/runtime/residents/modernbert/admin/wake").status_code, 503)
+        self.assertEqual(self.client.post("/api/runtime/infinity/evict").status_code, 503)
+        self.assertEqual(_Upstream.calls, [])
 
 
 class KeepAliveSwitchTest(unittest.TestCase):
@@ -346,9 +417,12 @@ class OllamaWakeAndErrorsTest(unittest.TestCase):
         app.include_router(runtime.router)
         app.dependency_overrides[get_db] = no_db
         self.client = TestClient(app)
-        p = patch.object(auth, "DEV_AUTH_BYPASS", True)
-        p.start()
-        self.addCleanup(p.stop)
+        for p in (
+            patch.object(auth, "DEV_AUTH_BYPASS", True),
+            patch.object(runtime, "ARGUS_ADMIN_TOKEN", "s3cret"),
+        ):
+            p.start()
+            self.addCleanup(p.stop)
 
     def test_blank_model_wakes_the_chat_model(self) -> None:
         sent: list = []
