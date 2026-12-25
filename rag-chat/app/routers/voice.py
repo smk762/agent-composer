@@ -992,6 +992,22 @@ async def _clone_exists(base: str, companion_id: str) -> Optional[bool]:
     return any(isinstance(c, dict) and c.get("companion_id") == companion_id for c in listed)
 
 
+async def _clone_stored(base: str, companion_id: str, auth: dict) -> Optional[bool]:
+    """Whether the engine holds ``companion_id``, asked for by id; None if it doesn't say.
+
+    An engine leaves a clone it can't read just then out of its list, so the list alone doesn't prove one gone. Only
+    the status is read, never the archive.
+    """
+    try:
+        async with httpx.AsyncClient(timeout=VOICE_TIMEOUT) as client:
+            # nosemgrep: request-url-outbound -- base URL is a configured engine's, looked up by name
+            async with client.stream("GET", f"{base}/clones/{_companion_segment(companion_id)}/download", headers=auth) as r:
+                status = r.status_code
+    except httpx.HTTPError:
+        return None
+    return False if status == 404 else True if status < 300 else None
+
+
 # One lock per (engine, companion_id): the existence check and the engine's /clone-voice run
 # under it, so a second create can't land between them and overwrite the first (rag-chat runs
 # one uvicorn worker). Weak values: a lock goes once no request holds it.
@@ -1033,15 +1049,39 @@ async def _engines_for_clone(db: AsyncSession, user: AuthContext, chain: list, v
     return allowed
 
 
-async def _record_owner(db: AsyncSession, engine: str, stored: object, sent_id: str, user_id: str) -> None:
+def _surely_not_stored(exc: httpx.HTTPError) -> bool:
+    """Whether a failed /clone-voice call certainly stored nothing: the engine refused it or was never reached. After
+    a timeout, a dropped connection or a gateway's 502/504 the engine may still finish."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code not in (502, 504)
+    return isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
+
+
+async def _reserve_owner(db: AsyncSession, engine: str, companion_id: str, user_id: str) -> None:
+    """Record the owner before the engine is called, so a clone it stores after rag-chat gave up waiting has one."""
+    try:
+        await voice_owners.set_owner(db, engine, companion_id, user_id)
+    except SQLAlchemyError as exc:
+        log.error("voice: owner of clone %s on %s could not be saved: %r", companion_id, engine, exc)
+        raise HTTPException(503, detail="The voice clone's owner could not be saved, so no clone was made")
+
+
+async def _release_owner(db: AsyncSession, engine: str, companion_id: str) -> None:
+    try:
+        await voice_owners.clear_owner(db, engine, companion_id)
+    except SQLAlchemyError as exc:
+        log.warning("voice: unused owner row of clone %s on %s could not be removed: %r", companion_id, engine, exc)
+
+
+async def _record_owner(db: AsyncSession, engine: str, stored: object, sent_id: str, user_id: str) -> Optional[str]:
     """Record ``user_id`` as the owner of the clone an engine just stored, under the id its answer names
-    (an import takes its id from the archive)."""
+    (an import takes its id from the archive). Returns that id."""
     answer = stored if isinstance(stored, dict) else {}
     companion_id = voice_owners.companion_of(answer.get("voice_clone_id"))
     companion_id = companion_id or voice_owners.companion_of(answer.get("companion_id")) or sent_id
     if not companion_id:
         log.error("voice: engine %s named no id for a stored clone, so it has no owner (admins only)", engine)
-        return
+        return None
     try:
         await voice_owners.set_owner(db, engine, companion_id, user_id)
     except SQLAlchemyError as exc:
@@ -1049,6 +1089,7 @@ async def _record_owner(db: AsyncSession, engine: str, stored: object, sent_id: 
         raise HTTPException(
             503, detail="The voice clone was stored, but its owner could not be saved; ask an admin to assign it"
         )
+    return companion_id
 
 
 def _slugify(name: str) -> str:
@@ -1084,7 +1125,8 @@ async def clone_voice(
     409 unless `replace` is true, and a 403 when it is someone else's, whatever
     `replace` says. If the engine's clone list can't be read, the clone goes
     ahead, as with `replace`, for the id's owner or an admin; for anyone else it
-    is a 503, since the id could be someone's.
+    is a 503, since the id could be someone's. The owner is recorded before the
+    engine is called, so a clone stored after a timeout is still its maker's.
     """
     _require_tts()
     base = _tts_base(engine)
@@ -1111,12 +1153,20 @@ async def clone_voice(
         owner = await voice_owners.owner_of(db, name, cid)
         mine = is_admin(user) or owner == user.user_id
         exists = await _clone_exists(base, cid) if not (replace and mine) else None
+        if exists is False and owner and owner != user.user_id:
+            exists = await _clone_stored(base, cid, auth)  # someone's on record: an unlisted clone may still be theirs
         if exists and not mine:
             raise HTTPException(403, detail=f"Voice clone '{cid}' belongs to someone else; choose another name")
         if exists is None and not mine:
             raise HTTPException(503, detail="The TTS server's clone list can't be read, so this name can't be checked")
         if exists and not replace:
             raise HTTPException(409, detail=f"Voice clone '{cid}' already exists; send replace=true to overwrite it")
+
+        # An admin who replaces a user's clone doesn't take it over; a row left by a clone that is gone doesn't count.
+        new_owner = owner if owner and exists is not False else user.user_id
+        reserved = new_owner != owner
+        if reserved:
+            await _reserve_owner(db, name, cid, new_owner)
 
         t0 = time.monotonic()
         try:
@@ -1125,10 +1175,14 @@ async def clone_voice(
                 r = await client.post(f"{base}/clone-voice", files=files, data=form, headers=auth)
                 r.raise_for_status()
         except httpx.HTTPError as exc:
+            if reserved and _surely_not_stored(exc):
+                await _release_owner(db, name, cid)
             raise _clone_upstream_error(exc)
         data = _json_body(r, "TTS server")
-        # An admin who replaces a user's clone doesn't take it over; a row left by a clone that is gone doesn't count.
-        await _record_owner(db, name, data, cid, owner if owner and exists is not False else user.user_id)
+        # Again: the engine may have chosen another id, or an import may have taken this one meanwhile.
+        stored_as = await _record_owner(db, name, data, cid, new_owner)
+        if reserved and stored_as != cid:
+            await _release_owner(db, name, cid)
 
     elapsed_ms = int((time.monotonic() - t0) * 1000)
     log.info(
@@ -1307,8 +1361,10 @@ async def delete_clone(
         # a clone of theirs that is gone could stand in for someone else's of that name.
         if not is_admin(user):
             exists = await _clone_exists(base, companion_id)
+            if exists is False:
+                exists = await _clone_stored(base, companion_id, auth)
             if exists is None:
-                raise HTTPException(503, detail="The TTS server's clone list can't be read, so nothing was deleted")
+                raise HTTPException(503, detail="The TTS server can't say whether this clone exists, so nothing was deleted")
             if not exists:
                 await voice_owners.clear_owner(db, name, companion_id)
                 raise _no_such_clone()
@@ -1333,8 +1389,8 @@ async def delete_clone(
         return {"deleted": companion_id}
 
 
-@router.get("/health", dependencies=[Depends(require_user)])
-async def voice_health():
+@router.get("/health")
+async def voice_health(user: AuthContext = Depends(require_user)):
     """Fan-out health check to Whisper and every configured TTS engine (needs a user: it names them).
 
     ``engines`` carries each engine's health individually; ``tts`` mirrors the

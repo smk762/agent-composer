@@ -61,8 +61,9 @@ async def engines_owned(db: AsyncSession, companion_id: str, user_id: str) -> se
 
 
 async def set_owner(db: AsyncSession, engine: str, companion_id: str, user_id: str) -> None:
-    await db.merge(VoiceCloneOwner(engine=engine, companion_id=companion_id, user_id=user_id))
+    row = await db.merge(VoiceCloneOwner(engine=engine, companion_id=companion_id, user_id=user_id))
     await db.commit()
+    db.expunge(row)  # a later call must read the row again: another request may have changed it
 
 
 async def clear_owner(db: AsyncSession, engine: str, companion_id: str) -> None:

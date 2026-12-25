@@ -44,6 +44,8 @@ class _Base(unittest.TestCase):
         self.requests: list[httpx.Request] = []
         self.list_status = 200
         self.down: set[str] = set()
+        self.unlisted: set[str] = set()  # stored, but left out of the list (echo can't read its meta.json)
+        self.create_answer = None  # after storing: an exception to raise or a response to send
 
         def as_user(request: Request) -> AuthContext:
             return AuthContext(user_id=request.headers["x-test-user"], via="apikey")
@@ -82,19 +84,23 @@ class _Base(unittest.TestCase):
         store, path = self.stored[base], req.url.path
         if path == "/clones":
             return httpx.Response(self.list_status, json={"clones": [
-                {"companion_id": c, "voice_clone_id": _key(c), "name": n} for c, n in store.items()]})
+                {"companion_id": c, "voice_clone_id": _key(c), "name": n} for c, n in store.items() if c not in self.unlisted]})
         if path in ("/clone-voice", "/clones/import"):
             field = re.search(rb'name="companion_id"\r\n\r\n([^\r]*)', req.content)
             name = re.search(rb'name="voice_name"\r\n\r\n([^\r]*)', req.content)
             cid = field.group(1).decode() or "from-archive"
             if path == "/clones/import" and cid in store:
                 return httpx.Response(409, json={"error": "exists"})
+            if isinstance(self.create_answer, httpx.Response):
+                return self.create_answer
             store[cid] = name.group(1).decode()
+            if self.create_answer:
+                raise self.create_answer
             return httpx.Response(200, json={"companion_id": cid, "voice_clone_id": _key(cid)})
         if m := re.fullmatch(r"/clones/([^/]+)(/download)?", path):
             if m[1] not in store:
-                # Miso also matches the id against clone names.
-                named = [c for c, n in store.items() if n == m[1]]
+                # Miso's delete also matches the id against clone names.
+                named = [c for c, n in store.items() if n == m[1]] if req.method == "DELETE" else []
                 if not named:
                     return httpx.Response(404, json={"error": "Voice clone not found"})
                 m = (None, named[0], m[2])
@@ -184,6 +190,27 @@ class OtherUserTests(_Base):
         self.assertEqual(self._create("ann", companion_id="alice", replace="true").status_code, 200)
         self.assertEqual(self._create("root", companion_id="new").status_code, 200)
 
+    def test_an_owned_clone_the_list_leaves_out_is_still_its_owners(self) -> None:
+        self.unlisted = {"alice"}
+        self.assertEqual(self._create("bob", "Bob's", companion_id="alice", replace="true").status_code, 403)
+        self.assertEqual(self._create("root", companion_id="alice").status_code, 409)
+        self.assertEqual(self.stored[XTTS]["alice"], "Ann's")
+        self.assertEqual(self.db.owners(), {("xtts", "alice"): "ann"})
+        self.assertEqual(self._as("ann", "DELETE", "/api/voice/clones/alice").status_code, 200)
+        self.assertNotIn("alice", self.stored[XTTS])
+
+    def test_an_engine_that_cannot_say_an_unlisted_clone_is_gone_keeps_it_its_owners(self) -> None:
+        self.unlisted = {"alice"}
+
+        async def unsure(*a):
+            return None
+
+        with patch.object(voice, "_clone_stored", unsure):
+            self.assertEqual(self._create("bob", companion_id="alice").status_code, 503)
+            self.assertEqual(self._as("ann", "DELETE", "/api/voice/clones/alice").status_code, 503)
+        self.assertEqual(self.stored[XTTS]["alice"], "Ann's")
+        self.assertEqual(self.db.owners(), {("xtts", "alice"): "ann"})
+
     def test_speech_without_a_clone_needs_no_owner(self) -> None:
         for route in SYNTH:
             self.assertEqual(self._as("bob", "POST", route, json={"text": "hi"}).status_code, 200)
@@ -252,15 +279,53 @@ class AdminTests(_Base):
 
 
 class RecordFailureTests(_Base):
+    def test_a_clone_stored_after_a_timeout_is_its_makers(self) -> None:
+        self.create_answer = httpx.ReadTimeout("slow")
+        self.assertEqual(self._create("ann").status_code, 504)
+        self.create_answer = None
+        self.assertEqual(self._listed("ann"), ["alice"])
+        self.assertEqual(self._create("bob", replace="true").status_code, 403)
+        self.assertEqual(self._create("ann", replace="true").status_code, 200)
+
+    def test_a_refused_create_leaves_no_owner(self) -> None:
+        self.create_answer = httpx.Response(422, json={"error": "too short"})
+        self.assertEqual(self._create("ann").status_code, 422)
+        self.assertEqual(self.db.owners(), {})
+        self.create_answer, self.stored[XTTS] = httpx.Response(503, json={"error": "loading"}), {"alice": "Ann's"}
+        self.db.own("xtts", "alice", "ann")
+        self.assertEqual(self._create("ann", replace="true").status_code, 503)
+        self.assertEqual(self.db.owners(), {("xtts", "alice"): "ann"})  # a refused replace keeps the owner
+
+    def test_an_id_the_engine_chose_is_the_only_one_recorded(self) -> None:
+        self.create_answer = httpx.Response(200, json={"voice_clone_id": "x9"})
+        self.assertEqual(self._create("ann").status_code, 200)
+        self.assertEqual(self.db.owners(), {("xtts", "x9"): "ann"})
+
+    def test_the_last_writer_owns_the_voice_even_if_an_import_landed_meanwhile(self) -> None:
+        real = self._engine
+
+        def engine(req):
+            answer = real(req)
+            if req.url.path == "/clone-voice":
+                self.db._run("UPDATE voice_clone_owners SET user_id = 'ann'")
+            return answer
+
+        self._engine = engine
+        self.assertEqual(self._create("bob").status_code, 200)
+        self.assertEqual(self.db.owners(), {("xtts", "alice"): "bob"})
+
     def test_an_owner_that_cannot_be_saved_is_reported(self) -> None:
         async def broken(*a):
             raise OperationalError("INSERT", {}, Exception("db-host refused"))
 
         with patch.object(voice_owners, "set_owner", broken), self.assertLogs("rag-chat", level="ERROR"):
-            r = self._create("ann")
-        self.assertEqual(r.status_code, 503)
-        self.assertIn("ask an admin", r.json()["detail"])
-        self.assertNotIn("db-host", r.text)
+            made = self._create("ann")
+            self.assertEqual(self.stored[XTTS], {})  # no clone without an owner
+            imported = self._as("ann", "POST", "/api/voice/clones/import", files=ZIP)
+        self.assertEqual((made.status_code, imported.status_code), (503, 503))
+        self.assertIn("no clone was made", made.json()["detail"])
+        self.assertIn("ask an admin", imported.json()["detail"])
+        self.assertNotIn("db-host", made.text + imported.text)
 
 
 class CliTests(unittest.TestCase):
