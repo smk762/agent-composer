@@ -338,15 +338,52 @@ def _upstream_url(path: str) -> Optional[URL]:
     return URL(f"{UPSTREAM}/{urllib.parse.quote(canonical, safe=_PATH_SAFE)}", encoded=True)
 
 
-def _client_location(location: str) -> str:
-    """A redirect's Location as the client can use it.
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
-    The child names itself by its own address (http://127.0.0.1:7998/...), which means nothing to the client, so
-    that becomes a path on this server. One leading slash only: ``//host`` would name another server.
+
+def _upstream_origin() -> tuple[str, set[str], int]:
+    parsed = urllib.parse.urlsplit(UPSTREAM)
+    scheme = (parsed.scheme or "http").lower()
+    host = (parsed.hostname or "").lower()
+    port = parsed.port if parsed.port is not None else (443 if scheme == "https" else 80)
+    hosts = set(_LOOPBACK_HOSTS) if host in _LOOPBACK_HOSTS else {host}
+    return scheme, hosts, port
+
+
+def _client_location(location: str) -> Optional[str]:
+    """Normalise a redirect Location for the client, or return None to drop unsafe targets.
+
+    - Absolute URLs whose origin matches the upstream child (case-insensitively, including
+      loopback aliases on the child's port) become a single-slash local path.
+    - Relative paths that cannot be interpreted as protocol-relative (``//`` or ``/\\``)
+      are kept as-is.
+    - Non-upstream absolute URLs, protocol-relative URLs, backslash-prefixed URLs, and
+      control characters are rejected (None) so the proxy never emits an open redirect.
     """
-    if location == UPSTREAM or location.startswith((f"{UPSTREAM}/", f"{UPSTREAM}?")):
-        return "/" + location[len(UPSTREAM):].lstrip("/\\")
-    return location
+    raw = location.strip()
+    if not raw or any(unicodedata.category(c) == "Cc" for c in raw):
+        return None
+    try:
+        parsed = urllib.parse.urlsplit(raw)
+        norm_parsed = urllib.parse.urlsplit(raw.replace("\\", "/"))
+    except ValueError:
+        return None
+    if parsed.scheme or parsed.netloc or norm_parsed.scheme or norm_parsed.netloc:
+        if parsed.scheme and parsed.hostname and parsed.username is None and parsed.password is None:
+            u_scheme, u_hosts, u_port = _upstream_origin()
+            scheme = parsed.scheme.lower()
+            host = parsed.hostname.lower()
+            try:
+                port = parsed.port if parsed.port is not None else (443 if scheme == "https" else 80)
+            except ValueError:
+                return None
+            if scheme == u_scheme and host in u_hosts and port == u_port:
+                tail = urllib.parse.urlunsplit(("", "", parsed.path, parsed.query, parsed.fragment))
+                return "/" + tail.lstrip("/\\")
+        return None
+    if raw.startswith(("//", "/\\", "\\")):
+        return None
+    return raw
 
 
 async def _read_capped(chunks: AsyncIterator[bytes], limit: int, status: int, what: str) -> bytes:
@@ -397,9 +434,13 @@ async def proxy(path: str, request: Request) -> Response:
                     for key, value in upstream_response.headers.items()
                     if key.lower() not in HOP_BY_HOP_HEADERS and key.lower() not in STALE_BODY_HEADERS
                 }
-                for key in response_headers:
+                for key in list(response_headers):
                     if key.lower() == "location":
-                        response_headers[key] = _client_location(response_headers[key])
+                        safe_loc = _client_location(response_headers[key])
+                        if safe_loc is None:
+                            del response_headers[key]
+                        else:
+                            response_headers[key] = safe_loc
                 content_type = upstream_response.headers.get("content-type")
                 status_code = upstream_response.status
         return Response(

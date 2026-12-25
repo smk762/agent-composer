@@ -194,7 +194,7 @@ class ProxyEncodingTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_an_upstream_redirect_goes_back_to_the_client_unfollowed(self):
         for method in ("GET", "POST"):
-            for location in ("/admin/status", "/embeddings/", "https://elsewhere.example/x"):
+            for location in ("/admin/status", "/embeddings/"):
                 with self.subTest(method=method, location=location):
                     resp = await self._redirected(location, method)
                     self.assertEqual((resp.status_code, resp.headers["location"]), (307, location))
@@ -210,8 +210,28 @@ class ProxyEncodingTests(unittest.IsolatedAsyncioTestCase):
             ("/\\elsewhere.example/x", "/elsewhere.example/x"),
         ):
             self.assertEqual(manager._client_location(manager.UPSTREAM + path), wanted)
-        for other in (f"{manager.UPSTREAM}0/x", "https://elsewhere.example/x", "//elsewhere.example/x", "next"):
-            self.assertEqual(manager._client_location(other), other)
+        # Uppercase scheme and loopback alias (localhost) on the upstream port also rewrite to a local path.
+        port = URL(manager.UPSTREAM).port
+        self.assertEqual(manager._client_location(f"HTTP://LOCALHOST:{port}/embeddings/"), "/embeddings/")
+        self.assertEqual(manager._client_location("next"), "next")
+
+    async def test_non_upstream_and_protocol_relative_redirects_are_dropped(self):
+        # pack-agent-composer-ec2fb9b431: non-upstream absolute URLs and protocol/backslash-relative
+        # Locations must never pass through verbatim as open redirects.
+        for bad in (
+            "//evil.example/x",
+            "/\\evil.example/x",
+            "\\evil.example/x",
+            "https://elsewhere.example/x",
+            f"{manager.UPSTREAM}0/x",
+            "javascript:alert(1)",
+        ):
+            with self.subTest(location=bad):
+                self.assertIsNone(manager._client_location(bad))
+                resp = await self._redirected(bad, "GET")
+                self.assertEqual(resp.status_code, 307)
+                self.assertNotIn("location", resp.headers)
+        self.assertEqual(self.upstream_seen, [])
 
     async def test_ordinary_paths_arrive_as_they_were_sent(self):
         paths = [
