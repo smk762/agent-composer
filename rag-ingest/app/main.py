@@ -12,8 +12,10 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import os
 import time
+from collections import Counter
 from contextlib import asynccontextmanager
 from typing import Any, Dict, Literal, Optional
 
@@ -71,14 +73,31 @@ EMBED_MODEL = os.environ.get("EMBED_MODEL", "nomic-embed-text")
 # 128 bits as hex (`openssl rand -hex 16`). A captured signature lets anyone test guesses offline, and
 # whoever finds the secret can sign writes to Qdrant.
 MIN_SECRET_LEN = 32
+MIN_SECRET_DISTINCT_CHARS = 10
+MIN_SECRET_ENTROPY_BITS = 96.0
+
+
+def _secret_entropy_bits(value: str) -> float:
+    """Total Shannon entropy (bits) across *value*."""
+    counts = Counter(value)
+    n = len(value)
+    return -sum((c / n) * math.log2(c / n) for c in counts.values()) * n
 
 
 def _check_secret(secret: str) -> None:
-    """Refuse to start with no secret or a short one (surrounding whitespace doesn't count)."""
-    if not secret.strip():
+    """Refuse to start with no secret, a short one, or a low-entropy secret."""
+    cleaned = secret.strip()
+    if not cleaned:
         raise RuntimeError("INGEST_SHARED_SECRET is required")
-    if len(secret.strip()) < MIN_SECRET_LEN:
+    if len(cleaned) < MIN_SECRET_LEN:
         raise RuntimeError(f"INGEST_SHARED_SECRET must be at least {MIN_SECRET_LEN} characters")
+    if (
+        len(set(cleaned)) < MIN_SECRET_DISTINCT_CHARS
+        or _secret_entropy_bits(cleaned) < MIN_SECRET_ENTROPY_BITS
+    ):
+        raise RuntimeError(
+            "INGEST_SHARED_SECRET has too little entropy (generate a random secret, e.g. `openssl rand -hex 32`)"
+        )
 
 
 _check_secret(SHARED_SECRET)
