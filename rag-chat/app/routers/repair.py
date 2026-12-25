@@ -30,7 +30,7 @@ from app.config import (
     QDRANT_URL,
     REPAIR_PACK_STATUS_CALLBACK,
 )
-from app.auth import require_user
+from app.auth import require_admin, require_user
 from app.models.schemas import AuthContext
 from app.repair.models import GitOpsConfig, RepairIteration, RepairRequest, RepairResult
 from app.repair.multi_model import repair_loop
@@ -108,7 +108,10 @@ async def run_repair(
     - ``error``     — unrecoverable failure
     """
     # The server sends requests (the patch, the audit token) to these client-supplied URLs:
-    # only configured or allow-listed audit API origins are accepted (issue #28).
+    # only admins (RAG_CHAT_ADMIN_USERS) may supply client audit URLs (pack-agent-composer-d00da62142),
+    # and only configured or allow-listed audit API origins are accepted (issue #28).
+    if request.audit_api_url or request.audit_api_base:
+        await require_admin(auth)
     for field, value in (("audit_api_url", request.audit_api_url), ("audit_api_base", request.audit_api_base)):
         if value:
             configured = (AUDIT_API_URL, AUDIT_PACK_BASE_URL)
@@ -155,7 +158,7 @@ async def run_repair(
         raise HTTPException(status_code=503, detail="Too many repair jobs are running; try again later.")
 
     # Use configured AUDIT_API_URL as default when the client doesn't override it
-    effective_audit_url = request.audit_api_url or AUDIT_API_URL
+    effective_audit_url = (request.audit_api_url or "").strip() or AUDIT_API_URL
 
     queue: asyncio.Queue[str | None] = asyncio.Queue()
 

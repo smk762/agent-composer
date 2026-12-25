@@ -584,6 +584,70 @@ class RepairEndpointTests(unittest.TestCase):
                 self.assertIn(field, r.text)
         self.assertEqual(self.prompts, [])  # refused before any work
 
+    def test_non_admin_cannot_supply_custom_audit_urls(self) -> None:
+        # pack-agent-composer-d00da62142: ordinary authenticated users must not drive
+        # server-side outbound fetches to client-chosen audit URLs (even allow-listed ones).
+        from app import auth
+        from app.models.schemas import AuthContext
+
+        app = self.client.app
+        prev = app.dependency_overrides[auth.require_user]
+        resolve_calls: list[tuple[str, int]] = []
+
+        async def spy_resolve(host: str, port: int):
+            resolve_calls.append((host, port))
+            return await _fake_resolve(host, port)
+
+        try:
+            with patch.object(url_policy, "_resolve", spy_resolve):
+                # Default empty RAG_CHAT_ADMIN_USERS refuses any non-empty client audit URL.
+                app.dependency_overrides[auth.require_user] = lambda: AuthContext(user_id="ordinary@example.com", via="apikey")
+                with patch.object(auth, "RAG_CHAT_ADMIN_USERS", frozenset()):
+                    for field in ("audit_api_url", "audit_api_base"):
+                        for val in (BASE, "http://evil.test:8765", "   "):
+                            with self.subTest(empty_admins=field, val=val):
+                                r = self.client.post("/api/repair/run", json={"repo": "r", "diff": "x", "validate_tests": False, field: val})
+                                self.assertEqual(r.status_code, 403, (field, val, r.text))
+                    self.assertEqual(resolve_calls, [])
+                    self.assertEqual(self.prompts, [])
+
+                with patch.object(auth, "RAG_CHAT_ADMIN_USERS", frozenset({"admin@example.com"})):
+                    for field in ("audit_api_url", "audit_api_base"):
+                        with self.subTest(field=field):
+                            r = self.client.post("/api/repair/run", json={"repo": "r", "diff": "x", "validate_tests": False, field: BASE})
+                            self.assertEqual(r.status_code, 403, (field, r.text))
+                    self.assertEqual(resolve_calls, [])
+                    # Without client-supplied audit URLs, ordinary authenticated users can still run repair.
+                    r = self.client.post("/api/repair/run", json={"repo": "r", "diff": "x", "validate_tests": False})
+                    self.assertEqual(r.status_code, 200, r.text)
+
+                # An admin in RAG_CHAT_ADMIN_USERS (case-insensitive) may supply an allow-listed URL,
+                # while malformed URLs (userinfo/query/fragment) and cloud metadata IPs stay 422.
+                app.dependency_overrides[auth.require_user] = lambda: AuthContext(user_id="Admin@Example.com", via="access")
+                with patch.object(auth, "RAG_CHAT_ADMIN_USERS", frozenset({"admin@example.com"})):
+                    for field in ("audit_api_base", "audit_api_url"):
+                        with _patch_http(_ok_handler):
+                            r = self.client.post(
+                                "/api/repair/run",
+                                json={"repo": "r", "diff": "x", "validate_tests": False, field: f" {BASE} "},
+                            )
+                        self.assertEqual(r.status_code, 200, (field, r.text))
+                    for bad in (
+                        f"{BASE}/x#frag",
+                        f"{BASE}/x?q=1",
+                        "http://user:pass@audit.test:8765",
+                        "http://[fd00:ec2::254]/",
+                        "http://100.100.100.200/",
+                    ):
+                        with self.subTest(bad_admin_url=bad):
+                            r = self.client.post(
+                                "/api/repair/run",
+                                json={"repo": "r", "diff": "x", "validate_tests": False, "audit_api_base": bad},
+                            )
+                            self.assertEqual(r.status_code, 422, (bad, r.text))
+        finally:
+            app.dependency_overrides[auth.require_user] = prev
+
     def test_mismatched_code_collection_surfaces_a_warning(self) -> None:
         from app.repair.code_search import CodeSnippets
 

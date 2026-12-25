@@ -53,13 +53,25 @@ Origin = tuple[str, int]  # (lowercased host, port)
 
 
 def _origin(url: str) -> Optional[Origin]:
-    """(host, port) of an http(s) URL, or None when it has no usable scheme, host or port."""
+    """(host, port) of an http(s) URL, or None when invalid or carrying userinfo/query/fragment/traversal."""
+    raw = (url or "").strip()
+    if "\\" in raw:
+        return None
     try:
-        parts = urlsplit((url or "").strip())
+        parts = urlsplit(raw)
         port = parts.port
     except ValueError:
         return None
-    if parts.scheme not in _DEFAULT_PORTS or not parts.hostname or port == 0:
+    if (
+        parts.scheme not in _DEFAULT_PORTS
+        or not parts.hostname
+        or port == 0
+        or parts.username is not None
+        or parts.password is not None
+        or parts.query
+        or parts.fragment
+        or ".." in parts.path.split("/")
+    ):
         return None
     return parts.hostname.lower(), port if port is not None else _DEFAULT_PORTS[parts.scheme]
 
@@ -133,9 +145,18 @@ def _embedded_v4(ip: ipaddress._BaseAddress) -> Optional[ipaddress.IPv4Address]:
     return None
 
 
+_METADATA_ADDRESSES = frozenset(
+    ipaddress.ip_address(a) for a in ("fd00:ec2::254", "100.100.100.200")
+)
+
+
 def _address_is_link_local(ip: ipaddress._BaseAddress) -> bool:
     inner = _embedded_v4(ip)
-    return ip.is_link_local or bool(inner and inner.is_link_local)
+    return (
+        ip.is_link_local
+        or ip in _METADATA_ADDRESSES
+        or bool(inner and (inner.is_link_local or inner in _METADATA_ADDRESSES))
+    )
 
 
 def _is_link_local(host: str) -> bool:
