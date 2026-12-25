@@ -35,13 +35,33 @@ class ComposeGuardTests(unittest.TestCase):
         self._assert_required("S3_SECRET_ACCESS_KEY")
         self.assertNotIn("minioadmin", COMPOSE)
 
-    def test_rag_chat_trusts_forwarded_headers_only_from_its_own_network(self) -> None:
-        # The trusted range has to be the network's own, or https sign-in through cloudflared is a 403.
+    def test_rag_chat_trusts_forwarded_headers_only_from_cloudflared(self) -> None:
+        # pack-agent-composer-985cf8e351 / 6ea036235d: rag-chat must trust only loopback and
+        # cloudflared's pinned static IP on rag-internal, never the whole /24 subnet shared with
+        # unauthenticated sidecars.
+        import ipaddress
+
         subnets = re.findall(r"^\s*- subnet: (\S+)$", COMPOSE, re.M)
         self.assertEqual(len(subnets), 1, subnets)
-        self.assertRegex(subnets[0], r"^\$\{RAG_INTERNAL_SUBNET:-[0-9.]+/\d+\}$")
-        self.assertEqual(_env_values("FORWARDED_ALLOW_IPS"),
-                         [f"${{RAG_CHAT_FORWARDED_ALLOW_IPS:-127.0.0.1,{subnets[0]}}}"])
+        m_sub = re.fullmatch(r"\$\{RAG_INTERNAL_SUBNET:-([0-9.]+/\d+)\}", subnets[0])
+        self.assertIsNotNone(m_sub, subnets[0])
+        net = ipaddress.ip_network(m_sub.group(1), strict=True)
+
+        cf_block = re.search(r"^  cloudflared:\n((?:    .*\n|\s*\n)+)", COMPOSE, re.M)
+        self.assertIsNotNone(cf_block, "no cloudflared service in docker-compose.yml")
+        cf_ips = re.findall(r"^\s*ipv4_address:\s*(\S+)$", cf_block.group(1), re.M)
+        self.assertEqual(len(cf_ips), 1, cf_ips)
+        m_ip = re.fullmatch(r"\$\{CLOUDFLARED_INTERNAL_IP:-([0-9.]+)\}", cf_ips[0])
+        self.assertIsNotNone(m_ip, cf_ips[0])
+        cf_addr = ipaddress.ip_address(m_ip.group(1))
+        self.assertIn(cf_addr, net)
+        self.assertNotEqual(cf_addr, net.network_address)
+        self.assertNotEqual(cf_addr, net.broadcast_address)
+
+        self.assertEqual(
+            _env_values("FORWARDED_ALLOW_IPS"),
+            [f"${{RAG_CHAT_FORWARDED_ALLOW_IPS:-127.0.0.1,{cf_ips[0]}}}"],
+        )
 
     def test_log_level_defaults_to_info(self) -> None:
         # DEBUG can log prompts and upstream payloads: an explicit opt-in, never the default.
