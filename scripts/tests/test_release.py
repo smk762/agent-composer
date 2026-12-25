@@ -56,6 +56,25 @@ class SectionTests(unittest.TestCase):
             with self.subTest(wrapped=wrapped):
                 self.assertEqual(release_notes.unwrap(wrapped), joined)
 
+    def test_tilde_and_nested_fences_are_protected_from_line_joining(self) -> None:
+        for wrapped, expected in (
+            ("~~~python\na = 1\nb = 2\n\nc = 3\n~~~\nafter\nit", "~~~python\na = 1\nb = 2\n\nc = 3\n~~~\nafter it"),
+            ("````md\n```\nkeep\nseparate\n```\n````\njoin\nme", "````md\n```\nkeep\nseparate\n```\n````\njoin me"),
+            ("~~~~\n~~~\nstill\nfenced\n~~~~\nout\nhere", "~~~~\n~~~\nstill\nfenced\n~~~~\nout here"),
+            ("```\n~~~\nnot closed\n```\nafter\nwrap", "```\n~~~\nnot closed\n```\nafter wrap"),
+        ):
+            with self.subTest(wrapped=wrapped):
+                self.assertEqual(release_notes.unwrap(wrapped), expected)
+
+    def test_explicit_hard_line_breaks_are_preserved(self) -> None:
+        for wrapped, expected in (
+            ("Line one  \nLine two\nand three", "Line one  \nLine two and three"),
+            ("Line one\\\nLine two\nand three", "Line one\\\nLine two and three"),
+            ("Escaped backslash \\\\\njoins normally", "Escaped backslash \\\\ joins normally"),
+        ):
+            with self.subTest(wrapped=wrapped):
+                self.assertEqual(release_notes.unwrap(wrapped), expected)
+
     def _main(self, *argv: str) -> tuple[int, str]:
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
