@@ -19,12 +19,17 @@
   });
   const saw = (what) => store("seen", Object.assign(probe.seen, { [what]: (probe.seen[what] || 0) + 1 }));
 
-  let accepted = false;
+  // Alternate confirm() accept/refuse across calls (including reloads) for coverage,
+  // but keep acceptance strictly in-memory and one-shot per request so stale confirms
+  // never survive across non-destructive fetches or page loads.
+  let fetchSeq = 0;
+  let confirmedAtSeq = -1;
   window.confirm = () => {
-    accepted = !store("accepted");
-    store("accepted", accepted);
-    saw(accepted ? "confirm accepted" : "confirm refused");
-    return accepted;
+    const next = !store("confirmTurn");
+    store("confirmTurn", next);
+    confirmedAtSeq = next ? fetchSeq : -1;
+    saw(next ? "confirm accepted" : "confirm refused");
+    return next;
   };
   window.alert = () => {};
   window.prompt = () => null;
@@ -37,7 +42,7 @@
 
   // The page has 1 s to say that a reply failed and to let the user send again. The status has to be written after
   // the request went out: an error still showing from the reply before doesn't count.
-  function expectError(kind, statusWritten) {
+  function expectError(kind, statusWritten, onDone) {
     saw("failed reply: " + kind);
     probe.checking += 1;
     const until = Date.now() + 1000;
@@ -48,6 +53,7 @@
       const usable = !document.getElementById("send").disabled || probe.streaming > 0;
       if (!(said && usable) && Date.now() < until) return void setTimeout(look, 25);
       probe.checking -= 1;
+      if (onDone) onDone();
       if (said && usable) return;
       probe.silentFailures.push(`${kind}: ${said ? "send stayed disabled" : "no visible error"}`);
     };
@@ -57,14 +63,25 @@
   async function chat(args) {
     probe.streaming += 1;
     let written = false;
-    new MutationObserver(() => { written = true; }).observe(document.getElementById("status"), { childList: true });
+    const statusEl = document.getElementById("status");
+    const observer = statusEl ? new MutationObserver(() => { written = true; }) : null;
+    if (observer) observer.observe(statusEl, { childList: true });
+    let disconnected = false;
+    const disconnect = () => {
+      if (disconnected) return;
+      disconnected = true;
+      if (observer) observer.disconnect();
+    };
     let ended = false;
     const end = (kind) => {
       if (ended) return;
       ended = true;
       probe.streaming -= 1;
-      if (kind) expectError(kind, () => written);
-      else saw("answered reply");
+      if (kind) expectError(kind, () => written, disconnect);
+      else {
+        disconnect();
+        saw("answered reply");
+      }
     };
     let response;
     try {
@@ -99,6 +116,13 @@
         end(failed);
         controller.close();
       },
+      cancel() {
+        if (!ended) {
+          ended = true;
+          probe.streaming -= 1;
+        }
+        disconnect();
+      },
     });
     return new Response(body, { status: response.status, headers: response.headers });
   }
@@ -106,10 +130,13 @@
   window.fetch = async (...args) => {
     const url = new URL(args[0] instanceof Request ? args[0].url : args[0], location.href);
     const method = ((args[1] && args[1].method) || (args[0] instanceof Request && args[0].method) || "GET").toUpperCase();
+    const seq = fetchSeq;
+    fetchSeq += 1;
+    const wasConfirmed = confirmedAtSeq === seq;
+    confirmedAtSeq = -1; // one yes, one immediately following request
     if (method === "DELETE" && DESTRUCTIVE.test(url.pathname)) {
       saw("DELETE " + url.pathname.split("/").slice(1, -1).join("/"));
-      if (!accepted) probe.unconfirmed.push(url.pathname);
-      accepted = false; // one yes, one request
+      if (!wasConfirmed) probe.unconfirmed.push(url.pathname);
     }
     if (method === "POST" && url.pathname === "/chat") return chat(args);
     const response = await realFetch(...args);
