@@ -288,7 +288,11 @@ VOICE_ARCHIVE_MAX_BYTES = get_int("VOICE_ARCHIVE_MAX_BYTES", 64 * 1024 * 1024)
 # to any engine: they speak in an owned clone's voice only for its owner. Unset, none
 # is sent, and an echo engine that requires one refuses them.
 ECHO_CLONE_TOKEN = os.getenv("ECHO_CLONE_TOKEN", "").strip()
-# The plain-http hosts it may be sent to are argus-cortex's ARGUS_PLAIN_HTTP_KEY_HOSTS (net.plaintext_credential_host).
+# argus-echo's caller token (the same variable in echo's .env). Echo requires it for synthesis, /analyze-clips and
+# /transcribe when its port isn't on loopback, or once the token is set. Sent as a bearer on those calls, to every
+# configured engine; a synthesis in a stored clone's voice carries ECHO_CLONE_TOKEN instead when that is set.
+ECHO_API_TOKEN = os.getenv("ECHO_API_TOKEN", "").strip()
+# The plain-http hosts either token may be sent to are argus-cortex's ARGUS_PLAIN_HTTP_KEY_HOSTS (net.plaintext_credential_host).
 
 
 def _clean_url(value: str) -> str:
