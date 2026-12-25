@@ -33,16 +33,43 @@ def section(changelog: str, version: str) -> str:
 def unwrap(markdown: str) -> str:
     """Join wrapped lines: a GitHub Release shows every line break inside a paragraph or list item."""
     lines: list[str] = []
-    fenced = False
+    fence_char = ""
+    fence_len = 0
     for line in markdown.splitlines():
-        fence = line.lstrip().startswith("```")
-        starts_block = fence or not line.strip() or re.match(r"\s*([-*+]|\d+\.|#+|>|\|)(\s|$)", line)
-        after_text = lines and lines[-1].strip() and not re.match(r"#+\s|\s*(```|\|)", lines[-1])
-        if fenced or starts_block or not after_text:
+        fence_match = re.match(r"^[ ]{0,3}(`{3,}|~{3,})(.*)$", line)
+        if fence_char:
+            lines.append(line)
+            if (
+                fence_match
+                and fence_match.group(1)[0] == fence_char
+                and len(fence_match.group(1)) >= fence_len
+                and not fence_match.group(2).strip()
+            ):
+                fence_char = ""
+                fence_len = 0
+            continue
+        if fence_match and not (fence_match.group(1)[0] == "`" and "`" in fence_match.group(2)):
+            fence_char = fence_match.group(1)[0]
+            fence_len = len(fence_match.group(1))
+            lines.append(line)
+            continue
+        starts_block = not line.strip() or re.match(r"\s*([-*+]|\d+\.|#+|>|\|)(\s|$)", line)
+        prev = lines[-1] if lines else ""
+        # Preserve explicit CommonMark hard line breaks (two+ trailing spaces or an unescaped trailing \).
+        hard_break = prev.endswith("  ") or (
+            prev.endswith("\\") and (len(prev) - len(prev.rstrip("\\"))) % 2 == 1
+        )
+        prev_was_fence = bool(re.match(r"^[ ]{0,3}(`{3,}|~{3,})\s*$", prev))
+        after_text = (
+            bool(prev.strip())
+            and not prev_was_fence
+            and not re.match(r"#+\s|\s*\|", prev)
+            and not hard_break
+        )
+        if starts_block or not after_text:
             lines.append(line)
         else:
             lines[-1] += " " + line.strip()
-        fenced ^= fence
     return "\n".join(lines)
 
 

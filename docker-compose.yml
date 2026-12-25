@@ -330,6 +330,8 @@ services:
       # plain-http hosts it, and the GPU broker token, may be sent to (loopback and https need no entry;
       # argus-cortex >= 0.20 leaves a plain-http broker missing from it unleased).
       - ECHO_CLONE_TOKEN=${ECHO_CLONE_TOKEN:-}
+      # echo's caller token (the same ECHO_API_TOKEN as in echo's .env): speech, clip analysis and transcription.
+      - ECHO_API_TOKEN=${ECHO_API_TOKEN:-}
       - ARGUS_PLAIN_HTTP_KEY_HOSTS=${ARGUS_PLAIN_HTTP_KEY_HOSTS:-host.docker.internal}
       - MISO_TTS_URL=${MISO_TTS_URL:-}
       - TTS_DEFAULT_ENGINE=${TTS_DEFAULT_ENGINE:-xtts}
