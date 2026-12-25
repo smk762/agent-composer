@@ -641,6 +641,7 @@ async def synthesise(req: SynthesiseRequest):
             url, body = slot
             try:
                 async with httpx.AsyncClient(timeout=VOICE_TIMEOUT) as client:
+                    # nosemgrep: request-url-outbound -- base URL is a configured engine's, looked up by name
                     r = await client.post(f"{url}/synthesise", json=body, headers=_synth_auth(url, body))
                     r.raise_for_status()
             except _UNREACHABLE as exc:
@@ -864,6 +865,7 @@ async def speakers(engine: Optional[str] = Query(default=None)):
 
     try:
         async with httpx.AsyncClient(timeout=VOICE_TIMEOUT) as client:
+            # nosemgrep: request-url-outbound -- base URL is a configured engine's, looked up by name
             r = await client.get(f"{base}/speakers")
             r.raise_for_status()
     except httpx.HTTPError as exc:  # timeout -> 504, other transport -> 503, HTTP status relayed
@@ -990,6 +992,7 @@ async def clone_voice(
         t0 = time.monotonic()
         try:
             async with httpx.AsyncClient(timeout=VOICE_TIMEOUT) as client:
+                # nosemgrep: request-url-outbound -- base URL is a configured engine's, looked up by name
                 r = await client.post(f"{base}/clone-voice", files=files, data=form, headers=auth)
                 r.raise_for_status()
         except httpx.HTTPError as exc:
@@ -1025,6 +1028,7 @@ async def analyze_clips(
     t0 = time.monotonic()
     try:
         async with httpx.AsyncClient(timeout=VOICE_TIMEOUT) as client:
+            # nosemgrep: request-url-outbound -- base URL is a configured engine's, looked up by name
             r = await client.post(f"{base}/analyze-clips", files=files)
             r.raise_for_status()
     except httpx.HTTPError as exc:
@@ -1042,6 +1046,7 @@ async def clones(engine: Optional[str] = Query(default=None)):
 
     try:
         async with httpx.AsyncClient(timeout=VOICE_TIMEOUT) as client:
+            # nosemgrep: request-url-outbound -- base URL is a configured engine's, looked up by name
             r = await client.get(f"{base}/clones")
             r.raise_for_status()
     except httpx.HTTPError as exc:  # timeout -> 504, other transport -> 503, HTTP status relayed
@@ -1072,6 +1077,7 @@ async def import_clone(
 
     try:
         async with httpx.AsyncClient(timeout=VOICE_TIMEOUT) as client:
+            # nosemgrep: request-url-outbound -- base URL is a configured engine's, looked up by name
             r = await client.post(f"{base}/clones/import", files=files, data=form, headers=auth)
             r.raise_for_status()
     except httpx.HTTPError as exc:  # timeout -> 504, other transport -> 503, HTTP status relayed
@@ -1091,6 +1097,7 @@ async def download_clone(companion_id: str, engine: Optional[str] = Query(defaul
     url = f"{base}/clones/{segment}/download"
     try:
         async with httpx.AsyncClient(timeout=VOICE_TIMEOUT) as client:
+            # nosemgrep: request-url-outbound -- base URL is a configured engine's, looked up by name
             async with client.stream("GET", url, headers=auth) as r:
                 if r.status_code >= 400:
                     # Only the start of an error body is ever relayed: read no more than that.
@@ -1130,6 +1137,7 @@ async def delete_clone(companion_id: str, engine: Optional[str] = Query(default=
 
     try:
         async with httpx.AsyncClient(timeout=VOICE_TIMEOUT) as client:
+            # nosemgrep: request-url-outbound -- base URL is a configured engine's, looked up by name
             r = await client.delete(f"{base}/clones/{segment}", headers=auth)
             r.raise_for_status()
     except httpx.HTTPError as exc:

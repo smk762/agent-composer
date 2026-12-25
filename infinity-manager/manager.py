@@ -380,6 +380,7 @@ async def proxy(path: str, request: Request) -> Response:
         async with aiohttp.ClientSession(timeout=timeout) as session:
             async with session.request(
                 request.method,
+                # nosemgrep: request-url-outbound -- _upstream_url fixes the host to UPSTREAM
                 upstream_url,
                 # multi_items keeps repeated keys (?a=1&a=2); a Mapping would keep only the last.
                 params=list(request.query_params.multi_items()),
