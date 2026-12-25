@@ -94,7 +94,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m app.voice_owners", description=__doc__.splitlines()[0])
     ap.add_argument("--engine", help="TTS engine that stores the clone, e.g. xtts")
     ap.add_argument("--clone", help="the clone's companion id")
-    ap.add_argument("--user", help="user id that will own it (as in RAG_CHAT_ADMIN_USERS: an API key's user or an Access email)")
+    ap.add_argument("--user", help="user id that will own it: an API key's user or an Access email, in exactly the same case")
     args = ap.parse_args(argv)
     given = [args.engine, args.clone, args.user]
     if any(given):
