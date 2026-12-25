@@ -417,9 +417,12 @@ class OllamaWakeAndErrorsTest(unittest.TestCase):
         app.include_router(runtime.router)
         app.dependency_overrides[get_db] = no_db
         self.client = TestClient(app)
-        p = patch.object(auth, "DEV_AUTH_BYPASS", True)
-        p.start()
-        self.addCleanup(p.stop)
+        for p in (
+            patch.object(auth, "DEV_AUTH_BYPASS", True),
+            patch.object(runtime, "ARGUS_ADMIN_TOKEN", "s3cret"),
+        ):
+            p.start()
+            self.addCleanup(p.stop)
 
     def test_blank_model_wakes_the_chat_model(self) -> None:
         sent: list = []
