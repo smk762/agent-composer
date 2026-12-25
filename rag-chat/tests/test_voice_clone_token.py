@@ -42,7 +42,9 @@ def _recorder(status: int = 200):
             # status the test asked for (6fcc54732f).
             listing = method == "GET" and url.endswith("/clones")
             body = {"clones": []} if listing else {"voice_clone_id": "x"}
-            return httpx.Response(status, json=body, request=httpx.Request(method, url))
+            # Nothing is stored until something was posted, so asking for a new clone's id finds none.
+            missing = status == 200 and url.endswith("/download") and not any(m == "POST" for m, _, _ in calls)
+            return httpx.Response(404 if missing else status, json=body, request=httpx.Request(method, url))
 
         async def get(self, url, **kw):
             return await self._call("GET", url, **kw)
@@ -132,7 +134,7 @@ class TokenIsSentTests(_Base):
         self.assertEqual(self.client.get("/api/voice/clones").status_code, 200)
         self.assertEqual(self.client.get("/api/voice/speakers").status_code, 200)
         self.client.post("/api/voice/analyze", files=CLIP)
-        others = [(url, headers) for _, url, headers in calls if not url.endswith("/clone-voice")]
+        others = [(url, headers) for _, url, headers in calls if not url.endswith(("/clone-voice", "/download"))]
         self.assertTrue(others)
         for url, headers in others:
             self.assertEqual(headers, {}, url)

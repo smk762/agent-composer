@@ -199,6 +199,23 @@ class OtherUserTests(_Base):
         self.assertEqual(self._as("ann", "DELETE", "/api/voice/clones/alice").status_code, 200)
         self.assertNotIn("alice", self.stored[XTTS])
 
+    def test_an_unowned_clone_the_list_leaves_out_stays_the_admins(self) -> None:
+        self.unlisted = {"old"}
+        for flag in ("false", "true"):
+            r = self._create("bob", "Bob's", companion_id="old", replace=flag)
+            self.assertEqual(r.status_code, 403, r.text)
+        self.assertEqual(self._create("root", companion_id="old").status_code, 409)
+        self.assertEqual(self.stored[XTTS]["old"], "Before owners")
+        self.assertEqual(self.db.owners(), {("xtts", "alice"): "ann"})
+        self.assertEqual(self._create("root", "Root's", companion_id="old", replace="true").status_code, 200)
+
+    def test_a_token_the_engine_refuses_while_the_name_is_checked_is_a_502(self) -> None:
+        real = self._engine
+        self._engine = lambda q: httpx.Response(401) if q.url.path.endswith("/download") else real(q)
+        r = self._create("bob", companion_id="new")
+        self.assertEqual((r.status_code, "clone token" in r.text), (502, True), r.text)
+        self.assertNotIn("new", self.stored[XTTS])
+
     def test_an_engine_that_cannot_say_an_unlisted_clone_is_gone_keeps_it_its_owners(self) -> None:
         self.unlisted = {"alice"}
 

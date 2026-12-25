@@ -4,6 +4,7 @@ No network: httpx.AsyncClient is replaced by a recorder.
 """
 
 import asyncio
+import contextlib
 import io
 import unittest
 from unittest.mock import patch
@@ -42,7 +43,8 @@ class _Resp:
         return self._payload
 
 
-def _recorder(listing=None, listing_status: int = 200):
+def _recorder(listing=None, listing_status: int = 200, missing: str = ""):
+    """``missing``: a clone id the engine answers 404 for."""
     calls: list[tuple[str, str]] = []
 
     class _Client:
@@ -59,7 +61,7 @@ def _recorder(listing=None, listing_status: int = 200):
             calls.append(("GET", url))
             if url == f"{BASE}/clones":
                 return _Resp({"clones": listing or []}, listing_status)
-            return _Resp()
+            return _Resp(status=404 if url == f"{BASE}/clones/{missing}/download" else 200)
 
         async def delete(self, url, **kw):
             calls.append(("DELETE", url))
@@ -100,8 +102,8 @@ class _Base(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
-    def _with(self, listing=None, listing_status: int = 200):
-        client_cls, calls = _recorder(listing, listing_status)
+    def _with(self, listing=None, listing_status: int = 200, missing: str = ""):
+        client_cls, calls = _recorder(listing, listing_status, missing)
         p = patch.object(voice.httpx, "AsyncClient", client_cls)
         p.start()
         self.addCleanup(p.stop)
@@ -189,7 +191,7 @@ class OverwriteGuardTests(_Base):
         self.assertNotIn(("POST", f"{BASE}/clone-voice"), calls)
 
     def test_new_clone_reaches_the_engine(self) -> None:
-        calls = self._with(listing=[{"companion_id": "bob"}])
+        calls = self._with(listing=[{"companion_id": "bob"}], missing="alice")
         r = self._clone()
         self.assertEqual(r.status_code, 200, r.text)
         self.assertIn(("POST", f"{BASE}/clone-voice"), calls)
@@ -272,7 +274,7 @@ class AnotherUsersCloneTests(_Base):
         self.client.app.dependency_overrides[auth.require_user] = lambda: AuthContext(via="apikey", **who)
         files, form = {"audio": ("a.wav", b"RIFF0000", "audio/wav")}, {"voice_name": "Alice"}
         who["user_id"] = "ann"
-        self._with()
+        self._with(missing="alice")
         self.assertEqual(self.client.post("/api/voice/clone", files=files, data=form).status_code, 200)
         who["user_id"] = "bob"
         calls = self._with([{"companion_id": "alice"}])
@@ -304,6 +306,10 @@ class ConcurrentCreateTests(unittest.IsolatedAsyncioTestCase):
             async def get(self, url, **kw):
                 await asyncio.sleep(0)
                 return _Resp({"clones": [{"companion_id": c} for c in stored]})
+
+            @contextlib.asynccontextmanager
+            async def stream(self, method, url, **kw):
+                yield _Resp(status=200 if url.split("/")[-2] in stored else 404)
 
             async def post(self, url, files=None, data=None, **kw):
                 posts.append(data["companion_id"])

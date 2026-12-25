@@ -993,7 +993,7 @@ async def _clone_exists(base: str, companion_id: str) -> Optional[bool]:
 
 
 async def _clone_stored(base: str, companion_id: str, auth: dict) -> Optional[bool]:
-    """Whether the engine holds ``companion_id``, asked for by id; None if it doesn't say.
+    """Whether the engine holds ``companion_id``, asked for by id; None if it doesn't say (a refused token is a 502).
 
     An engine leaves a clone it can't read just then out of its list, so the list alone doesn't prove one gone. Only
     the status is read, never the archive.
@@ -1003,6 +1003,10 @@ async def _clone_stored(base: str, companion_id: str, auth: dict) -> Optional[bo
             # nosemgrep: request-url-outbound -- base URL is a configured engine's, looked up by name
             async with client.stream("GET", f"{base}/clones/{_companion_segment(companion_id)}/download", headers=auth) as r:
                 status = r.status_code
+                if status == 401:
+                    r.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        raise _clone_upstream_error(exc)
     except httpx.HTTPError:
         return None
     return False if status == 404 else True if status < 300 else None
@@ -1153,8 +1157,9 @@ async def clone_voice(
         owner = await voice_owners.owner_of(db, name, cid)
         mine = is_admin(user) or owner == user.user_id
         exists = await _clone_exists(base, cid) if not (replace and mine) else None
-        if exists is False and owner and owner != user.user_id:
-            exists = await _clone_stored(base, cid, auth)  # someone's on record: an unlisted clone may still be theirs
+        if exists is False and owner != user.user_id:
+            # An unlisted clone may still be stored: the recorded owner's, or one with no owner (admins only).
+            exists = await _clone_stored(base, cid, auth)
         if exists and not mine:
             raise HTTPException(403, detail=f"Voice clone '{cid}' belongs to someone else; choose another name")
         if exists is None and not mine:
