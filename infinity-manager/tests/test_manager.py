@@ -290,5 +290,22 @@ class ProxyEncodingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(manager._active_requests, 0)
 
 
+class DefaultBindHostTests(unittest.TestCase):
+    def test_listen_host_defaults_to_loopback(self):
+        # pack-agent-composer-ef93de154a: unauthenticated manager proxy must default to 127.0.0.1,
+        # not 0.0.0.0, unless INFINITY_MANAGER_HOST explicitly overrides it.
+        import subprocess
+
+        env = {k: v for k, v in os.environ.items() if k != "INFINITY_MANAGER_HOST"}
+        mgr_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        out = subprocess.check_output(
+            [sys.executable, "-c", "import manager; print(manager.LISTEN_HOST)"],
+            cwd=mgr_dir,
+            env=env,
+            text=True,
+        ).strip()
+        self.assertEqual(out, "127.0.0.1")
+
+
 if __name__ == "__main__":
     unittest.main()

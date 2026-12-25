@@ -24,7 +24,9 @@ from yarl import URL
 
 logger = logging.getLogger("infinity-manager")
 
-LISTEN_HOST = os.getenv("INFINITY_MANAGER_HOST", "0.0.0.0")
+# Bind loopback by default so direct runs aren't exposed without auth; compose sets 0.0.0.0 on
+# its internal Docker network while publishing only on host loopback.
+LISTEN_HOST = os.getenv("INFINITY_MANAGER_HOST", "127.0.0.1")
 LISTEN_PORT = int(os.getenv("INFINITY_MANAGER_PORT", "7997"))
 CHILD_HOST = os.getenv("INFINITY_CHILD_HOST", "127.0.0.1")
 CHILD_PORT = int(os.getenv("INFINITY_CHILD_PORT", "7998"))
