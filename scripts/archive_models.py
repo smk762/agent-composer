@@ -426,8 +426,9 @@ def _revision(repo: str) -> str | None:
 # at 100 Mbit/s, and a re-run resumes, so this is generous rather than tight.
 DOWNLOAD_TIMEOUT_S = 3 * 24 * 3600
 
+# `python -c` looks for modules in the current directory first. That may be a downloaded model's folder, so drop it.
 _SNAPSHOT = (
-    "import sys; from huggingface_hub import snapshot_download; "
+    "import sys; sys.path[:] = [p for p in sys.path if p]; from huggingface_hub import snapshot_download; "
     "snapshot_download(repo_id=sys.argv[1], local_dir=sys.argv[2], revision=sys.argv[3] or None)"
 )
 

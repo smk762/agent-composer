@@ -522,6 +522,26 @@ class GuardTests(unittest.TestCase):
                     seen = json.loads((folder / "seen.json").read_text(encoding="utf-8"))
                     self.assertEqual(seen, {"repo_id": "org/name", "local_dir": str(folder), "revision": revision})
 
+    def test_a_library_download_ignores_modules_in_the_current_directory(self) -> None:
+        # The user may run this from a downloaded model's folder: a huggingface_hub.py there must not run.
+        import os
+        import tempfile
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = "def snapshot_download(**kwargs):\n    open({!r}, 'w').close()\n"
+            for name in ("lib", "cwd"):
+                (Path(tmp) / name).mkdir()
+                (Path(tmp) / name / "huggingface_hub.py").write_text(
+                    marker.format(str(Path(tmp) / f"ran-{name}")), encoding="utf-8"
+                )
+            self.addCleanup(os.chdir, os.getcwd())
+            os.chdir(Path(tmp) / "cwd")
+            with mock.patch.object(archive_models, "downloader", lambda: "huggingface_hub"), \
+                    mock.patch.dict(os.environ, {"PYTHONPATH": str(Path(tmp) / "lib")}):
+                archive_models._download("org/name", Path(tmp) / "out")
+            self.assertEqual(sorted(p.name for p in Path(tmp).glob("ran-*")), ["ran-lib"])
+
 
 if __name__ == "__main__":
     unittest.main()
