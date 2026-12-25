@@ -279,7 +279,7 @@ async def ensure_collections_on_startup() -> None:
 # * Requests touching the same identity are serialised by a per-identity lock, held from the
 #   first embedding to the last prune, so two re-sends can't delete each other's chunks.
 #   ``/delete`` takes the same locks.
-# * Every point carries ``ingest_seq`` (ns timestamp of its request) and a prune only removes
+# * Every point carries ``ingest_seq`` (ns timestamp, taken once its request holds the locks) and a prune only removes
 #   points older than its own request. If two processes ever write one identity without
 #   sharing the lock, the worst case is both versions surviving, never neither.
 # * Points are only upserted once every doc in the request has been embedded, so a failed
@@ -725,8 +725,8 @@ async def ingest_docs(
         # Every identity in the request, even one that ends up with no chunks: its re-send
         # still replaces what was stored before.
         "written": {identity: set() for identity in first_seen},
-        "ingested_at": int(time.time()),
-        "ingest_seq": time.time_ns(),
+        "ingested_at": 0,  # both are set once the identity locks are held
+        "ingest_seq": 0,
         "total_chunks": 0,
         "upserted": 0,
         "skipped_chunks": 0,
@@ -749,6 +749,10 @@ async def ingest_docs(
         if code_docs:
             await _check_embedder(q, QDRANT_COLLECTION_CODE, CODE_EMBEDDER)
         async with _identity_locks(first_seen):
+            # Taken under the locks, so the last request to write an identity has its newest seq and
+            # its prune removes what an overtaking re-send stored (pack-agent-composer-2432f042de).
+            state["ingested_at"] = int(time.time())
+            state["ingest_seq"] = time.time_ns()
             for doc, is_code, identity in plan:
                 ingest_one = _ingest_code_doc if is_code else _ingest_text_doc
                 await ingest_one(q, doc, source=source, tags=tags, state=state, identity=identity)

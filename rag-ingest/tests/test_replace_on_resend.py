@@ -90,6 +90,34 @@ class ReplaceOnResendTests(unittest.TestCase):
         res = self.ingest([{"id": "a", "text": "x" * 100}])
         self.assertEqual((res["pruned"], len(self.points("a"))), (0, 1))
 
+    def test_a_resend_overtaken_before_the_lock_still_leaves_one_version(self):
+        # pack-agent-composer-2432f042de: the seq was taken before the lock, so a request overtaken
+        # in the embedder check wrote points older than the ones it had to replace.
+        real_check = ip._check_embedder
+
+        async def scenario():
+            checking, overtaken = asyncio.Event(), asyncio.Event()
+            calls = []
+
+            async def slow_first(*args, **kwargs):
+                calls.append(args)
+                if len(calls) == 1:
+                    checking.set()
+                    await overtaken.wait()
+                return await real_check(*args, **kwargs)
+
+            with mock.patch.object(ip, "_check_embedder", slow_first):
+                slow = asyncio.create_task(
+                    ip.ingest_docs([{"id": "a", "text": "S" * 50}], source="ai-code-auditor", tags=[]))
+                await checking.wait()
+                await ip.ingest_docs([{"id": "a", "text": "F" * 250}], source="ai-code-auditor", tags=[])
+                overtaken.set()
+                return await slow
+
+        res = asyncio.run(scenario())
+        self.assertEqual([t[3] for t in self.points("a")], ["S" * 50])
+        self.assertEqual(res["pruned"], 3)
+
     def test_failure_mid_request_keeps_the_previous_version(self):
         self.ingest([{"id": "a", "text": "old " * 30}, {"id": "b", "text": "B" * 50}])
         before = self.points()
