@@ -115,6 +115,11 @@ class ComposeGuardTests(unittest.TestCase):
         self.assertEqual(_env_values("RAG_CHAT_TUNNEL_CONFIGURED"), ["${CF_TUNNEL_TOKEN:+1}"])
         self.assertEqual(COMPOSE.count("${CF_TUNNEL_TOKEN}"), 1)  # cloudflared's own
 
+    def test_env_example_configures_no_tunnel(self) -> None:
+        # Any value counts as a tunnel, so a placeholder would stop a copied .env with DEV_AUTH_BYPASS=1.
+        env = (Path(__file__).resolve().parents[2] / ".env.example").read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r"^CF_TUNNEL_TOKEN=(.*)$", env, re.M), [""])
+
     def test_ollama_port_ignores_bind_addr(self) -> None:
         ports = re.findall(r'^\s*-\s*"([^"]*):11434"$', COMPOSE, re.M)
         self.assertEqual(ports, ["${OLLAMA_BIND_IP:-127.0.0.1}:${OLLAMA_PORT:-11434}"])

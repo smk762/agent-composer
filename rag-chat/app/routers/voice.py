@@ -190,7 +190,11 @@ def warn_unsent_echo_tokens() -> None:
     if not (ECHO_CLONE_TOKEN or ECHO_API_TOKEN):
         return
     for name, url in {"whisper": WHISPER_URL, **TTS_ENGINES}.items():
-        refused = _plaintext_host(url) if url else None
+        try:
+            refused = _plaintext_host(url) if url else None
+        except ValueError:  # an unclosed IPv6 bracket, say: that engine fails when called, not the whole startup
+            log.warning("voice: the URL configured for %s is malformed", name)
+            continue
         if refused is not None:
             log.warning(
                 "voice: %s (%s) is plain http and not in ARGUS_PLAIN_HTTP_KEY_HOSTS, so rag-chat's echo tokens won't "

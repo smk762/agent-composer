@@ -141,7 +141,7 @@ class PlainHttpTests(_Base):
 class StartupWarningTests(unittest.TestCase):
     """pack-agent-composer-e9cb75c5eb: an engine the tokens can't go to is named when rag-chat starts."""
 
-    def _start(self, token: str, allowed: str) -> str:
+    def _start(self, token: str, allowed: str, whisper: str = WHISPER) -> str:
         from app import main, retrieval
 
         async def start_and_stop() -> None:
@@ -149,7 +149,7 @@ class StartupWarningTests(unittest.TestCase):
                 pass
 
         with patch.object(voice, "ECHO_API_TOKEN", token), patch.object(voice, "ECHO_CLONE_TOKEN", ""), \
-                patch.object(voice, "WHISPER_URL", WHISPER), \
+                patch.object(voice, "WHISPER_URL", whisper), \
                 patch.object(voice, "TTS_ENGINES", {"xtts": "https://xtts-host", "miso": "http://127.0.0.1:8034"}), \
                 patch.object(retrieval, "embedder_status", AsyncMock(return_value={})), \
                 patch.dict(os.environ, {"ARGUS_PLAIN_HTTP_KEY_HOSTS": allowed}), \
@@ -164,6 +164,9 @@ class StartupWarningTests(unittest.TestCase):
         self.assertIn("cleartext", out)
         for quiet in ("xtts-host", "127.0.0.1", API):
             self.assertNotIn(quiet, out)
+
+    def test_a_malformed_engine_url_does_not_stop_startup(self) -> None:
+        self.assertEqual(self._start(API, "", "http://[::1:8144"), "")
 
     def test_silent_when_the_host_is_listed_or_no_token_is_set(self) -> None:
         self.assertEqual(self._start(API, "whisper-host"), "")
