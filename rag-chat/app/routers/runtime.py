@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from app.auth import require_user
+from app.auth import require_admin, require_user
 from app.upstream_errors import upstream_error
 from app.config import (
     ARGUS_ADMIN_TOKEN,
@@ -189,7 +189,7 @@ async def infinity_status():
         }
 
 
-@router.post("/infinity/wake")
+@router.post("/infinity/wake", dependencies=[Depends(require_admin)])
 async def infinity_wake():
     try:
         return await _infinity_post("/admin/wake")
@@ -200,7 +200,7 @@ async def infinity_wake():
         return {"state": "external", "models": models.get("data", []), "managed": False}
 
 
-@router.post("/infinity/evict")
+@router.post("/infinity/evict", dependencies=[Depends(require_admin)])
 async def infinity_evict():
     try:
         return await _infinity_post("/admin/evict")
@@ -306,7 +306,7 @@ async def resident_health(name: str):
     return await _forward(name, "GET", "/health", _HEALTH_TIMEOUT)
 
 
-@router.post("/residents/{name}/admin/{action}")
+@router.post("/residents/{name}/admin/{action}", dependencies=[Depends(require_admin)])
 async def resident_admin(name: str, action: ResidentAction):
     """``unload`` frees VRAM and RAM, ``evict`` drops to CPU where the sidecar has
     a CPU stage (else unloads), ``wake`` loads onto the GPU."""

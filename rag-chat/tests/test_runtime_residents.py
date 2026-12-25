@@ -46,6 +46,9 @@ class _Upstream:
         status, body = answer
         return httpx.Response(status, json=body, request=request)
 
+    async def post(self, url, **kwargs):
+        return await self.request("POST", url, **kwargs)
+
 
 class ResidentGatewayTest(unittest.TestCase):
     def setUp(self) -> None:
@@ -75,6 +78,46 @@ class ResidentGatewayTest(unittest.TestCase):
             self.assertEqual(self.client.get("/api/runtime/residents").status_code, 401)
             self.assertEqual(self.client.post("/api/runtime/residents/infinity/admin/unload").status_code, 401)
         self.assertEqual(_Upstream.calls, [])
+
+    def test_admin_routes_require_admin_user(self) -> None:
+        # pack-agent-composer-f36f2b1c37: non-admin authenticated users must not drive
+        # sidecar /admin/* POSTs that attach ARGUS_ADMIN_TOKEN.
+        from app.models.schemas import AuthContext
+
+        app = self.client.app
+        _Upstream.answers["http://inf:7997/admin/unload"] = (200, {"ok": True})
+        _Upstream.answers["http://inf:7997/admin/evict"] = (200, {"ok": True})
+        _Upstream.answers["http://inf:7997/admin/wake"] = (200, {"ok": True})
+
+        try:
+            app.dependency_overrides[auth.require_user] = lambda: AuthContext(user_id="ordinary@example.com", via="apikey")
+            with patch.object(auth, "RAG_CHAT_ADMIN_USERS", frozenset({"admin@example.com"})), \
+                    patch.object(runtime, "ARGUS_ADMIN_TOKEN", "s3cret"):
+                for path in (
+                    "/api/runtime/residents/infinity/admin/unload",
+                    "/api/runtime/residents/infinity/admin/evict",
+                    "/api/runtime/residents/infinity/admin/wake",
+                    "/api/runtime/infinity/wake",
+                    "/api/runtime/infinity/evict",
+                ):
+                    with self.subTest(path=path):
+                        r = self.client.post(path)
+                        self.assertEqual(r.status_code, 403, path)
+                self.assertEqual(_Upstream.calls, [])
+
+                # Read-only resident status stays available to ordinary authenticated users.
+                _Upstream.answers["http://inf:7997/health"] = (200, {"gpu": {"loaded": False}})
+                self.assertEqual(self.client.get("/api/runtime/residents/infinity/health").status_code, 200)
+
+            app.dependency_overrides[auth.require_user] = lambda: AuthContext(user_id="admin@example.com", via="apikey")
+            with patch.object(auth, "RAG_CHAT_ADMIN_USERS", frozenset({"admin@example.com"})), \
+                    patch.object(runtime, "ARGUS_ADMIN_TOKEN", "s3cret"):
+                r = self.client.post("/api/runtime/residents/infinity/admin/unload")
+                self.assertEqual(r.status_code, 200)
+                r = self.client.post("/api/runtime/infinity/evict")
+                self.assertEqual(r.status_code, 200)
+        finally:
+            app.dependency_overrides.pop(auth.require_user, None)
 
     def test_unknown_resident_and_action(self) -> None:
         self.assertEqual(self.client.get("/api/runtime/residents/nope/health").status_code, 404)

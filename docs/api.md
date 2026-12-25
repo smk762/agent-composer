@@ -218,19 +218,19 @@ Only a patch that no validation rejected is applied: `complete.final_patch` is t
 
 ### Runtime controls (`routers/runtime.py`)
 
-All routes require **auth**.
+Read and Ollama routes require **auth**; sidecar admin POSTs that forward `ARGUS_ADMIN_TOKEN` require **admin** (`RAG_CHAT_ADMIN_USERS`).
 
-| Method | Path |
-|---|---|
-| GET | `/api/runtime/ollama/status` |
-| POST | `/api/runtime/ollama/wake` \| `/api/runtime/ollama/evict` |
-| GET | `/api/runtime/infinity/status` |
-| POST | `/api/runtime/infinity/wake` \| `/api/runtime/infinity/evict` |
-| GET | `/api/runtime/residents` |
-| GET | `/api/runtime/residents/{name}/health` |
-| POST | `/api/runtime/residents/{name}/admin/{unload\|evict\|wake}` |
+| Method | Path | Auth |
+|---|---|---|
+| GET | `/api/runtime/ollama/status` | auth |
+| POST | `/api/runtime/ollama/wake` \| `/api/runtime/ollama/evict` | auth |
+| GET | `/api/runtime/infinity/status` | auth |
+| POST | `/api/runtime/infinity/wake` \| `/api/runtime/infinity/evict` | admin |
+| GET | `/api/runtime/residents` | auth |
+| GET | `/api/runtime/residents/{name}/health` | auth |
+| POST | `/api/runtime/residents/{name}/admin/{unload\|evict\|wake}` | admin |
 
-`residents` is the argus-iris gateway to the GPU sidecars (`modernbert`, `whisper`, `infinity`, each TTS engine, and the `RUNTIME_EXTRA_RESIDENTS` entries, none by default), whose own ports are loopback-only. Status codes are relayed. The caller sends only a rag-chat API key; rag-chat adds its own `ARGUS_ADMIN_TOKEN` as the Bearer when it calls a sidecar's admin POSTs (`/admin/wake`, `/admin/evict`, `/admin/unload`), so set the same value on rag-chat and the sidecars (a sidecar with no token answers 503 on those POSTs; there is no opt-out). `GET /admin/status` on infinity-manager is a loopback status read and does not take the token. `gpu-tenant.yaml` at the repo root lists these residents for iris.
+`residents` is the argus-iris gateway to the GPU sidecars (`modernbert`, `whisper`, `infinity`, each TTS engine, and the `RUNTIME_EXTRA_RESIDENTS` entries, none by default), whose own ports are loopback-only. Status codes are relayed. Sidecar admin POSTs (`/api/runtime/residents/{name}/admin/{unload|evict|wake}`, `/api/runtime/infinity/{wake|evict}`) require a user listed in `RAG_CHAT_ADMIN_USERS` (else 403) before rag-chat attaches its own `ARGUS_ADMIN_TOKEN` as the Bearer to the sidecar's `/admin/*` endpoint (include the argus-iris API-key user id in `RAG_CHAT_ADMIN_USERS`; set the same `ARGUS_ADMIN_TOKEN` on rag-chat and the sidecars — a sidecar with no token answers 503 on those POSTs, with no opt-out). `GET /admin/status` on infinity-manager is a loopback status read and does not take the token. `gpu-tenant.yaml` at the repo root lists these residents for iris.
 
 ### Metrics
 
