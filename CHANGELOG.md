@@ -82,6 +82,10 @@ release's section is what its GitHub Release shows, so write for the person who 
 - `INFINITY_CHILD_HOST` accepts an IPv6 address such as `::1` (#250).
 - `scripts/archive_models.py` stops a model download that hangs for three days when it uses the `huggingface_hub`
   library, as it already did with the command-line tools (#250).
+- **Breaking:** a repair run that asks for `apply` without `mode: auto_fix`, or for `git_ops` without `apply`, is a 422.
+  It used to end as completed without writing anything.
+- `INFINITY_EXTRA_ARGS` understands quotes, so a value can hold spaces.
+- `scripts/archive_models.py` rebuilds a missing `index.json` from the archives instead of starting an empty one.
 
 ### Security
 

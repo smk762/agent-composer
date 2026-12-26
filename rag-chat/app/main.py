@@ -28,9 +28,13 @@ async def lifespan(app: FastAPI):
 
     # Check the RAG collection's embedder in the background: never block startup on Qdrant.
     async def check():
-        status = await retrieval.embedder_status(force=True)
-        if status.get("error"):
-            logging.getLogger("rag-chat").warning("startup embedder check skipped: %s", status["error"])
+        try:
+            status = await retrieval.embedder_status(force=True)
+            error = status.get("error")
+        except Exception as exc:  # a search or chat that needs the collection reports it again
+            error = repr(exc)
+        if error:
+            logging.getLogger("rag-chat").warning("startup embedder check skipped: %s", error)
 
     async def check_stored_keys():
         try:
@@ -43,6 +47,7 @@ async def lifespan(app: FastAPI):
     yield
     for task in tasks:
         task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)  # cancelled only once each has unwound
 
 
 app = FastAPI(title="RAG Chat API", lifespan=lifespan)

@@ -2,7 +2,7 @@
 
 import json
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 
@@ -839,7 +839,8 @@ class RepairAuthGateTest(unittest.TestCase):
         from app import auth
         from test_access_auth import AUD, TEAM, _FakeJwks, _token
 
-        body = {"repo": "argus-cortex", "diff": "--- a\n+++ b\n", "validate_tests": False, "apply": True}
+        body = {"repo": "argus-cortex", "diff": "--- a\n+++ b\n", "validate_tests": False, "apply": True,
+                "mode": "auto_fix"}
         with patch.object(auth, "CF_ACCESS_TEAM_DOMAIN", TEAM), patch.object(auth, "CF_ACCESS_AUD", AUD), \
                 patch.object(auth, "RAG_CHAT_ADMIN_USERS", frozenset({"ops@example.com"})), \
                 patch.object(auth, "_jwks_client", lambda team: _FakeJwks()):
@@ -869,9 +870,31 @@ class RepairAuthGateTest(unittest.TestCase):
             generate.assert_not_called()
         with patch.object(auth, "RAG_CHAT_ADMIN_USERS", frozenset({"bob@example.com"})), \
                 patch.object(url_policy, "_resolve", _fake_resolve):
-            self.assertEqual(self._run(apply=True, mode="review").status_code, 200)
+            self.assertEqual(self._run(apply=True, mode="auto_fix").status_code, 200)
         with patch.object(auth, "RAG_CHAT_ADMIN_USERS", frozenset()):  # read-only runs stay open to every user
             self.assertEqual(self._run(mode="review", git_ops={"enabled": False}).status_code, 200)
+
+    def test_a_write_the_run_would_skip_is_refused(self) -> None:
+        # pack-agent-composer-3cf2a6f370, pack-agent-composer-dd27c40c19: these ended "completed" with nothing written.
+        from app.auth import require_user
+        from app.models.schemas import AuthContext
+        from app.routers import repair as repair_router
+
+        self.client.app.dependency_overrides[require_user] = lambda: AuthContext(user_id="u", via="dev")
+        with patch.object(repair_router, "AUDIT_API_TOKEN", "t"), \
+                patch.object(repair_router, "require_admin", AsyncMock()), \
+                patch.object(url_policy, "_resolve", _fake_resolve):
+            for body, said in (
+                ({"apply": True}, "auto_fix"),  # review is the default mode
+                ({"apply": True, "mode": "suggest"}, "auto_fix"),
+                ({"git_ops": {"enabled": True}, "mode": "auto_fix"}, "'apply'"),
+                ({"git_ops": {"enabled": True}, "mode": "review"}, "'apply'"),
+                ({"git_ops": {"enabled": True}, "apply": True, "mode": "review"}, "auto_fix"),
+            ):
+                with self.subTest(body=body):
+                    r = self._run(**body)
+                    self.assertEqual(r.status_code, 422, r.text)
+                    self.assertIn(said, r.json()["detail"])
 
     def test_read_only_runs_require_auth(self) -> None:
         # Read-only runs still drive the LLM loop, search the private code index and fetch

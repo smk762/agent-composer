@@ -152,6 +152,13 @@ async def run_repair(
             detail="git_ops needs the audit API token: set AI_AUDIT_API_TOKEN.",
         )
 
+    # Only an auto_fix run applies its patch, and git ops commit an applied patch: any other
+    # combination would finish as "completed" without the write it was asked for.
+    if request.apply and request.mode != "auto_fix":
+        raise HTTPException(status_code=422, detail=f"apply needs mode 'auto_fix', not {request.mode!r}.")
+    if request.git_ops is not None and request.git_ops.enabled and not request.apply:
+        raise HTTPException(status_code=422, detail="git_ops needs 'apply' (with mode 'auto_fix'): it commits the applied patch.")
+
     if not request.diff and not request.compare_branch and not request.pack_id:
         raise HTTPException(
             status_code=422,

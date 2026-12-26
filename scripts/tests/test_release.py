@@ -66,6 +66,29 @@ class SectionTests(unittest.TestCase):
             with self.subTest(wrapped=wrapped):
                 self.assertEqual(release_notes.unwrap(wrapped), expected)
 
+    def test_indented_code_keeps_its_lines(self) -> None:
+        # pack-agent-composer-e0851d67da: only fences at the margin counted as code, so these were joined into one line.
+        for kept in (
+            "Run:\n\n    a = 1\n    b = 2\n\n    c = 3\n\nafter",
+            "### Upgrade\n    a\n    b",
+            "- item:\n\n      a\n      b\n- next",
+            "1. item:\n\n    ```\n    a\n    b\n    ```\n2. next",
+            "- outer\n  - inner:\n    ```sh\n    a\n    b\n    ```\n- next",
+            "- ```\n  a\n  b\n  ```\n- next",
+        ):
+            with self.subTest(kept=kept):
+                self.assertEqual(release_notes.unwrap(kept), kept)
+
+    def test_indented_text_that_is_not_code_is_still_joined(self) -> None:
+        for wrapped, joined in (
+            ("A line\n    and its rest", "A line and its rest"),
+            ("- one\n\n  second paragraph\n  goes on", "- one\n\n  second paragraph goes on"),
+            ("- one\n  - two\n\n    second paragraph\n    goes on", "- one\n  - two\n\n    second paragraph goes on"),
+            ("- ```\n  a\n  ```\n  after\n  it", "- ```\n  a\n  ```\n  after it"),
+        ):
+            with self.subTest(wrapped=wrapped):
+                self.assertEqual(release_notes.unwrap(wrapped), joined)
+
     def test_explicit_hard_line_breaks_are_preserved(self) -> None:
         for wrapped, expected in (
             ("Line one  \nLine two\nand three", "Line one  \nLine two and three"),

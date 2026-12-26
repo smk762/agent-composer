@@ -10,6 +10,7 @@ import asyncio
 import hmac
 import logging
 import os
+import shlex
 import signal
 import time
 import unicodedata
@@ -43,7 +44,7 @@ MODEL_IDS = [
 ]
 ENGINE = os.getenv("INFINITY_ENGINE", "torch")
 DEVICE = os.getenv("INFINITY_DEVICE", "cuda")
-EXTRA_ARGS = [item for item in os.getenv("INFINITY_EXTRA_ARGS", "").split(" ") if item]
+EXTRA_ARGS = shlex.split(os.getenv("INFINITY_EXTRA_ARGS", ""))
 CHILD_CMD = os.getenv("INFINITY_CHILD_CMD", "").strip()
 
 # An IPv6 literal (INFINITY_CHILD_HOST=::1) needs brackets in a URL.
