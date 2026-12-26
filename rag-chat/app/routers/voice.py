@@ -35,6 +35,7 @@ import time
 import uuid
 import wave
 import weakref
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 from urllib.parse import quote, urlsplit
 
@@ -1083,25 +1084,50 @@ def _surely_not_stored(exc: httpx.HTTPError) -> bool:
     return isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
 
 
+def _clone_pending(companion_id: str) -> HTTPException:
+    # A 403, as for a stored clone of someone else's: the clone page answers a 409 with an offer to overwrite.
+    return HTTPException(
+        403, detail=f"Voice clone '{companion_id}' may still be being made for someone else; choose another name"
+    )
+
+
 async def _reserve_owner(db: AsyncSession, engine: str, companion_id: str, user_id: str) -> None:
-    """Record the owner before the engine is called, so a clone it stores after rag-chat gave up waiting has one."""
+    """Record the owner before the engine is called, and that the create is pending: a clone the engine stores after
+    rag-chat gave up waiting has its maker as owner, and nobody else can take the id before it lands."""
+    until = datetime.now(timezone.utc) + timedelta(seconds=VOICE_TIMEOUT) + voice_owners.PENDING_FOR
     try:
-        await voice_owners.set_owner(db, engine, companion_id, user_id)
+        await voice_owners.set_owner(db, engine, companion_id, user_id, until)
     except SQLAlchemyError as exc:
         log.error("voice: owner of clone %s on %s could not be saved: %r", companion_id, engine, exc)
         raise HTTPException(503, detail="The voice clone's owner could not be saved, so no clone was made")
 
 
-async def _release_owner(db: AsyncSession, engine: str, companion_id: str) -> None:
+async def _undo_reserve(
+    db: AsyncSession, engine: str, companion_id: str, owner: Optional[str], pending: Optional[datetime]
+) -> None:
+    """Put the owner row back as it was before a create that stored nothing under this id; no ``owner``, no row."""
     try:
-        await voice_owners.clear_owner(db, engine, companion_id)
+        if owner:
+            await voice_owners.set_owner(db, engine, companion_id, owner, pending)
+        else:
+            await voice_owners.clear_owner(db, engine, companion_id, even_pending=True)
     except SQLAlchemyError as exc:
-        log.warning("voice: unused owner row of clone %s on %s could not be removed: %r", companion_id, engine, exc)
+        log.warning("voice: owner row of clone %s on %s could not be put back: %r", companion_id, engine, exc)
 
 
-async def _record_owner(db: AsyncSession, engine: str, stored: object, sent_id: str, user_id: str) -> Optional[str]:
+def _owner_not_saved(engine: str, companion_id: str, exc: SQLAlchemyError) -> HTTPException:
+    log.error("voice: clone %s on %s is stored, but its owner could not be saved: %r", companion_id, engine, exc)
+    return HTTPException(
+        503, detail="The voice clone was stored, but its owner could not be saved; ask an admin to assign it"
+    )
+
+
+async def _record_owner(
+    db: AsyncSession, engine: str, stored: object, sent_id: str, user_id: str, pending: Optional[datetime] = None
+) -> Optional[str]:
     """Record ``user_id`` as the owner of the clone an engine just stored, under the id its answer names
-    (an import takes its id from the archive). Returns that id."""
+    (an import takes its id from the archive). Returns that id. ``pending`` is that of an earlier create of
+    ``sent_id`` that may still land."""
     answer = stored if isinstance(stored, dict) else {}
     companion_id = voice_owners.companion_of(answer.get("voice_clone_id"))
     companion_id = companion_id or voice_owners.companion_of(answer.get("companion_id")) or sent_id
@@ -1109,13 +1135,35 @@ async def _record_owner(db: AsyncSession, engine: str, stored: object, sent_id: 
         log.error("voice: engine %s named no id for a stored clone, so it has no owner (admins only)", engine)
         return None
     try:
-        await voice_owners.set_owner(db, engine, companion_id, user_id)
+        await voice_owners.set_owner(db, engine, companion_id, user_id, pending if companion_id == sent_id else None)
     except SQLAlchemyError as exc:
-        log.error("voice: clone %s on %s is stored, but its owner could not be saved: %r", companion_id, engine, exc)
-        raise HTTPException(
-            503, detail="The voice clone was stored, but its owner could not be saved; ask an admin to assign it"
-        )
+        raise _owner_not_saved(engine, companion_id, exc)
     return companion_id
+
+
+async def _record_import(db: AsyncSession, engine: str, stored: object, user_id: str) -> None:
+    """``_record_owner`` for an import, whose id is only known once it is stored. If someone else's create of that id
+    may still land, neither may own it: the voice there is the importer's now and could be the other's later."""
+    answer = stored if isinstance(stored, dict) else {}
+    companion_id = voice_owners.companion_of(answer.get("voice_clone_id"))
+    companion_id = companion_id or voice_owners.companion_of(answer.get("companion_id"))
+    pending = None
+    if companion_id:
+        try:
+            owner, pending = await voice_owners.owner_and_pending(db, engine, companion_id)
+            taken = pending is not None and owner != user_id
+            if taken:
+                await voice_owners.clear_owner(db, engine, companion_id, even_pending=True)
+        except SQLAlchemyError as exc:
+            raise _owner_not_saved(engine, companion_id, exc)
+        if taken:
+            log.error("voice: clone %s on %s was imported while another user's was being made; it has no owner now "
+                      "(admins only)", companion_id, engine)
+            raise HTTPException(
+                409, detail=f"The archive was stored, but someone else's voice clone '{companion_id}' may still be "
+                            "being made; ask an admin to assign it"
+            )
+    await _record_owner(db, engine, stored, companion_id or "", user_id, pending)
 
 
 def _slugify(name: str) -> str:
@@ -1152,7 +1200,8 @@ async def clone_voice(
     `replace` says. If the engine's clone list can't be read, the clone goes
     ahead, as with `replace`, for the id's owner or an admin; for anyone else it
     is a 503, since the id could be someone's. The owner is recorded before the
-    engine is called, so a clone stored after a timeout is still its maker's.
+    engine is called, so a clone stored after a timeout is still its maker's,
+    and until it can no longer land the id is a 403 for everyone else.
     """
     _require_tts()
     base = _tts_base(engine)
@@ -1176,7 +1225,7 @@ async def clone_voice(
     async with _clone_lock(base, cid):
         # Checked under the lock, right before the engine call, so the check still holds when
         # the clone is written.
-        owner = await voice_owners.owner_of(db, name, cid)
+        owner, pending = await voice_owners.owner_and_pending(db, name, cid)
         mine = is_admin(user) or owner == user.user_id
         exists = await _clone_exists(base, cid) if not (replace and mine) else None
         if exists is False and owner != user.user_id:
@@ -1188,12 +1237,13 @@ async def clone_voice(
             raise HTTPException(503, detail="The TTS server's clone list can't be read, so this name can't be checked")
         if exists and not replace:
             raise HTTPException(409, detail=f"Voice clone '{cid}' already exists; send replace=true to overwrite it")
+        if exists is False and pending and owner != user.user_id:
+            raise _clone_pending(cid)
 
         # An admin who replaces a user's clone doesn't take it over; a row left by a clone that is gone doesn't count.
         new_owner = owner if owner and exists is not False else user.user_id
-        reserved = new_owner != owner
-        if reserved:
-            await _reserve_owner(db, name, cid, new_owner)
+        kept_owner = owner if new_owner == owner else None  # whose the id is again if nothing is stored under it
+        await _reserve_owner(db, name, cid, new_owner)
 
         t0 = time.monotonic()
         try:
@@ -1202,14 +1252,14 @@ async def clone_voice(
                 r = await client.post(f"{base}/clone-voice", files=files, data=form, headers=auth)
                 r.raise_for_status()
         except httpx.HTTPError as exc:
-            if reserved and _surely_not_stored(exc):
-                await _release_owner(db, name, cid)
+            if _surely_not_stored(exc):
+                await _undo_reserve(db, name, cid, kept_owner, pending)
             raise _clone_upstream_error(exc)
         data = _json_body(r, "TTS server")
         # Again: the engine may have chosen another id, or an import may have taken this one meanwhile.
-        stored_as = await _record_owner(db, name, data, cid, new_owner)
-        if reserved and stored_as != cid:
-            await _release_owner(db, name, cid)
+        stored_as = await _record_owner(db, name, data, cid, new_owner, pending)
+        if stored_as != cid:
+            await _undo_reserve(db, name, cid, kept_owner, pending)
 
     elapsed_ms = int((time.monotonic() - t0) * 1000)
     log.info(
@@ -1295,11 +1345,21 @@ async def import_clone(
     Needs a user: it writes into the engine's clone store. The archive is
     forwarded as-is; echo's engine validates and extracts its members, picks the
     clone's id, and refuses one it already has (409), so an import never
-    replaces anyone's clone. The caller owns the imported clone.
+    replaces anyone's clone. The caller owns the imported clone, unless someone
+    else's create of that id may still land on it: that is a 403 when the form
+    names the id, and a 409 when only the archive does, where the clone is
+    stored and only admins reach it.
     """
     _require_tts()
     base = _tts_base(engine)
+    name = _engine_name(engine)
     auth = _clone_auth(base)
+
+    wanted = (companion_id or "").strip()
+    if wanted:
+        owner, pending = await voice_owners.owner_and_pending(db, name, wanted)
+        if pending and owner != user.user_id:
+            raise _clone_pending(wanted)
 
     data = await read_upload(archive, "archive", VOICE_ARCHIVE_MAX_BYTES)
     files = {"archive": (archive.filename or "voice.zip", data, archive.content_type or "application/zip")}
@@ -1314,7 +1374,7 @@ async def import_clone(
         raise _clone_upstream_error(exc)
 
     data = _json_body(r, "TTS server")
-    await _record_owner(db, _engine_name(engine), data, "", user.user_id)
+    await _record_import(db, name, data, user.user_id)
     return data
 
 

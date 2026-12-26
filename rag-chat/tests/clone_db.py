@@ -38,5 +38,9 @@ class CloneDb:
         self._run("INSERT INTO voice_clone_owners (engine, companion_id, user_id) VALUES (?, ?, ?)",
                   engine, companion_id, user_id)
 
+    def expire_pending(self) -> None:
+        self._run("UPDATE voice_clone_owners SET pending_until = '2020-01-01 00:00:00.000000' "
+                  "WHERE pending_until IS NOT NULL")
+
     def owners(self) -> dict:
         return {(e, c): u for e, c, u in self._run("SELECT engine, companion_id, user_id FROM voice_clone_owners")}

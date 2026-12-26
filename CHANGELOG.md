@@ -101,7 +101,8 @@ release's section is what its GitHub Release shows, so write for the person who 
   means nobody (#222, #247).
 - **Breaking:** a voice clone belongs to the user who made or imported it. Only that user and `RAG_CHAT_ADMIN_USERS` can
   list, use, replace, download or delete it. Existing clones have no owner, so only admins see them until you assign
-  each one: `docker exec rag-chat python -m app.voice_owners --engine xtts --clone <id> --user <user>`.
+  each one: `docker exec rag-chat python -m app.voice_owners --engine xtts --clone <id> --user <user>`. If making a clone
+  times out, its name stays its maker's for about an hour, because the engine may still finish it.
 - **Breaking:** `/metrics` and `/api/voice/health` on rag-chat need an API key or a signed-in user. Make a key for
   Prometheus (`docker exec rag-chat python -m app.issue_api_key --user prometheus`) and set it as the scrape job's
   bearer token, or the scrape gets a 401 (`docs/api.md`, Metrics).
