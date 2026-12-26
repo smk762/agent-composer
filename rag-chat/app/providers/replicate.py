@@ -19,6 +19,8 @@ from app.providers.registry import register_provider
 log = logging.getLogger("rag-chat.provider.replicate")
 
 _API_BASE = "https://api.replicate.com/v1"
+# Every output file is served from here or a subdomain (replicate.com/docs/topics/predictions/output-files).
+_OUTPUT_HOST = "replicate.delivery"
 _POLL_INTERVAL = 3
 _MAX_POLLS = 100
 _MAX_IMAGES = 4
@@ -52,6 +54,23 @@ def _resolve_model(model_key: str, known: dict) -> str:
     raise LookupError(
         f"Unknown Replicate model {model_key!r}: use one of {sorted(known)} or owner/name[:version]"
     )
+
+
+async def _download_output(url: object) -> httpx.Response:
+    """GET one output file. A user may run any model, and a model's output is whatever it printed, so only Replicate's
+    own file host is fetched, over https; no redirect is followed."""
+    try:
+        parsed = httpx.URL(url) if isinstance(url, str) else None
+    except httpx.InvalidURL:
+        parsed = None
+    if parsed is None or parsed.scheme != "https" or parsed.port is not None or not (
+        parsed.host == _OUTPUT_HOST or parsed.host.endswith("." + _OUTPUT_HOST)
+    ):
+        raise RuntimeError(f"The Replicate model's output is not a file on {_OUTPUT_HOST}, so it was not downloaded")
+    async with httpx.AsyncClient(timeout=120, follow_redirects=False) as dl:
+        r = await dl.get(parsed)
+        r.raise_for_status()
+    return r
 
 
 class ReplicateProvider(ImageProvider, VideoProvider):
@@ -176,9 +195,7 @@ class ReplicateProvider(ImageProvider, VideoProvider):
 
         media = []
         for i, url in enumerate(output or []):
-            async with httpx.AsyncClient(timeout=120) as dl:
-                r = await dl.get(url)
-                r.raise_for_status()
+            r = await _download_output(url)
             ct = r.headers.get("content-type", "image/png")
             ext = ".webp" if "webp" in ct else ".png" if "png" in ct else ".jpg"
             media.append(GeneratedMedia(
@@ -218,9 +235,7 @@ class ReplicateProvider(ImageProvider, VideoProvider):
 
         media = []
         for i, url in enumerate(output or []):
-            async with httpx.AsyncClient(timeout=120) as dl:
-                r = await dl.get(url)
-                r.raise_for_status()
+            r = await _download_output(url)
             media.append(GeneratedMedia(
                 data=r.content,
                 mime_type="video/mp4",

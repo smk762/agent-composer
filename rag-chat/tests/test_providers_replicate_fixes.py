@@ -23,6 +23,7 @@ class _Resp:
 class _Client:
     calls: list = []
     status = "starting"
+    output: object = "https://replicate.delivery/v.mp4"
 
     def __init__(self, *a, **kw):
         pass
@@ -38,9 +39,10 @@ class _Client:
         return _Resp({"id": "pred-1"})
 
     async def get(self, url, **kw):
+        url = str(url)
         _Client.calls.append(("GET", url, None))
         if "/predictions/" in url:
-            return _Resp({"status": _Client.status, "output": "https://example.invalid/v.mp4"})
+            return _Resp({"status": _Client.status, "output": _Client.output})
         return _Resp()
 
 
@@ -48,6 +50,7 @@ class ReplicateFixTests(unittest.TestCase):
     def setUp(self):
         _Client.calls = []
         _Client.status = "starting"
+        _Client.output = "https://replicate.delivery/v.mp4"
         for p in (
             mock.patch.object(replicate.httpx, "AsyncClient", _Client),
             mock.patch.object(replicate, "_POLL_INTERVAL", 0),
@@ -84,6 +87,39 @@ class ReplicateFixTests(unittest.TestCase):
         _Client.status = "succeeded"
         result = asyncio.run(self.provider.generate_video("a cat", duration=9))
         self.assertIsNone(result.media[0].duration_seconds)
+
+    def _generate(self, output) -> list:
+        """Run both kinds on a model that answered *output*; the URLs downloaded."""
+        _Client.status, _Client.output, _Client.calls = "succeeded", output, []
+        for generate in (self.provider.generate_image, self.provider.generate_video):
+            asyncio.run(generate("a cat", model="someone/their-model"))
+        return [url for method, url, _ in _Client.calls if method == "GET" and "/predictions/" not in url]
+
+    def test_an_output_off_replicates_file_host_is_never_fetched(self):
+        # Any owner/name model can be run, so its output can be any string: an internal or metadata address too.
+        for output in (
+            "http://169.254.169.254/latest/meta-data/",
+            "http://qdrant:6333/collections",
+            "http://replicate.delivery/a.png",
+            "https://replicate.delivery:6333/a.png",
+            "https://replicate.delivery@10.0.0.1/a.png",
+            "https://evilreplicate.delivery/a.png",
+            "https://replicate.delivery.evil.example/a.png",
+            ["https://127.0.0.1/a.png"],
+            "not a url",
+            {"image": "https://replicate.delivery/a.png"},
+        ):
+            for generate in (self.provider.generate_image, self.provider.generate_video):
+                with self.subTest(output=output, kind=generate.__name__):
+                    _Client.status, _Client.output, _Client.calls = "succeeded", output, []
+                    with self.assertRaises(RuntimeError):
+                        asyncio.run(generate("a cat", model="someone/their-model"))
+                    self.assertEqual([u for _, u, _ in _Client.calls if not u.startswith(replicate._API_BASE)], [])
+
+    def test_outputs_on_replicates_file_host_are_downloaded(self):
+        for url in ("https://replicate.delivery/a.png", "https://pbxt.replicate.delivery/x/a.png"):
+            with self.subTest(url=url):
+                self.assertEqual(self._generate([url]), [url, url])
 
 
 if __name__ == "__main__":
