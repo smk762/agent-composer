@@ -28,6 +28,21 @@ def parse_size(size: Optional[str], default: int = 1024) -> tuple[int, int]:
     return w, h
 
 
+def image_type(data: bytes) -> Optional[tuple[str, str]]:
+    """(MIME type, extension) of a raster image, from its magic number; None for anything else."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png", "png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg", "jpg"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp", "webp"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif", "gif"
+    if data[4:12] in (b"ftypavif", b"ftypavis"):
+        return "image/avif", "avif"
+    return None
+
+
 class Capability(str, Enum):
     TEXT_CHAT = "text_chat"
     TEXT_EMBEDDING = "text_embedding"

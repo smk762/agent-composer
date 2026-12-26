@@ -12,7 +12,7 @@ from uuid import uuid4
 import httpx
 
 from app.providers.base import (
-    Capability, GeneratedMedia, GenerationResult, ImageProvider, VideoProvider, parse_size,
+    Capability, GeneratedMedia, GenerationResult, ImageProvider, VideoProvider, image_type, parse_size,
 )
 from app.providers.registry import register_provider
 
@@ -24,6 +24,8 @@ _OUTPUT_HOST = "replicate.delivery"
 _POLL_INTERVAL = 3
 _MAX_POLLS = 100
 _MAX_IMAGES = 4
+# What one prediction's files may add up to: they are held in memory until they are stored.
+_MAX_OUTPUT_BYTES = 256 * 1024 * 1024
 
 _IMAGE_MODELS = {
     "flux-1.1-pro": "black-forest-labs/flux-1.1-pro",
@@ -56,8 +58,19 @@ def _resolve_model(model_key: str, known: dict) -> str:
     )
 
 
-async def _download_output(url: object) -> httpx.Response:
-    """GET one output file. A user may run any model, and a model's output is whatever it printed, so only Replicate's
+async def _download_outputs(output: object) -> List[bytes]:
+    """The files a prediction answered with: at most ``_MAX_IMAGES`` of them, ``_MAX_OUTPUT_BYTES`` in all."""
+    urls = [output] if isinstance(output, str) else output or []
+    if len(urls) > _MAX_IMAGES:
+        raise RuntimeError(f"The Replicate model answered with {len(urls)} outputs; at most {_MAX_IMAGES} are downloaded")
+    files: List[bytes] = []
+    for url in urls:
+        files.append(await _download_output(url, _MAX_OUTPUT_BYTES - sum(map(len, files))))
+    return files
+
+
+async def _download_output(url: object, limit: int) -> bytes:
+    """GET one output file of at most *limit* bytes. A user may run any model, and a model's output is whatever it printed, so only Replicate's
     own file host is fetched, over https; no redirect is followed."""
     try:
         parsed = httpx.URL(url) if isinstance(url, str) else None
@@ -68,9 +81,14 @@ async def _download_output(url: object) -> httpx.Response:
     ):
         raise RuntimeError(f"The Replicate model's output is not a file on {_OUTPUT_HOST}, so it was not downloaded")
     async with httpx.AsyncClient(timeout=120, follow_redirects=False) as dl:
-        r = await dl.get(parsed)
-        r.raise_for_status()
-    return r
+        async with dl.stream("GET", parsed) as r:
+            r.raise_for_status()
+            data = bytearray()
+            async for chunk in r.aiter_bytes():
+                data += chunk
+                if len(data) > limit:
+                    raise RuntimeError(f"The Replicate model's output is over {_MAX_OUTPUT_BYTES} bytes")
+    return bytes(data)
 
 
 class ReplicateProvider(ImageProvider, VideoProvider):
@@ -189,19 +207,16 @@ class ReplicateProvider(ImageProvider, VideoProvider):
         pred_id = await self._create_prediction(version, input_data)
         result = await self._poll_prediction(pred_id)
 
-        output = result.get("output")
-        if isinstance(output, str):
-            output = [output]
-
         media = []
-        for i, url in enumerate(output or []):
-            r = await _download_output(url)
-            ct = r.headers.get("content-type", "image/png")
-            ext = ".webp" if "webp" in ct else ".png" if "png" in ct else ".jpg"
+        for i, data in enumerate(await _download_outputs(result.get("output"))):
+            kind = image_type(data)  # the bytes, not the Content-Type: the model's author chose both
+            if kind is None:
+                raise RuntimeError("The Replicate model's output is not a PNG, JPEG, WebP, GIF or AVIF image")
+            mime_type, ext = kind
             media.append(GeneratedMedia(
-                data=r.content,
-                mime_type=ct.split(";")[0],
-                filename=f"replicate_{i}_{uuid4().hex[:8]}{ext}",
+                data=data,
+                mime_type=mime_type,
+                filename=f"replicate_{i}_{uuid4().hex[:8]}.{ext}",
                 width=w, height=h,
             ))
 
@@ -229,15 +244,10 @@ class ReplicateProvider(ImageProvider, VideoProvider):
         pred_id = await self._create_prediction(version, input_data)
         result = await self._poll_prediction(pred_id)
 
-        output = result.get("output")
-        if isinstance(output, str):
-            output = [output]
-
         media = []
-        for i, url in enumerate(output or []):
-            r = await _download_output(url)
+        for i, data in enumerate(await _download_outputs(result.get("output"))):
             media.append(GeneratedMedia(
-                data=r.content,
+                data=data,
                 mime_type="video/mp4",
                 filename=f"replicate_vid_{i}_{uuid4().hex[:8]}.mp4",
                 # The requested duration isn't sent (the models' inputs differ), so the clip's

@@ -1,10 +1,14 @@
 """Replicate: strict size/n validation, abandoned predictions cancelled, no invented duration."""
 
 import asyncio
+import contextlib
 import unittest
 from unittest import mock
 
 from app.providers import replicate
+
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 24
 
 
 class _Resp:
@@ -19,11 +23,16 @@ class _Resp:
     def json(self):
         return self._payload
 
+    async def aiter_bytes(self):
+        for i in range(0, len(self.content), 8):
+            yield self.content[i:i + 8]
+
 
 class _Client:
     calls: list = []
     status = "starting"
     output: object = "https://replicate.delivery/v.mp4"
+    content = PNG
 
     def __init__(self, *a, **kw):
         pass
@@ -38,6 +47,11 @@ class _Client:
         _Client.calls.append(("POST", url, json))
         return _Resp({"id": "pred-1"})
 
+    @contextlib.asynccontextmanager
+    async def stream(self, method, url, **kw):
+        _Client.calls.append((method, str(url), None))
+        yield _Resp(content=_Client.content)
+
     async def get(self, url, **kw):
         url = str(url)
         _Client.calls.append(("GET", url, None))
@@ -51,6 +65,7 @@ class ReplicateFixTests(unittest.TestCase):
         _Client.calls = []
         _Client.status = "starting"
         _Client.output = "https://replicate.delivery/v.mp4"
+        _Client.content = PNG
         for p in (
             mock.patch.object(replicate.httpx, "AsyncClient", _Client),
             mock.patch.object(replicate, "_POLL_INTERVAL", 0),
@@ -120,6 +135,30 @@ class ReplicateFixTests(unittest.TestCase):
         for url in ("https://replicate.delivery/a.png", "https://pbxt.replicate.delivery/x/a.png"):
             with self.subTest(url=url):
                 self.assertEqual(self._generate([url]), [url, url])
+
+    def test_an_image_is_typed_by_its_bytes_and_anything_else_is_refused(self):
+        _Client.status = "succeeded"
+        for content, mime in ((PNG, "image/png"), (b"\xff\xd8\xff\xe0", "image/jpeg"), (b"RIFF\0\0\0\0WEBPVP8 ", "image/webp"),
+                              (b"GIF89a", "image/gif"), (b"\0\0\0\x1cftypavif", "image/avif")):
+            with self.subTest(mime=mime):
+                _Client.content = content
+                self.assertEqual(asyncio.run(self.provider.generate_image("a cat")).media[0].mime_type, mime)
+        for content in (b"<!doctype html><script>x()</script>", b"<svg xmlns='http://www.w3.org/2000/svg'/>", b""):
+            with self.subTest(content=content):
+                _Client.content = content
+                with self.assertRaises(RuntimeError):
+                    asyncio.run(self.provider.generate_image("a cat"))
+
+    def test_the_files_of_a_prediction_are_bounded(self):
+        _Client.status, url = "succeeded", "https://replicate.delivery/a.png"
+        for generate in (self.provider.generate_image, self.provider.generate_video):
+            with self.subTest(kind=generate.__name__), mock.patch.object(replicate, "_MAX_OUTPUT_BYTES", 2 * len(PNG), create=True):
+                _Client.output = [url, url]
+                self.assertEqual(len(asyncio.run(generate("a cat")).media), 2)
+                for output in ([url] * 3, [url] * 5):  # too many bytes in all, too many files
+                    _Client.output = output
+                    with self.assertRaises(RuntimeError):
+                        asyncio.run(generate("a cat"))
 
 
 if __name__ == "__main__":
