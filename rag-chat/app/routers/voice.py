@@ -54,7 +54,7 @@ from app.auth import is_admin, require_user
 from app.db import get_db
 from app.gpu_lease import GpuLeaseUnavailable, service_lease
 from app.models.schemas import AuthContext
-from app.repair.url_policy import audit_client
+from app.repair.url_policy import audit_client, parse_allowlist
 from app.uploads import read_upload
 from app.upstream_errors import upstream_error
 from app.config import (
@@ -71,6 +71,7 @@ from app.config import (
     VOICE_S3_PUBLIC_URL,
     VOICE_S3_REHOST,
     VOICE_ARCHIVE_MAX_BYTES,
+    VOICE_AUDIO_ALLOWED_HOSTS,
     VOICE_CLIP_MAX_BYTES,
     VOICE_MAX_CLIPS,
     VOICE_S3_SECRET_ACCESS_KEY,
@@ -408,18 +409,54 @@ def _same_origin(url: str, base: str) -> bool:
     return bool(a.netloc) and (a.scheme, a.netloc.lower()) == (b.scheme, b.netloc.lower())
 
 
-async def _fetch_audio(url: str) -> httpx.Response:
-    """GET a clip from the URL an engine's answer names. That host is the engine's word, not config, and the clip
-    ends up in a public bucket, so the fetch is pinned like an audit URL's: never link-local (cloud metadata), by
-    address or by name, and no redirect is followed. LAN hosts stay reachable: that is where engines keep their audio.
+class _AudioHostRefused(httpx.RequestError):
+    """The engine named an audio URL rag-chat may not fetch. Pacing degrades from it; the engine isn't down."""
+
+
+def _audio_origin(url: str) -> Optional[tuple[str, str, int]]:
+    """(scheme, host, port) as httpx, which sends the request, reads them; None unless http(s) with a host."""
+    try:
+        u = httpx.URL(url)
+    except (httpx.InvalidURL, TypeError):
+        return None
+    if u.scheme not in ("http", "https") or not u.host:
+        return None
+    return u.scheme, u.host.lower(), u.port or (443 if u.scheme == "https" else 80)
+
+
+def _may_fetch_audio(url: str, engine_url: str) -> bool:
+    """Whether ``url`` is on the engine that answered, a configured engine, the voice store or a listed host.
+
+    Engines and store match on the whole origin: another port on those machines is another service (Qdrant runs
+    beside MinIO).
     """
+    origin = _audio_origin(url)
+    if origin is None:
+        return False
+    trusted = (engine_url, *TTS_ENGINES.values(), VOICE_S3_ENDPOINT_URL, VOICE_S3_PUBLIC_URL)
+    if any(origin == _audio_origin(t) for t in trusted if t):
+        return True
+    _, host, port = origin
+    allowed = parse_allowlist(VOICE_AUDIO_ALLOWED_HOSTS, "VOICE_AUDIO_ALLOWED_HOSTS")
+    return (host, port) in allowed or (host, None) in allowed
+
+
+async def _fetch_audio(url: str, engine_url: str) -> httpx.Response:
+    """GET a clip from the URL the engine at ``engine_url`` answered with. That URL is the engine's word, not config,
+    and the clip ends up in a public bucket, so only an origin ``_may_fetch_audio`` knows is fetched. The fetch is also
+    pinned like an audit URL's: never link-local (cloud metadata), by address or by name, and no redirect is followed.
+    """
+    if not _may_fetch_audio(url, engine_url):
+        raise _AudioHostRefused(
+            f"{url!r} is not on a configured engine or the voice store; list its host in VOICE_AUDIO_ALLOWED_HOSTS"
+        )
     async with audit_client(timeout=VOICE_TIMEOUT) as client:
         r = await client.get(url)
         r.raise_for_status()
         return r
 
 
-async def _rehost_audio_url(audio_url: Optional[str]) -> Optional[str]:
+async def _rehost_audio_url(audio_url: Optional[str], engine_url: str) -> Optional[str]:
     """Return a browser-reachable URL for a rendered clip.
 
     If re-hosting is disabled, the URL is empty, or it's already served from the
@@ -427,15 +464,16 @@ async def _rehost_audio_url(audio_url: Optional[str]) -> Optional[str]:
     echo's per-engine voice-xtts), the URL is returned untouched. Otherwise
     the clip is downloaded and re-uploaded to the voice bucket under the same
     ``generated/voice/`` prefix the XTTS sidecar uses, and the S3_PUBLIC_URL is
-    returned. Best-effort: any failure falls back to the original URL so
-    synthesis never breaks on a re-host hiccup.
+    returned. ``engine_url`` is the engine that answered with the clip.
+    Best-effort: any failure (a host rag-chat may not fetch from is one) falls
+    back to the original URL so synthesis never breaks on a re-host hiccup.
     """
     if not VOICE_S3_REHOST or not audio_url:
         return audio_url
     if _same_origin(audio_url, VOICE_S3_PUBLIC_URL):
         return audio_url
     try:
-        r = await _fetch_audio(audio_url)
+        r = await _fetch_audio(audio_url, engine_url)
         data = r.content
         content_type = r.headers.get("content-type", "")
         if not content_type.lower().startswith("audio/"):  # the bucket is public: never a page or script
@@ -554,7 +592,7 @@ async def _synthesise_paced(chain, base_payload: dict, sentences: list[str], gap
                 if not url:
                     raise HTTPException(502, detail="engine returned no audio_url to pace")
                 try:
-                    ar = await _fetch_audio(url)
+                    ar = await _fetch_audio(url, engine_url)
                 except _UNREACHABLE as exc:
                     if resolved:
                         raise
@@ -747,7 +785,7 @@ async def synthesise(
     elapsed_ms = int((time.monotonic() - t0) * 1000)
     data = r.json()
     if data.get("audio_url"):
-        data["audio_url"] = await _rehost_audio_url(data["audio_url"])
+        data["audio_url"] = await _rehost_audio_url(data["audio_url"], url)
     log.info(
         "voice: synthesise engine=%s elapsed=%dms duration=%.1fs",
         name, elapsed_ms, data.get("duration", 0),
@@ -809,7 +847,7 @@ async def synthesise_stream(
                         resolved = (name, base, url, extra)
                         data = r.json()
                         if data.get("audio_url"):
-                            data["audio_url"] = await _rehost_audio_url(data["audio_url"])
+                            data["audio_url"] = await _rehost_audio_url(data["audio_url"], url)
                         data["chunk_index"] = i
                         data["text"] = sentence
                         data["engine"] = name
