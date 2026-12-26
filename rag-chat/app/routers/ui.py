@@ -681,10 +681,18 @@ def generate_ui():
     .gallery { display:grid; grid-template-columns:repeat(auto-fill,minmax(240px,1fr)); gap:12px; margin-top:16px; }
     .gallery-item {
       border:1px solid var(--border); border-radius:12px; overflow:hidden;
-      background:var(--card); cursor:pointer; transition:transform 120ms;
+      background:var(--card); transition:transform 120ms;
     }
     .gallery-item:hover { transform:scale(1.02); }
     .gallery-item img, .gallery-item video { width:100%; display:block; }
+    .gallery-item img { cursor:zoom-in; }
+    #viewer { max-width:96vw; max-height:96vh; padding:0; border:1px solid var(--border); border-radius:12px; background:var(--card); color:var(--text); }
+    #viewer::backdrop { background:rgba(0,0,0,0.8); }
+    #viewer .bar { position:sticky; top:0; left:0; display:flex; gap:12px; align-items:center; padding:8px 12px; background:var(--card); }
+    #viewer .bar span { flex:1; font-size:12px; color:var(--muted); overflow-wrap:anywhere; }
+    #viewer .bar a { color:var(--accent); }
+    #viewer img { display:block; margin:0 auto; max-width:94vw; max-height:84vh; cursor:zoom-in; }
+    #viewer.actual img { max-width:none; max-height:none; cursor:zoom-out; }
     .gallery-item .meta { padding:8px 10px; font-size:12px; color:var(--muted); white-space:pre-wrap; }
     .gen-status { padding:12px; border:1px solid var(--border); border-radius:10px; margin-top:12px; background:rgba(56,189,248,0.06); }
     .upload-area {
@@ -838,6 +846,15 @@ def generate_ui():
         </div>
       </div>
 
+      <dialog id="viewer" aria-label="Image viewer">
+        <div class="bar">
+          <span id="viewer-name"></span>
+          <a id="viewer-download" download>Download</a>
+          <button type="button" id="viewer-close">Close</button>
+        </div>
+        <img id="viewer-img" alt="" />
+      </dialog>
+
       <script>
         function authHeaders() {{
           return {{ "Accept": "application/json", "X-Requested-With": "XMLHttpRequest" }};
@@ -920,6 +937,24 @@ def generate_ui():
         setupUpload("edit-mask-area", "edit-mask-input");
 
         // ---- Rendering ----
+        // A media URL opens as a download, so the full-size image is shown here: fitted to the window, and at its
+        // actual size after a click on it. Escape, Close or a click outside closes it.
+        const viewer = document.getElementById("viewer");
+        function openViewer(url, name) {{
+          const img = document.getElementById("viewer-img");
+          img.src = url;
+          img.alt = name;
+          document.getElementById("viewer-name").textContent = name;
+          const link = document.getElementById("viewer-download");
+          link.href = url;
+          link.download = name;
+          viewer.classList.remove("actual");
+          viewer.showModal();
+        }}
+        document.getElementById("viewer-img").addEventListener("click", () => viewer.classList.toggle("actual"));
+        document.getElementById("viewer-close").addEventListener("click", () => viewer.close());
+        viewer.addEventListener("click", ev => {{ if (ev.target === viewer) viewer.close(); }});
+
         // Only same-origin paths or http(s) URLs may become a src (no javascript:/data: etc.).
         function safeMediaUrl(raw) {{
           if (typeof raw !== "string" || !raw) return "";
@@ -948,7 +983,17 @@ def generate_ui():
               item.append(video, meta);
             }} else {{
               const img = document.createElement("img");
-              if (url) img.src = url;
+              if (url) {{
+                img.src = url;
+                img.tabIndex = 0;
+                img.setAttribute("role", "button");
+                img.addEventListener("click", () => openViewer(url, m.filename || ""));
+                img.addEventListener("keydown", ev => {{
+                  if (ev.key !== "Enter" && ev.key !== " ") return;
+                  ev.preventDefault();
+                  openViewer(url, m.filename || "");
+                }});
+              }}
               img.alt = m.filename || "";
               item.append(img, meta);
               // The guard compares the image with the prompt that made it: no prompt, no check.
@@ -967,7 +1012,6 @@ def generate_ui():
                 item.appendChild(note);
               }}
             }}
-            item.addEventListener("click", () => {{ if (url) window.open(url, "_blank", "noopener"); }});
             gal.appendChild(item);
           }});
         }}
