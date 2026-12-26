@@ -140,6 +140,8 @@ release's section is what its GitHub Release shows, so write for the person who 
   to be saved again.
 - rag-chat never fetches a voice engine's audio from a link-local address, such as a cloud metadata service.
 - A voice clone stays its maker's when the engine fails with a server error after storing it.
+- rag-chat downloads a Replicate model's output only from Replicate's own file host. A model whose output is anything
+  else is an error.
 
 ### Removed
 
