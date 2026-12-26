@@ -368,7 +368,7 @@ class AudioFetchTests(unittest.TestCase):
     """pack-agent-composer-e2290fc49c: the audio_url an engine answers with is fetched and published, so it must not
     reach the cloud metadata address, spelled out or behind a name."""
 
-    def _synthesise(self, audio_url: str, pause_ms: int = 0):
+    def _synthesise(self, audio_url: str, pause_ms: int = 0, content_type: str = "audio/wav"):
         from app.repair import url_policy
 
         sent = []
@@ -377,14 +377,14 @@ class AudioFetchTests(unittest.TestCase):
             sent.append(str(request.url))
             if request.url.path == "/synthesise":
                 return httpx.Response(200, json={"audio_url": audio_url, "duration": 1})
-            return httpx.Response(200, content=b"secret")
+            return httpx.Response(200, content=b"secret", headers={"content-type": content_type})
 
         async def resolve(host, port):
             return ["169.254.169.254"] if host == "rebind.example" else ["192.168.1.20"]
 
         class _S3:
             def put_object(self, **kw):
-                sent.append("published")
+                sent.append("published as " + kw["ContentType"])
 
         app = FastAPI()
         app.include_router(voice.router)
@@ -412,7 +412,13 @@ class AudioFetchTests(unittest.TestCase):
     def test_a_lan_audio_url_still_is(self) -> None:
         r, sent = self._synthesise("http://miso-host:8034/media/a.wav")
         self.assertTrue(r.json()["audio_url"].startswith("http://minio:9000/voice/generated/voice/"), r.text)
-        self.assertEqual(sent, ["http://192.168.1.20:8034/media/a.wav", "published"])
+        self.assertEqual(sent, ["http://192.168.1.20:8034/media/a.wav", "published as audio/wav"])
+
+    def test_only_an_audio_type_is_published(self) -> None:
+        for sent_as, published in (("audio/mpeg", "audio/mpeg"), ("text/html", "audio/wav"), ("image/svg+xml", "audio/wav")):
+            with self.subTest(sent_as=sent_as):
+                _, sent = self._synthesise("http://miso-host:8034/media/a.wav", content_type=sent_as)
+                self.assertEqual(sent[-1], "published as " + published)
 
 
 class EightBitSilenceTests(unittest.TestCase):

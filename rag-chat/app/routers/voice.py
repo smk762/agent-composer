@@ -437,7 +437,9 @@ async def _rehost_audio_url(audio_url: Optional[str]) -> Optional[str]:
     try:
         r = await _fetch_audio(audio_url)
         data = r.content
-        content_type = r.headers.get("content-type", "audio/wav")
+        content_type = r.headers.get("content-type", "")
+        if not content_type.lower().startswith("audio/"):  # the bucket is public: never a page or script
+            content_type = "audio/wav"
         key = f"generated/voice/{uuid.uuid4().hex}.wav"
         await asyncio.to_thread(
             lambda: _voice_s3().put_object(
