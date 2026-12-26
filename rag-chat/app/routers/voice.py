@@ -54,6 +54,7 @@ from app.auth import is_admin, require_user
 from app.db import get_db
 from app.gpu_lease import GpuLeaseUnavailable, service_lease
 from app.models.schemas import AuthContext
+from app.repair.url_policy import audit_client
 from app.uploads import read_upload
 from app.upstream_errors import upstream_error
 from app.config import (
@@ -407,6 +408,17 @@ def _same_origin(url: str, base: str) -> bool:
     return bool(a.netloc) and (a.scheme, a.netloc.lower()) == (b.scheme, b.netloc.lower())
 
 
+async def _fetch_audio(url: str) -> httpx.Response:
+    """GET a clip from the URL an engine's answer names. That host is the engine's word, not config, and the clip
+    ends up in a public bucket, so the fetch is pinned like an audit URL's: never link-local (cloud metadata), by
+    address or by name, and no redirect is followed. LAN hosts stay reachable: that is where engines keep their audio.
+    """
+    async with audit_client(timeout=VOICE_TIMEOUT) as client:
+        r = await client.get(url)
+        r.raise_for_status()
+        return r
+
+
 async def _rehost_audio_url(audio_url: Optional[str]) -> Optional[str]:
     """Return a browser-reachable URL for a rendered clip.
 
@@ -423,11 +435,9 @@ async def _rehost_audio_url(audio_url: Optional[str]) -> Optional[str]:
     if _same_origin(audio_url, VOICE_S3_PUBLIC_URL):
         return audio_url
     try:
-        async with httpx.AsyncClient(timeout=VOICE_TIMEOUT) as client:
-            r = await client.get(audio_url)
-            r.raise_for_status()
-            data = r.content
-            content_type = r.headers.get("content-type", "audio/wav")
+        r = await _fetch_audio(audio_url)
+        data = r.content
+        content_type = r.headers.get("content-type", "audio/wav")
         key = f"generated/voice/{uuid.uuid4().hex}.wav"
         await asyncio.to_thread(
             lambda: _voice_s3().put_object(
@@ -542,8 +552,7 @@ async def _synthesise_paced(chain, base_payload: dict, sentences: list[str], gap
                 if not url:
                     raise HTTPException(502, detail="engine returned no audio_url to pace")
                 try:
-                    ar = await client.get(url)
-                    ar.raise_for_status()
+                    ar = await _fetch_audio(url)
                 except _UNREACHABLE as exc:
                     if resolved:
                         raise
@@ -1077,10 +1086,10 @@ async def _engines_for_clone(db: AsyncSession, user: AuthContext, chain: list, v
 
 
 def _surely_not_stored(exc: httpx.HTTPError) -> bool:
-    """Whether a failed /clone-voice call certainly stored nothing: the engine refused it or was never reached. After
-    a timeout, a dropped connection or a gateway's 502/504 the engine may still finish."""
+    """Whether a failed /clone-voice call certainly stored nothing: the engine refused it (a 4xx) or was never
+    reached. After a timeout (a 408 too), a dropped connection or any 5xx the clone may be stored, or still land."""
     if isinstance(exc, httpx.HTTPStatusError):
-        return exc.response.status_code not in (502, 504)
+        return exc.response.status_code < 500 and exc.response.status_code != 408
     return isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
 
 

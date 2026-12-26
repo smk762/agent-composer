@@ -32,6 +32,15 @@ class ProviderKeyStorageTests(unittest.TestCase):
             with self.assertRaises(_crypto.ProviderKeyEncryptionError):
                 encrypt_value("sk-secret")
 
+    def test_a_whitespace_key_is_no_key(self) -> None:
+        # pack-agent-composer-69ba3a4def: " " used to encrypt with a passphrase anyone would guess.
+        for blank in (" ", "\t \n"):
+            with self.subTest(key=blank), _env(PROVIDER_ENCRYPTION_KEY=blank):
+                with self.assertRaises(_crypto.ProviderKeyEncryptionError):
+                    encrypt_value("sk-secret")
+                with self.assertLogs("rag-chat.crypto", level="ERROR"):
+                    _crypto.check_provider_encryption()
+
     def test_retired_plaintext_opt_in_still_refuses(self) -> None:
         # ALLOW_PLAINTEXT_PROVIDER_KEYS no longer downgrades storage to base64.
         with _env(ALLOW_PLAINTEXT_PROVIDER_KEYS="1"):

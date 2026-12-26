@@ -313,6 +313,18 @@ class RecordFailureTests(_Base):
         self.assertEqual(self._create("ann", replace="true").status_code, 503)
         self.assertEqual(self.db.owners(), {("xtts", "alice"): "ann"})  # a refused replace keeps the owner
 
+    def test_a_server_error_after_storing_keeps_the_maker_as_owner(self) -> None:
+        # pack-agent-composer-7c1de68243: a 500 can come after the voice was written, and dropping the owner then
+        # left the maker's own voice to admins only.
+        for status in (408, 500, 503):
+            with self.subTest(status=status):
+                self.create_answer = httpx.HTTPStatusError(
+                    "late", request=httpx.Request("POST", XTTS), response=httpx.Response(status))
+                self.assertGreaterEqual(self._create("ann", companion_id=f"v{status}").status_code, 400)
+                self.create_answer = None
+                self.assertIn(f"v{status}", self._listed("ann"))
+                self.assertEqual(self._create("bob", companion_id=f"v{status}", replace="true").status_code, 403)
+
     def test_an_id_the_engine_chose_is_the_only_one_recorded(self) -> None:
         self.create_answer = httpx.Response(200, json={"voice_clone_id": "x9"})
         self.assertEqual(self._create("ann").status_code, 200)

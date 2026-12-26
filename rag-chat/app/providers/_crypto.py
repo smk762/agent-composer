@@ -58,7 +58,9 @@ class ProviderKeyEncryptionError(RuntimeError):
 
 
 def _passphrase() -> str:
-    return os.getenv("PROVIDER_ENCRYPTION_KEY", "")
+    """PROVIDER_ENCRYPTION_KEY, or "" (which every caller refuses) when it is unset or only whitespace."""
+    raw = os.getenv("PROVIDER_ENCRYPTION_KEY", "")
+    return raw if raw.strip() else ""
 
 
 def _derive(raw: str, salt: bytes):

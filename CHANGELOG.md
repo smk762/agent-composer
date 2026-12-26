@@ -132,6 +132,10 @@ release's section is what its GitHub Release shows, so write for the person who 
   take turns.
 - A repair patch is applied only when the audit server checked it; a failed or missing check counts as a rejection (#29,
   #75, #118).
+- A `PROVIDER_ENCRYPTION_KEY` of only spaces counts as unset: saving a provider key is a 503, and one saved under it has
+  to be saved again.
+- rag-chat never fetches a voice engine's audio from a link-local address, such as a cloud metadata service.
+- A voice clone stays its maker's when the engine fails with a server error after storing it.
 
 ### Removed
 
