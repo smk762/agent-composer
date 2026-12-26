@@ -4,6 +4,7 @@ import contextlib
 import importlib.util
 import io
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -98,6 +99,14 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn(command, text)
         self.assertRegex(text, r"(?m)^permissions:\n  contents: read\n")
         self.assertNotIn("write", text)
+
+    def test_the_workflow_checks_out_the_trusted_branch_for_the_checker(self) -> None:
+        # pack-agent-composer-7a2ffac5d7: checking out the PR head lets a PR edit scripts/check_branch_rules.py to pass.
+        text = (REPO / ".github" / "workflows" / "branch-rules.yml").read_text(encoding="utf-8")
+        checkouts = re.findall(r"(?m)^[ \t]*- uses: actions/checkout@\S+.*(?:\n[ \t]+(?![ \t]*- ).*)*", text)
+        self.assertEqual(len(checkouts), 2)
+        for block in checkouts:
+            self.assertRegex(block, r"ref:\s*\$\{\{\s*github\.event\.repository\.default_branch\s*\}\}", block)
 
 
 if __name__ == "__main__":
