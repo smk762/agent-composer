@@ -338,11 +338,18 @@ async def require_user(
     raise HTTPException(401, "Authentication required")
 
 
-async def require_admin(user: AuthContext = Depends(require_user)) -> AuthContext:
-    """``require_user``, limited to ``RAG_CHAT_ADMIN_USERS`` (empty: nobody). The dev bypass counts as
-    admin: it already turns authentication off. Identities are matched as ASCII lowercase; a
-    non-ASCII user id never matches, so Unicode look-alikes cannot impersonate an admin."""
+def is_admin(user: AuthContext) -> bool:
+    """Whether ``user`` is in ``RAG_CHAT_ADMIN_USERS`` (empty: nobody). The dev bypass counts as admin: it
+    already turns authentication off. Identities are matched as ASCII lowercase; a non-ASCII user id never
+    matches, so Unicode look-alikes cannot impersonate an admin."""
+    if user.via == "dev":
+        return True
     ident = ascii_identity(user.user_id)
-    if user.via != "dev" and (ident is None or ident not in RAG_CHAT_ADMIN_USERS):
+    return ident is not None and ident in RAG_CHAT_ADMIN_USERS
+
+
+async def require_admin(user: AuthContext = Depends(require_user)) -> AuthContext:
+    """``require_user``, limited to admins (``is_admin``)."""
+    if not is_admin(user):
         raise HTTPException(403, "Admin only: this user is not in RAG_CHAT_ADMIN_USERS")
     return user

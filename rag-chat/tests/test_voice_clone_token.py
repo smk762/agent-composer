@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from app import auth
 from app.db import get_db
 from app.routers import voice
+from tests.clone_db import CloneDb
 
 TOKEN = "c" * 32
 BEARER = {"Authorization": f"Bearer {TOKEN}"}
@@ -41,7 +42,9 @@ def _recorder(status: int = 200):
             # status the test asked for (6fcc54732f).
             listing = method == "GET" and url.endswith("/clones")
             body = {"clones": []} if listing else {"voice_clone_id": "x"}
-            return httpx.Response(status, json=body, request=httpx.Request(method, url))
+            # Nothing is stored until something was posted, so asking for a new clone's id finds none.
+            missing = status == 200 and url.endswith("/download") and not any(m == "POST" for m, _, _ in calls)
+            return httpx.Response(404 if missing else status, json=body, request=httpx.Request(method, url))
 
         async def get(self, url, **kw):
             return await self._call("GET", url, **kw)
@@ -83,12 +86,9 @@ class _Base(unittest.TestCase):
     allowed = ""
 
     def setUp(self) -> None:
-        async def no_db():
-            yield None
-
         app = FastAPI()
         app.include_router(voice.router)
-        app.dependency_overrides[get_db] = no_db
+        app.dependency_overrides[get_db] = CloneDb(self).get_db
         self.client = TestClient(app)
         for p in (
             patch.object(auth, "DEV_AUTH_BYPASS", True),
@@ -134,7 +134,7 @@ class TokenIsSentTests(_Base):
         self.assertEqual(self.client.get("/api/voice/clones").status_code, 200)
         self.assertEqual(self.client.get("/api/voice/speakers").status_code, 200)
         self.client.post("/api/voice/analyze", files=CLIP)
-        others = [(url, headers) for _, url, headers in calls if not url.endswith("/clone-voice")]
+        others = [(url, headers) for _, url, headers in calls if not url.endswith(("/clone-voice", "/download"))]
         self.assertTrue(others)
         for url, headers in others:
             self.assertEqual(headers, {}, url)

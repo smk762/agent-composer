@@ -231,8 +231,8 @@ Create Access apps for the two hostnames:
 Never publish the rag-ingest hostname without its Access app: the HMAC signature is then its only gate.
 
 **`/metrics` on the chat hostname (block)**
-- rag-chat serves `/metrics` without an API key (for the Prometheus scrape on the LAN), and the tunnel routes the
-  whole hostname, so add a second Access app for `your-chat-hostname.example.com` with path `metrics`, whose only
+- `/metrics` needs an API key or a signed-in user, but nothing outside the LAN has a use for it, and the tunnel routes
+  the whole hostname, so add a second Access app for `your-chat-hostname.example.com` with path `metrics`, whose only
   policy is **Block** (include: Everyone). Access applies the most specific path, so the rest of the hostname keeps
   the SSO policy above and `/metrics` answers no one through the tunnel. Scrape it on the LAN (`http://<host>:9150/metrics`).
 
@@ -255,9 +255,9 @@ Simple form to submit chunks for embedding and upserting to qdrant.
 - **[docs/integration-guide.md](docs/integration-guide.md)**: calling the stack from another host (LAN or Cloudflare Access), with ready-to-copy client snippets.
 
 ### `rag-chat`
-**Auth:** every generative, cost-bearing or state-changing route needs `Authorization: Bearer <key>` (create one at `/ui/api-keys`), a verified Cloudflare Access identity, or `DEV_AUTH_BYPASS=1` (local dev only; ignored when `CF_ACCESS_TEAM_DOMAIN` or `CF_ACCESS_AUD` is set). That covers chat, history, API keys, generation, providers, runtime, guard checks, all voice synthesis/transcription/analysis and clone routes, the pipeline stages and `classify`, and every repair run and job lookup. Only health and status reads are open: `/health`, `/models`, `/metrics` (for the Prometheus scrape; block it on the tunnel, see [Cloudflare Zero Trust setup](#3-add-cloudflare-access-apps--policies)), `/api/guard/categories`, `/api/guard/policy`, `/api/voice/engines`, `/api/pipeline/status`, `GET /api/pipeline/labels`, and the UI HTML pages (their API calls send the saved key, or the Access cookie). The two guard reads serve only the built-in default policy (`guard_policy.DEFAULT_POLICY`, the same text as this repo's source) and the default thinking mode, so the tester can edit and send it back: a caller's own policy is request input, never stored or served, and nothing per-deployment is in them. Checks themselves (`POST /api/guard/check`) need auth.
+**Auth:** every generative, cost-bearing or state-changing route needs `Authorization: Bearer <key>` (create one at `/ui/api-keys`), a verified Cloudflare Access identity, or `DEV_AUTH_BYPASS=1` (local dev only; ignored when `CF_ACCESS_TEAM_DOMAIN` or `CF_ACCESS_AUD` is set). That covers chat, history, API keys, generation, providers, runtime, guard checks, all voice synthesis/transcription/analysis and clone routes, the pipeline stages and `classify`, and every repair run and job lookup. Only health and status reads are open: `/health`, `/models`, `/api/guard/categories`, `/api/guard/policy`, `/api/voice/engines`, `/api/pipeline/status`, `GET /api/pipeline/labels`, and the UI HTML pages (their API calls send the saved key, or the Access cookie). The two guard reads serve only the built-in default policy (`guard_policy.DEFAULT_POLICY`, the same text as this repo's source) and the default thinking mode, so the tester can edit and send it back: a caller's own policy is request input, never stored or served, and nothing per-deployment is in them. Checks themselves (`POST /api/guard/check`) need auth.
 
-- `GET /health`, `GET /models`, `GET /metrics`
+- `GET /health`, `GET /models`, `GET /metrics` (auth: give Prometheus its own API key, see [docs/api.md](docs/api.md#metrics))
 - `POST /chat`: OpenAI-style chat with `model`, `conversation_id`, `tools`, `temperature`, `max_tokens` and `stream` (SSE ending in `[DONE]`). Returns `choices`, `usage` and `conversation_id`, and persists the conversation.
 - `/conversations` (list/create/get/delete), `/api-keys` (list/create/revoke)
 - `/api/generate/image`, `/api/edit/image`, `/api/generate/video`, `/api/generations`, `/api/media/{id}`, `/api/providers/*`

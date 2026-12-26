@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 from app import auth
 from app.db import get_db
 from app.routers import voice
+from tests.clone_db import CloneDb
 
 BASE = "http://tts-internal-host:8031"
 ALT = "http://fallback-host:8031"
@@ -35,12 +36,9 @@ def _wav(width: int = 2, frames: int = 10) -> bytes:
 
 class _Base(unittest.TestCase):
     def setUp(self) -> None:
-        async def no_db():
-            yield None
-
         app = FastAPI()
         app.include_router(voice.router)
-        app.dependency_overrides[get_db] = no_db
+        app.dependency_overrides[get_db] = CloneDb(self).get_db
         self.client = TestClient(app)
         self.closed: list[str] = []
         for p in (

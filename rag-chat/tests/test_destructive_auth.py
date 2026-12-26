@@ -8,18 +8,18 @@ from fastapi.testclient import TestClient
 
 from app import auth
 from app.db import get_db
+from app.metrics import metrics_router
 from app.routers import pipeline, voice
+from tests.clone_db import CloneDb
 
 
 class DestructiveRoutesNeedAuthTest(unittest.TestCase):
     def setUp(self) -> None:
-        async def no_db():
-            yield None
-
         app = FastAPI()
         app.include_router(voice.router)
         app.include_router(pipeline.router)
-        app.dependency_overrides[get_db] = no_db
+        app.include_router(metrics_router)
+        app.dependency_overrides[get_db] = CloneDb(self).get_db
         self.client = TestClient(app)
         p = patch.object(auth, "DEV_AUTH_BYPASS", False)
         p.start()
@@ -48,12 +48,20 @@ class DestructiveRoutesNeedAuthTest(unittest.TestCase):
             ("post", "/api/voice/analyze", {"files": clip}),
             ("get", "/api/voice/clones", {}),
             ("get", "/api/voice/speakers", {}),
+            ("get", "/api/voice/health", {}),  # names every engine and says whether it is up
         ]
         with patch.object(voice.httpx, "AsyncClient") as upstream:
             for method, path, kw in calls:
                 with self.subTest(path=path):
                     self.assertEqual(getattr(self.client, method)(path, **kw).status_code, 401)
             upstream.assert_not_called()
+
+    def test_metrics_require_auth(self) -> None:
+        self.assertEqual(self.client.get("/metrics").status_code, 401)
+        with patch.object(auth, "DEV_AUTH_BYPASS", True):
+            r = self.client.get("/metrics")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("# HELP", r.text)
 
     def test_voice_engine_list_stays_open(self) -> None:
         self.assertEqual(self.client.get("/api/voice/engines").status_code, 200)

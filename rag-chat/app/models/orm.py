@@ -1,4 +1,5 @@
-"""SQLAlchemy ORM models: conversations, messages, API keys, provider configs, generations and media assets."""
+"""SQLAlchemy ORM models: conversations, messages, API keys, provider configs, generations, media assets and
+voice clone owners."""
 
 from uuid import uuid4
 
@@ -81,4 +82,14 @@ class MediaAsset(Base):
     width = Column(Integer, nullable=True)
     height = Column(Integer, nullable=True)
     duration_seconds = Column(Float, nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class VoiceCloneOwner(Base):
+    """The rag-chat user a voice clone belongs to (``app/voice_owners.py``). The clone itself is on the engine."""
+
+    __tablename__ = "voice_clone_owners"
+    engine = Column(String, primary_key=True)
+    companion_id = Column(String, primary_key=True)
+    user_id = Column(String, index=True, nullable=False)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
