@@ -424,6 +424,25 @@ class LateCloneTests(_Base):
         self.assertEqual(self._create("bob", companion_id="from-archive").status_code, 200)
         self.assertEqual(self._listed("bob"), ["from-archive"])
 
+    def test_a_refused_retry_does_not_give_her_a_voice_imported_meanwhile(self) -> None:
+        self.db._run("UPDATE voice_clone_owners SET companion_id = 'from-archive'")
+        real, imports = self._engine, []
+
+        def engine(req):
+            if req.url.path != "/clone-voice":
+                return real(req)
+            imports.append(self._as("bob", "POST", "/api/voice/clones/import", files=ZIP).status_code)
+            return httpx.Response(422, json={"error": "too short"})
+
+        self._engine = engine
+        with self.assertLogs("rag-chat", level="ERROR"):
+            self.assertEqual(self._create("ann", companion_id="from-archive").status_code, 422)
+        self.assertEqual(imports, [409])
+        self.assertEqual(self.db.owners(), {("xtts", "from-archive"): voice_owners.NOBODY})
+        self.assertEqual((self._listed("ann"), self._listed("bob")), ([], []))
+        self.assertEqual(self._as("ann", "GET", "/api/voice/clones/from-archive/download").status_code, 404)
+        self.assertEqual(self._create("bob", companion_id="from-archive", replace="true").status_code, 403)
+
     def test_the_id_is_free_once_it_can_no_longer_land(self) -> None:
         self.db.expire_pending()
         self.assertEqual(self._create("bob").status_code, 200)

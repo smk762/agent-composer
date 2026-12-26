@@ -18,7 +18,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from sqlalchemy import delete, or_, select
+from sqlalchemy import delete, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.orm import VoiceCloneOwner
@@ -92,16 +92,34 @@ async def set_owner(
     db.expunge(row)  # a later call must read the row again: another request may have changed it
 
 
-async def clear_owner(db: AsyncSession, engine: str, companion_id: str, even_pending: bool = False) -> None:
-    """Forget the owner, unless a create of theirs may still land (``even_pending`` forgets them all the same)."""
+async def clear_owner(db: AsyncSession, engine: str, companion_id: str) -> None:
+    """Forget the owner, unless a create of theirs may still land."""
+    until = VoiceCloneOwner.pending_until
     query = (
         delete(VoiceCloneOwner)
         .where(VoiceCloneOwner.engine == engine)
         .where(VoiceCloneOwner.companion_id == companion_id)
+        .where(or_(until.is_(None), until <= datetime.now(timezone.utc)))
     )
-    if not even_pending:
-        until = VoiceCloneOwner.pending_until
-        query = query.where(or_(until.is_(None), until <= datetime.now(timezone.utc)))
+    await db.execute(query, execution_options={"synchronize_session": False})
+    await db.commit()
+
+
+async def put_back(
+    db: AsyncSession, engine: str, companion_id: str, reserved: tuple[str, datetime],
+    owner: Optional[str], pending_until: Optional[datetime],
+) -> None:
+    """Make the row ``owner``'s and ``pending_until`` again (``owner`` None: no row), if it still says ``reserved``
+    (user id, pending until). One statement, so a change another request made meanwhile is never overwritten."""
+    query = delete(VoiceCloneOwner) if owner is None else (
+        update(VoiceCloneOwner).values(user_id=owner, pending_until=pending_until))
+    user_id, until = reserved
+    query = (
+        query.where(VoiceCloneOwner.engine == engine)
+        .where(VoiceCloneOwner.companion_id == companion_id)
+        .where(VoiceCloneOwner.user_id == user_id)
+        .where(VoiceCloneOwner.pending_until == until)
+    )
     await db.execute(query, execution_options={"synchronize_session": False})
     await db.commit()
 

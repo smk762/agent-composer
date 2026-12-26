@@ -1091,26 +1091,27 @@ def _clone_pending(companion_id: str) -> HTTPException:
     )
 
 
-async def _reserve_owner(db: AsyncSession, engine: str, companion_id: str, user_id: str) -> None:
+async def _reserve_owner(db: AsyncSession, engine: str, companion_id: str, user_id: str) -> datetime:
     """Record the owner before the engine is called, and that the create is pending: a clone the engine stores after
-    rag-chat gave up waiting has its maker as owner, and nobody else can take the id before it lands."""
+    rag-chat gave up waiting has its maker as owner, and nobody else can take the id before it lands.
+    Returns until when it is pending."""
     until = datetime.now(timezone.utc) + timedelta(seconds=VOICE_TIMEOUT) + voice_owners.PENDING_FOR
     try:
         await voice_owners.set_owner(db, engine, companion_id, user_id, until)
     except SQLAlchemyError as exc:
         log.error("voice: owner of clone %s on %s could not be saved: %r", companion_id, engine, exc)
         raise HTTPException(503, detail="The voice clone's owner could not be saved, so no clone was made")
+    return until
 
 
 async def _undo_reserve(
-    db: AsyncSession, engine: str, companion_id: str, owner: Optional[str], pending: Optional[datetime]
+    db: AsyncSession, engine: str, companion_id: str, reserved: tuple[str, datetime],
+    owner: Optional[str], pending: Optional[datetime],
 ) -> None:
-    """Put the owner row back as it was before a create that stored nothing under this id; ``owner`` None, no row."""
+    """Put the owner row back as it was before a create that stored nothing under this id; ``owner`` None, no row.
+    Only while the row is still what ``_reserve_owner`` wrote: an import may have stored its own voice meanwhile."""
     try:
-        if owner is not None:
-            await voice_owners.set_owner(db, engine, companion_id, owner, pending)
-        else:
-            await voice_owners.clear_owner(db, engine, companion_id, even_pending=True)
+        await voice_owners.put_back(db, engine, companion_id, reserved, owner, pending)
     except SQLAlchemyError as exc:
         log.warning("voice: owner row of clone %s on %s could not be put back: %r", companion_id, engine, exc)
 
@@ -1244,7 +1245,7 @@ async def clone_voice(
         # An admin who replaces a user's clone doesn't take it over; a row left by a clone that is gone doesn't count.
         new_owner = owner if owner is not None and exists is not False else user.user_id
         kept_owner = owner if new_owner == owner else None  # whose the id is again if nothing is stored under it
-        await _reserve_owner(db, name, cid, new_owner)
+        reserved = (new_owner, await _reserve_owner(db, name, cid, new_owner))
 
         t0 = time.monotonic()
         try:
@@ -1254,13 +1255,13 @@ async def clone_voice(
                 r.raise_for_status()
         except httpx.HTTPError as exc:
             if _surely_not_stored(exc):
-                await _undo_reserve(db, name, cid, kept_owner, pending)
+                await _undo_reserve(db, name, cid, reserved, kept_owner, pending)
             raise _clone_upstream_error(exc)
         data = _json_body(r, "TTS server")
         # Again: the engine may have chosen another id, or an import may have taken this one meanwhile.
         stored_as = await _record_owner(db, name, data, cid, new_owner, pending)
         if stored_as != cid:
-            await _undo_reserve(db, name, cid, kept_owner, pending)
+            await _undo_reserve(db, name, cid, reserved, kept_owner, pending)
 
     elapsed_ms = int((time.monotonic() - t0) * 1000)
     log.info(
