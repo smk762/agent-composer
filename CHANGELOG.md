@@ -144,7 +144,7 @@ release's section is what its GitHub Release shows, so write for the person who 
   else is an error, and so are more than 4 files, more than 256 MiB in all, or an image that isn't PNG, JPEG, WebP, GIF
   or AVIF.
 - Generated media is always sent as a download of a known image or video type, whichever `MEDIA_BACKEND` stores it. The
-  pages show it as before; opening its URL directly saves the file.
+  Generate page shows an image full size when you click it; opening a file's URL directly saves it.
 
 ### Removed
 
