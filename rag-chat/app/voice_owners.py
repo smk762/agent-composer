@@ -7,6 +7,8 @@ admins only. Give one to a user from inside the container:
 
     docker exec rag-chat python -m app.voice_owners                                             # list the owners
     docker exec rag-chat python -m app.voice_owners --engine xtts --clone alice --user a@b.c    # set one
+
+While a create may still land on the clone, it can't be given to anyone but that create's owner.
 """
 
 import argparse
@@ -26,6 +28,8 @@ _CLONE_KEY_RE = re.compile(r"voice_clones/([A-Za-z0-9_-]{1,64})/prompt\.pt")
 # How long a create rag-chat lost sight of may still be stored by the engine, which finishes it whoever is waiting and
 # overwrites whatever has the id by then. The id stays its maker's that long.
 PENDING_FOR = timedelta(hours=1)
+# The user id of a row that keeps an id whose voice is nobody's (admins only). No signed-in user's id is empty.
+NOBODY = ""
 
 
 def companion_of(voice_clone_id: object) -> Optional[str]:
@@ -107,12 +111,16 @@ async def _main(engine: Optional[str], clone: Optional[str], user: Optional[str]
 
     async with SessionLocal() as db:
         if engine and clone and user:
-            await set_owner(db, engine, clone, user)
+            owner, pending = await owner_and_pending(db, engine, clone)
+            if pending and owner != user:
+                raise SystemExit(f"{engine}/{clone}: a create that timed out may still store someone else's voice under "
+                                 f"this id until {pending:%Y-%m-%d %H:%M} UTC. Try again then, and check whose voice it is.")
+            await set_owner(db, engine, clone, user, pending)
             return [f"{engine}/{clone}: {user}"]
         rows = (await db.execute(
             select(VoiceCloneOwner).order_by(VoiceCloneOwner.engine, VoiceCloneOwner.companion_id)
         )).scalars().all()
-        return [f"{r.engine}/{r.companion_id}: {r.user_id}" for r in rows]
+        return [f"{r.engine}/{r.companion_id}: {r.user_id or '(nobody)'}" for r in rows]
 
 
 def main(argv: Optional[list[str]] = None) -> int:

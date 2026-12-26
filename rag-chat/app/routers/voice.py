@@ -1105,9 +1105,9 @@ async def _reserve_owner(db: AsyncSession, engine: str, companion_id: str, user_
 async def _undo_reserve(
     db: AsyncSession, engine: str, companion_id: str, owner: Optional[str], pending: Optional[datetime]
 ) -> None:
-    """Put the owner row back as it was before a create that stored nothing under this id; no ``owner``, no row."""
+    """Put the owner row back as it was before a create that stored nothing under this id; ``owner`` None, no row."""
     try:
-        if owner:
+        if owner is not None:
             await voice_owners.set_owner(db, engine, companion_id, owner, pending)
         else:
             await voice_owners.clear_owner(db, engine, companion_id, even_pending=True)
@@ -1143,7 +1143,8 @@ async def _record_owner(
 
 async def _record_import(db: AsyncSession, engine: str, stored: object, user_id: str) -> None:
     """``_record_owner`` for an import, whose id is only known once it is stored. If someone else's create of that id
-    may still land, neither may own it: the voice there is the importer's now and could be the other's later."""
+    may still land, neither may own it: the voice there is the importer's now and could be the other's later. The row
+    stays, as nobody's, so the id is still held until then."""
     answer = stored if isinstance(stored, dict) else {}
     companion_id = voice_owners.companion_of(answer.get("voice_clone_id"))
     companion_id = companion_id or voice_owners.companion_of(answer.get("companion_id"))
@@ -1153,7 +1154,7 @@ async def _record_import(db: AsyncSession, engine: str, stored: object, user_id:
             owner, pending = await voice_owners.owner_and_pending(db, engine, companion_id)
             taken = pending is not None and owner != user_id
             if taken:
-                await voice_owners.clear_owner(db, engine, companion_id, even_pending=True)
+                await voice_owners.set_owner(db, engine, companion_id, voice_owners.NOBODY, pending)
         except SQLAlchemyError as exc:
             raise _owner_not_saved(engine, companion_id, exc)
         if taken:
@@ -1161,7 +1162,7 @@ async def _record_import(db: AsyncSession, engine: str, stored: object, user_id:
                       "(admins only)", companion_id, engine)
             raise HTTPException(
                 409, detail=f"The archive was stored, but someone else's voice clone '{companion_id}' may still be "
-                            "being made; ask an admin to assign it"
+                            "being made and would replace it. In about an hour, ask an admin to assign it"
             )
     await _record_owner(db, engine, stored, companion_id or "", user_id, pending)
 
@@ -1241,7 +1242,7 @@ async def clone_voice(
             raise _clone_pending(cid)
 
         # An admin who replaces a user's clone doesn't take it over; a row left by a clone that is gone doesn't count.
-        new_owner = owner if owner and exists is not False else user.user_id
+        new_owner = owner if owner is not None and exists is not False else user.user_id
         kept_owner = owner if new_owner == owner else None  # whose the id is again if nothing is stored under it
         await _reserve_owner(db, name, cid, new_owner)
 
