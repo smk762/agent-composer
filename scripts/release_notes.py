@@ -14,6 +14,8 @@ from pathlib import Path
 CHANGELOG = Path(__file__).resolve().parents[1] / "CHANGELOG.md"
 # A setext heading underline (=== or ---) or a thematic break: a line of its own, never joined to its neighbours.
 RULE = re.compile(r"[ ]{0,3}(=+|-+|\*{3,}|_{3,})\s*$")
+FENCE = re.compile(r"(`{3,}|~{3,})(.*)$")
+ITEM = re.compile(r" *([-*+]|\d+[.)])( {1,4}(?=\S)| )")
 
 
 def section(changelog: str, version: str) -> str:
@@ -33,48 +35,53 @@ def section(changelog: str, version: str) -> str:
 
 
 def unwrap(markdown: str) -> str:
-    """Join wrapped lines: a GitHub Release shows every line break inside a paragraph or list item."""
+    """Join wrapped lines: a GitHub Release shows every line break inside a paragraph or list item. Code, fenced or
+    indented, keeps its lines, inside a list item too."""
     lines: list[str] = []
-    fence_char = ""
-    fence_len = 0
+    items: list[int] = []  # the column where the text of each open list item starts, outermost first
+    fence = ""  # the open fence
+    last = "blank"  # what the line before was: blank, code, block (a heading, rule, table row or fence) or text
     for line in markdown.splitlines():
-        fence_match = re.match(r"^[ ]{0,3}(`{3,}|~{3,})(.*)$", line)
-        if fence_char:
+        indent = len(line) - len(line.lstrip(" "))
+        base = items[-1] if items else 0
+        if fence:
             lines.append(line)
-            if (
-                fence_match
-                and fence_match.group(1)[0] == fence_char
-                and len(fence_match.group(1)) >= fence_len
-                and not fence_match.group(2).strip()
-            ):
-                fence_char = ""
-                fence_len = 0
+            closing = FENCE.match(line.strip())
+            if closing and closing[1].startswith(fence) and not closing[2] and indent < base + 4:
+                fence, last = "", "block"
             continue
-        if fence_match and not (fence_match.group(1)[0] == "`" and "`" in fence_match.group(2)):
-            fence_char = fence_match.group(1)[0]
-            fence_len = len(fence_match.group(1))
+        if not line.strip():
+            lines.append(line)
+            last = "blank"
+            continue
+        item = ITEM.match(line)
+        starts_block = bool(RULE.match(line) or re.match(r"\s*([-*+]|\d+\.|#+|>|\|)(\s|$)", line))
+        if last != "text" or starts_block or FENCE.match(line.lstrip(" ")):
+            while items and indent < items[-1]:
+                items.pop()
+            base = items[-1] if items else 0
+        # Four spaces past the text around it is code, except right after a paragraph, which it continues.
+        if last != "text" and indent >= base + 4:
+            lines.append(line)
+            last = "code"
+            continue
+        if item and not RULE.match(line):
+            items.append(len(item[0]))
+        opening = FENCE.match(line[len(item[0]):] if item else line.lstrip(" "))
+        if opening and indent < base + 4 and not (opening[1][0] == "`" and "`" in opening[2]):
+            fence = opening[1]
             lines.append(line)
             continue
-        starts_block = (
-            not line.strip() or RULE.match(line) or re.match(r"\s*([-*+]|\d+\.|#+|>|\|)(\s|$)", line)
-        )
         prev = lines[-1] if lines else ""
         # Preserve explicit CommonMark hard line breaks (two+ trailing spaces or an unescaped trailing \).
         hard_break = prev.endswith("  ") or (
             prev.endswith("\\") and (len(prev) - len(prev.rstrip("\\"))) % 2 == 1
         )
-        prev_was_fence = bool(re.match(r"^[ ]{0,3}(`{3,}|~{3,})\s*$", prev))
-        after_text = (
-            bool(prev.strip())
-            and not prev_was_fence
-            and not RULE.match(prev)
-            and not re.match(r"#+\s|\s*\|", prev)
-            and not hard_break
-        )
-        if starts_block or not after_text:
+        if starts_block or last != "text" or hard_break:
             lines.append(line)
         else:
             lines[-1] += " " + line.strip()
+        last = "block" if RULE.match(line) or re.match(r"#+\s|\s*\|", line) else "text"
     return "\n".join(lines)
 
 

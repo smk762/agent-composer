@@ -84,7 +84,8 @@ class RepairRequest(BaseModel):
     apply: bool = Field(
         False,
         description="Apply final patch in-place to the repo (requires write access). "
-                    "Default: temp copy only — patch is returned but not applied.",
+                    "Default: temp copy only — patch is returned but not applied. "
+                    "Needs mode auto_fix; any other mode is a 422.",
     )
     fix_model: str = Field("", description="Override the fixer (Model A) — defaults to CHAT_MODEL")
     critique_model: str = Field("", description="Critic (Model B) — empty disables critique step")
@@ -108,7 +109,7 @@ class RepairRequest(BaseModel):
         None,
         description=(
             "When set with enabled=True, create a repair branch, commit, and optionally push "
-            "after a successful auto_fix apply.  Ignored for review and suggest modes."
+            "after a successful auto_fix apply.  Enabled without apply and mode auto_fix it is a 422."
         ),
     )
 

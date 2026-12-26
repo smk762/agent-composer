@@ -344,12 +344,12 @@ def _write_json(path: Path, payload: dict) -> None:
 
 
 def _load_index(dest: Path) -> dict:
-    """index.json, or, when it can't be used, one rebuilt from the ARCHIVE.json files (the bad
+    """index.json, or, when it is missing or can't be used, one rebuilt from the ARCHIVE.json files (a bad
     file is kept as index.json.corrupt or index.json.corrupt.<n> without overwriting earlier
     backups), so earlier archives never drop out of the index."""
     path = dest / "index.json"
     if not path.is_file():
-        return {"models": []}
+        return _rebuilt_index(dest)
     loaded = _read_json(path)
     if isinstance(loaded, dict) and isinstance(loaded.get("models"), list):
         return loaded
@@ -370,6 +370,10 @@ def _load_index(dest: Path) -> dict:
                 n += 1
     path.unlink()
     print(f"  {path} was unusable: kept as {backup.name}, rebuilt from the ARCHIVE.json files", file=sys.stderr)
+    return _rebuilt_index(dest)
+
+
+def _rebuilt_index(dest: Path) -> dict:
     rows = [_read_json(sidecar) for sidecar in sorted(dest.glob("*/*/*/ARCHIVE.json"))]
     return {"models": [row for row in rows if isinstance(row, dict)]}
 

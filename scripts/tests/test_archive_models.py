@@ -282,6 +282,19 @@ class GuardTests(unittest.TestCase):
         self.assertEqual((dest / "index.json.corrupt").read_text(encoding="utf-8"), '{"models": [')
         self.assertIn("index.json.corrupt", err.getvalue())
 
+    def test_a_missing_index_keeps_the_earlier_entries(self) -> None:
+        # pack-agent-composer-efd8591d14: with index.json gone, the next archive wrote an index of one.
+        import json
+
+        dest = self._dest()
+        first, second = archive_models.load_catalog()[:2]
+        archive_models._record(dest, first, "hf", None)
+        (dest / "index.json").unlink()
+        archive_models._record(dest, second, "hf", None)
+        index = json.loads((dest / "index.json").read_text(encoding="utf-8"))
+        self.assertEqual({row["repo"] for row in index["models"]}, {first["repo"], second["repo"]})
+        self.assertEqual(archive_models._load_index(self._dest() / "new"), {"models": []})
+
     def test_download_pins_the_revision_that_gets_recorded(self) -> None:
         # pack-agent-composer-a1c4adc2ae: revision was resolved after the download.
         import tempfile
