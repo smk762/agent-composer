@@ -14,7 +14,9 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app import auth
+from app.auth import require_user
 from app.db import get_db
+from app.models.schemas import AuthContext
 from app.routers import voice
 from tests.clone_db import CloneDb
 
@@ -360,6 +362,63 @@ class RehostOriginTests(unittest.TestCase):
         out, fetched = self._rehost("http://minio:90001/voice/a.wav")
         self.assertEqual(len(fetched), 1)
         self.assertTrue(out.startswith("http://minio:9000/voice/"))
+
+
+class AudioFetchTests(unittest.TestCase):
+    """pack-agent-composer-e2290fc49c: the audio_url an engine answers with is fetched and published, so it must not
+    reach the cloud metadata address, spelled out or behind a name."""
+
+    def _synthesise(self, audio_url: str, pause_ms: int = 0, content_type: str = "audio/wav"):
+        from app.repair import url_policy
+
+        sent = []
+
+        async def send(transport, request):  # below the pinning: what would leave the machine
+            sent.append(str(request.url))
+            if request.url.path == "/synthesise":
+                return httpx.Response(200, json={"audio_url": audio_url, "duration": 1})
+            return httpx.Response(200, content=b"secret", headers={"content-type": content_type})
+
+        async def resolve(host, port):
+            return ["169.254.169.254"] if host == "rebind.example" else ["192.168.1.20"]
+
+        class _S3:
+            def put_object(self, **kw):
+                sent.append("published as " + kw["ContentType"])
+
+        app = FastAPI()
+        app.include_router(voice.router)
+        app.dependency_overrides[get_db] = lambda: None
+        app.dependency_overrides[require_user] = lambda: AuthContext(user_id="u", via="dev")
+        with patch.object(voice, "VOICE_S3_REHOST", True), \
+                patch.object(voice, "VOICE_S3_PUBLIC_URL", "http://minio:9000/voice"), \
+                patch.object(voice, "TTS_ENGINES", {"tts": BASE}), \
+                patch.object(voice, "XTTS_TTS_URL", ""), \
+                patch.object(voice, "tts_engine_chain", lambda e: [("tts", BASE)]), \
+                patch.object(voice, "_voice_s3", lambda: _S3()), \
+                patch.object(url_policy, "_resolve", resolve), \
+                patch.object(httpx.AsyncHTTPTransport, "handle_async_request", send):
+            r = TestClient(app).post("/api/voice/synthesise", json={"text": "One. Two.", "pause_ms": pause_ms})
+        return r, [u for u in sent if not u.endswith("/synthesise")]
+
+    def test_a_link_local_audio_url_is_never_fetched(self) -> None:
+        for url in ("http://169.254.169.254/latest/meta-data/", "http://rebind.example/latest/meta-data/"):
+            # Paced speech is stitched here, so an engine whose audio can't be fetched counts as unreachable.
+            for pause_ms, status in ((0, 200), (100, 503)):
+                with self.subTest(url=url, pause_ms=pause_ms):
+                    r, sent = self._synthesise(url, pause_ms)
+                    self.assertEqual((r.status_code, sent), (status, []), r.text)
+
+    def test_a_lan_audio_url_still_is(self) -> None:
+        r, sent = self._synthesise("http://miso-host:8034/media/a.wav")
+        self.assertTrue(r.json()["audio_url"].startswith("http://minio:9000/voice/generated/voice/"), r.text)
+        self.assertEqual(sent, ["http://192.168.1.20:8034/media/a.wav", "published as audio/wav"])
+
+    def test_only_an_audio_type_is_published(self) -> None:
+        for sent_as, published in (("audio/mpeg", "audio/mpeg"), ("text/html", "audio/wav"), ("image/svg+xml", "audio/wav")):
+            with self.subTest(sent_as=sent_as):
+                _, sent = self._synthesise("http://miso-host:8034/media/a.wav", content_type=sent_as)
+                self.assertEqual(sent[-1], "published as " + published)
 
 
 class EightBitSilenceTests(unittest.TestCase):
