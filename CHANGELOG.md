@@ -139,6 +139,9 @@ release's section is what its GitHub Release shows, so write for the person who 
 - **Breaking:** a `PROVIDER_ENCRYPTION_KEY` of only spaces counts as unset: saving a provider key is a 503, and one saved under it has
   to be saved again.
 - rag-chat never fetches a voice engine's audio from a link-local address, such as a cloud metadata service.
+- **Breaking:** rag-chat fetches a voice engine's audio only from the configured engine URLs and the S3 store. If an
+  engine's `audio_url` names another host, list it in `VOICE_AUDIO_ALLOWED_HOSTS`, or its audio is no longer re-hosted
+  or paced.
 - A voice clone stays its maker's when the engine fails with a server error after storing it.
 - rag-chat downloads a Replicate model's output only from Replicate's own file host. A model whose output is anything
   else is an error, and so are more than 4 files, more than 256 MiB in all, or an image that isn't PNG, JPEG, WebP, GIF

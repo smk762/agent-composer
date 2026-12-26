@@ -25,8 +25,10 @@ Every XTTS synth still takes an argus-iris lease on the `xtts` target first (#79
 A grant on dragon calls `XTTS_TTS_URL`, and a grant elsewhere calls that node's XTTS. A refusal falls back to the next
 engine, else to XTTS on its CPU.
 
-Audio echo renders into its own buckets on the same MinIO (`voice-xtts`, …) is served as is. Audio from any other host
-is re-hosted into rag-chat's `S3_BUCKET_NAME` (`voice`), as is stitched, paced audio.
+Audio echo renders into its own buckets on the same MinIO (`voice-xtts`, …) is served as is. Audio from an
+engine's own URL, or from a host in `VOICE_AUDIO_ALLOWED_HOSTS` (`host` or `host:port`), is re-hosted into rag-chat's
+`S3_BUCKET_NAME` (`voice`), as is stitched, paced audio. rag-chat never fetches from any other host: the engine's URL is
+passed on as it is, and paced speech is rendered in one go.
 
 Check an engine against echo's contract (read-only): `uvx argus-echo check http://<AGENT_HOST>:8141`.
 
