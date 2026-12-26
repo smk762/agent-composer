@@ -281,12 +281,12 @@ async def rag_context_for(msgs: List[Msg]) -> Optional[str]:
 
 
 def _model_messages(client_msgs: List[Msg], ctx: Optional[str]) -> List[Msg]:
-    """What goes to the model: the server SYSTEM_PROMPT first, then the RAG context, then the
-    client's messages. A client ``system`` message is demoted to ``user``: it keeps its text but
-    can't replace the server prompt or frame the retrieved documents as an instruction."""
-    out = [Msg(role="system", content=SYSTEM_PROMPT)]
-    if ctx:
-        out.append(Msg(role="system", content=ctx))
+    """What goes to the model: one system message (the server SYSTEM_PROMPT, then the RAG context),
+    then the client's messages. It is one message because some chat templates (Qwen3.5's) raise on
+    a system message that isn't the first. A client ``system`` message is demoted to ``user``: it
+    keeps its text but can't replace the server prompt or frame the retrieved documents as an
+    instruction."""
+    out = [Msg(role="system", content=f"{SYSTEM_PROMPT}\n\n{ctx}" if ctx else SYSTEM_PROMPT)]
     for m in client_msgs:
         out.append(m.model_copy(update={"role": "user"}) if m.role == "system" else m)
     return out
