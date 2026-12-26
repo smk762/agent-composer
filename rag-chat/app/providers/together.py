@@ -8,7 +8,7 @@ from uuid import uuid4
 import httpx
 
 from app.providers.base import (
-    Capability, GeneratedMedia, GenerationResult, ImageProvider, parse_size,
+    Capability, GeneratedMedia, GenerationResult, ImageProvider, image_type, parse_size,
 )
 from app.providers.registry import register_provider
 
@@ -25,11 +25,7 @@ def _image_type(data: bytes) -> tuple[str, str]:
     The request asks for PNG, but a model that ignores ``output_format`` still gets the
     Content-Type and extension of what it actually sent. Unrecognised bytes stay PNG.
     """
-    if data.startswith(b"\xff\xd8\xff"):
-        return "image/jpeg", "jpg"
-    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
-        return "image/webp", "webp"
-    return "image/png", "png"
+    return image_type(data) or ("image/png", "png")
 
 
 class TogetherAIProvider(ImageProvider):

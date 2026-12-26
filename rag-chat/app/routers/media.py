@@ -3,6 +3,7 @@
 import json
 import logging
 from typing import List, Optional
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
@@ -19,6 +20,12 @@ from app.storage import media_store
 log = logging.getLogger("rag-chat.media")
 
 router = APIRouter()
+
+# The only types served as themselves. Another (from an older row, or a provider that passes one on) could be a page
+# that runs on this origin with the user's session.
+_SERVED_TYPES = frozenset({
+    "image/png", "image/jpeg", "image/webp", "image/gif", "image/avif", "video/mp4", "video/webm", "video/quicktime",
+})
 
 
 def _asset_out(a: MediaAsset) -> MediaAssetOut:
@@ -51,7 +58,8 @@ async def serve_media(
     auth: AuthContext = Depends(require_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Serve a generated media file (auth-gated)."""
+    """Serve a generated media file (auth-gated), as an attachment of a known image or video type: the pages show it
+    in an <img> or <video>, and opening its URL downloads it."""
     stmt = (
         select(MediaAsset)
         .where(MediaAsset.id == asset_id)
@@ -62,18 +70,22 @@ async def serve_media(
     if not asset:
         raise HTTPException(404, "Media asset not found")
 
+    media_type = asset.mime_type if asset.mime_type in _SERVED_TYPES else "application/octet-stream"
+    headers = {"X-Content-Type-Options": "nosniff"}
     path = media_store.resolve_path(asset.file_path, user_id=auth.user_id)
     if path is not None:
         return FileResponse(
             path,
-            media_type=asset.mime_type,
+            media_type=media_type,
             filename=asset.filename,
+            headers=headers,
         )
 
     blob = await media_store.read_bytes(asset.file_path, user_id=auth.user_id)
     if blob is None:
         raise HTTPException(404, "Media file missing from storage")
-    return Response(content=blob, media_type=asset.mime_type)
+    headers["Content-Disposition"] = f"attachment; filename*=utf-8''{quote(asset.filename, safe='')}"
+    return Response(content=blob, media_type=media_type, headers=headers)
 
 
 @router.get("/api/generations/{generation_id}", response_model=GenerationStatusResponse)

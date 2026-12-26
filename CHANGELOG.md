@@ -141,7 +141,10 @@ release's section is what its GitHub Release shows, so write for the person who 
 - rag-chat never fetches a voice engine's audio from a link-local address, such as a cloud metadata service.
 - A voice clone stays its maker's when the engine fails with a server error after storing it.
 - rag-chat downloads a Replicate model's output only from Replicate's own file host. A model whose output is anything
-  else is an error.
+  else is an error, and so are more than 4 files, more than 256 MiB in all, or an image that isn't PNG, JPEG, WebP, GIF
+  or AVIF.
+- Generated media is always sent as a download of a known image or video type, whichever `MEDIA_BACKEND` stores it. The
+  pages show it as before; opening its URL directly saves the file.
 
 ### Removed
 
