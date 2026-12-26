@@ -93,3 +93,4 @@ class VoiceCloneOwner(Base):
     companion_id = Column(String, primary_key=True)
     user_id = Column(String, index=True, nullable=False)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    pending_until = Column(DateTime(timezone=True))  # until then the engine may still store a create of the owner's

@@ -345,9 +345,118 @@ class RecordFailureTests(_Base):
         self.assertNotIn("db-host", made.text + imported.text)
 
 
+class LateCloneTests(_Base):
+    """Ann's create times out before the engine stores it. Until it can no longer land, the id stays hers: whoever took
+    it would end up owning her voice."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self._time_out("ann")
+
+    def _time_out(self, user: str) -> None:
+        self.create_answer = httpx.ReadTimeout("slow")
+        self.assertEqual(self._create(user, name="Alice").status_code, 504)
+        self.create_answer = None
+        del self.stored[XTTS]["alice"]  # still being made
+
+    def _lands(self) -> None:
+        self.stored[XTTS]["alice"] = "Ann's"
+
+    def _assert_anns(self) -> None:
+        self.assertEqual(self.db.owners(), {("xtts", "alice"): "ann"})
+        self.assertEqual((self._listed("ann"), self._listed("bob")), (["alice"], []))
+
+    def test_nobody_else_can_take_the_id_before_it_lands(self) -> None:
+        for user in ("bob", "root"):
+            for replace in ("false", "true"):
+                if (user, replace) == ("root", "true"):
+                    continue  # an admin's replace leaves the clone its owner's (AdminTests)
+                r = self._create(user, replace=replace)
+                self.assertEqual(r.status_code, 403, r.text)  # the page offers to overwrite on a 409
+        self.assertEqual(self.stored[XTTS], {})
+        self._lands()
+        self._assert_anns()
+
+    def test_deleting_it_early_does_not_free_the_id(self) -> None:
+        self.assertEqual(self._as("ann", "DELETE", "/api/voice/clones/alice").status_code, 404)
+        self.assertEqual(self._create("bob").status_code, 403)
+        self._lands()
+        self._assert_anns()
+
+    def test_a_second_create_of_hers_does_not_free_the_id(self) -> None:
+        for answer, status in ((None, 200), (httpx.Response(422, json={"error": "too short"}), 422)):
+            with self.subTest(status=status):
+                self.create_answer = answer
+                self.assertEqual(self._create("ann").status_code, status)
+                self.create_answer = None
+                if status == 200:
+                    self.assertEqual(self._as("ann", "DELETE", "/api/voice/clones/alice").status_code, 200)
+                self.assertEqual(self._create("bob").status_code, 403)
+        self._lands()
+        self._assert_anns()
+
+    def test_an_import_cannot_take_the_id(self) -> None:
+        r = self._as("bob", "POST", "/api/voice/clones/import", files=ZIP, data={"companion_id": "alice"})
+        self.assertEqual(r.status_code, 403, r.text)
+        self.assertEqual(self.stored[XTTS], {})
+        self._lands()
+        self._assert_anns()
+
+    def test_an_import_whose_archive_names_the_id_leaves_it_to_admins(self) -> None:
+        self.db._run("UPDATE voice_clone_owners SET companion_id = 'from-archive'")
+        with self.assertLogs("rag-chat", level="ERROR"):
+            r = self._as("bob", "POST", "/api/voice/clones/import", files=ZIP)
+        self.assertEqual(r.status_code, 409, r.text)
+        self.assertIn("ask an admin", r.json()["detail"])
+        self.assertEqual(self.db.owners(), {("xtts", "from-archive"): voice_owners.NOBODY})
+        self.assertEqual((self._listed("ann"), self._listed("bob"), self._listed("root")), ([], [], ["from-archive"]))
+        # An admin's replace, refused or not, and then their delete leave the id held: Ann's create may still land.
+        for answer, status in ((httpx.Response(422, json={"error": "too short"}), 422), (None, 200)):
+            self.create_answer = answer
+            self.assertEqual(self._create("root", companion_id="from-archive", replace="true").status_code, status)
+            self.assertEqual(self.db.owners(), {("xtts", "from-archive"): voice_owners.NOBODY})
+        self.assertEqual(self._as("root", "DELETE", "/api/voice/clones/from-archive").status_code, 200)
+        self.assertEqual(self._create("bob", companion_id="from-archive").status_code, 403)
+        self.stored[XTTS]["from-archive"] = "Ann's"
+        self.assertEqual((self._listed("ann"), self._listed("bob"), self._listed("root")), ([], [], ["from-archive"]))
+        self.db.expire_pending()
+        del self.stored[XTTS]["from-archive"]
+        self.assertEqual(self._create("bob", companion_id="from-archive").status_code, 200)
+        self.assertEqual(self._listed("bob"), ["from-archive"])
+
+    def test_a_refused_retry_does_not_give_her_a_voice_imported_meanwhile(self) -> None:
+        self.db._run("UPDATE voice_clone_owners SET companion_id = 'from-archive'")
+        real, imports = self._engine, []
+
+        def engine(req):
+            if req.url.path != "/clone-voice":
+                return real(req)
+            imports.append(self._as("bob", "POST", "/api/voice/clones/import", files=ZIP).status_code)
+            return httpx.Response(422, json={"error": "too short"})
+
+        self._engine = engine
+        with self.assertLogs("rag-chat", level="ERROR"):
+            self.assertEqual(self._create("ann", companion_id="from-archive").status_code, 422)
+        self.assertEqual(imports, [409])
+        self.assertEqual(self.db.owners(), {("xtts", "from-archive"): voice_owners.NOBODY})
+        self.assertEqual((self._listed("ann"), self._listed("bob")), ([], []))
+        self.assertEqual(self._as("ann", "GET", "/api/voice/clones/from-archive/download").status_code, 404)
+        self.assertEqual(self._create("bob", companion_id="from-archive", replace="true").status_code, 403)
+
+    def test_the_id_is_free_once_it_can_no_longer_land(self) -> None:
+        self.db.expire_pending()
+        self.assertEqual(self._create("bob").status_code, 200)
+        self.assertEqual(self.db.owners(), {("xtts", "alice"): "bob"})
+
+    def test_a_create_that_ended_holds_nothing(self) -> None:
+        self.assertEqual(self._create("ann", name="Other").status_code, 200)
+        self.assertEqual(self._as("ann", "DELETE", "/api/voice/clones/other").status_code, 200)
+        self.assertEqual(self._create("bob", name="Other").status_code, 200)
+
+
 class CliTests(unittest.TestCase):
-    def test_assigns_and_lists_owners(self) -> None:
-        db = CloneDb(self)
+    def setUp(self) -> None:
+        self.db = db = CloneDb(self)
 
         class _Session:
             async def __aenter__(self):
@@ -357,35 +466,62 @@ class CliTests(unittest.TestCase):
             async def __aexit__(self, *exc):
                 await self.gen.aclose()
 
-        with patch("app.db.SessionLocal", _Session), patch("app.config.TTS_ENGINES", ENGINES), \
-                patch("builtins.print") as out:
+        for p in (patch("app.db.SessionLocal", _Session), patch("app.config.TTS_ENGINES", ENGINES)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_a_clone_whose_create_may_still_land_goes_to_nobody_else(self) -> None:
+        for owner in ("ann", voice_owners.NOBODY):
+            with self.subTest(owner=owner), patch("builtins.print") as out:
+                self.db._run("INSERT OR REPLACE INTO voice_clone_owners (engine, companion_id, user_id, pending_until) "
+                             "VALUES ('xtts', 'alice', ?, '2999-01-01 00:00:00.000000')", owner)
+                give = ["--engine", "xtts", "--clone", "alice", "--user"]
+                with self.assertRaisesRegex(SystemExit, "2999-01-01 00:00 UTC"):
+                    voice_owners.main([*give, "bob"])
+                self.assertEqual(self.db.owners(), {("xtts", "alice"): owner})
+                if owner:  # giving it to its maker again doesn't end the wait
+                    self.assertEqual(voice_owners.main([*give, owner]), 0)
+                    with self.assertRaises(SystemExit):
+                        voice_owners.main([*give, "bob"])
+                voice_owners.main([])
+                self.assertEqual(out.call_args.args[0], f"xtts/alice: {owner or '(nobody)'}")
+                self.db.expire_pending()
+                self.assertEqual(voice_owners.main([*give, "bob"]), 0)
+                self.assertEqual(self.db.owners(), {("xtts", "alice"): "bob"})
+
+    def test_assigns_and_lists_owners(self) -> None:
+        with patch("builtins.print") as out:
             self.assertEqual(voice_owners.main(["--engine", "xtts", "--clone", "old", "--user", "ann"]), 0)
             self.assertEqual(voice_owners.main([]), 0)
             for bad in (["--engine", "xtts"], ["--engine", "nope", "--clone", "old", "--user", "ann"],
                         ["--engine", "xtts", "--clone", "a/b", "--user", "ann"]):
                 with self.assertRaises(SystemExit), patch("sys.stderr"):
                     voice_owners.main(bad)
-        self.assertEqual(db.owners(), {("xtts", "old"): "ann"})
+        self.assertEqual(self.db.owners(), {("xtts", "old"): "ann"})
         self.assertEqual([c.args[0] for c in out.call_args_list], ["xtts/old: ann"] * 2)
 
 
 class MigrationTests(unittest.TestCase):
     def test_migration_makes_the_table_the_orm_expects(self) -> None:
-        path = Path(__file__).resolve().parents[1] / "alembic" / "versions" / "0004_voice_clone_owners.py"
-        spec = importlib.util.spec_from_file_location("mig_0004", path)
-        mig = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mig)
-        self.assertEqual((mig.revision, mig.down_revision), ("0004", "0003"))
+        migs = []
+        for name in ("0004_voice_clone_owners", "0005_voice_clone_pending"):
+            path = Path(__file__).resolve().parents[1] / "alembic" / "versions" / f"{name}.py"
+            spec = importlib.util.spec_from_file_location(name, path)
+            migs.append(importlib.util.module_from_spec(spec))
+            spec.loader.exec_module(migs[-1])
+        self.assertEqual([(m.revision, m.down_revision) for m in migs], [("0004", "0003"), ("0005", "0004")])
         with sa.create_engine("sqlite://").begin() as conn, \
                 Operations.context(MigrationContext.configure(conn)):
-            mig.upgrade()
+            for mig in migs:
+                mig.upgrade()
             found = sa.inspect(conn)
             table = VoiceCloneOwner.__table__
             self.assertEqual({(c["name"], c["nullable"]) for c in found.get_columns(table.name)},
                              {(c.name, c.nullable) for c in table.columns})
             self.assertEqual(found.get_pk_constraint(table.name)["constrained_columns"], ["engine", "companion_id"])
             self.assertEqual({i["name"] for i in found.get_indexes(table.name)}, {i.name for i in table.indexes})
-            mig.downgrade()
+            for mig in reversed(migs):
+                mig.downgrade()
             self.assertNotIn(table.name, sa.inspect(conn).get_table_names())
 
 
