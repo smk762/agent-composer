@@ -38,10 +38,15 @@ class ProviderKeyStorageTests(unittest.TestCase):
             with self.assertRaises(_crypto.ProviderKeyEncryptionError):
                 encrypt_value("sk-secret")
 
-    def test_values_saved_under_the_old_opt_in_stay_readable(self) -> None:
-        stored = "plain:" + base64.urlsafe_b64encode(b"sk-dev").decode()
-        with _env():
-            self.assertEqual(decrypt_value(stored), "sk-dev")
+    def test_a_base64_key_is_refused_with_or_without_a_passphrase(self) -> None:
+        encoded = base64.urlsafe_b64encode(b"sk-old").decode()
+        for env in ({}, {"PROVIDER_ENCRYPTION_KEY": "passphrase"}):
+            for stored in (encoded, "plain:" + encoded):
+                with self.subTest(env=env, stored=stored[:6]), _env(**env), \
+                        self.assertLogs("rag-chat.crypto", level="ERROR") as logged:
+                    self.assertIsNone(decrypt_value(stored))
+                self.assertIn("reencrypt_keys --apply", logged.output[0])
+                self.assertNotIn(encoded, logged.output[0])
 
     def test_key_set_but_cryptography_missing_is_an_error(self) -> None:
         real_import = builtins.__import__
@@ -62,14 +67,6 @@ class ProviderKeyStorageTests(unittest.TestCase):
             token = encrypt_value("sk-secret")
             self.assertNotIn("sk-secret", token)
             self.assertEqual(decrypt_value(token), "sk-secret")
-
-    def test_keys_stored_in_the_old_format_stay_readable(self) -> None:
-        legacy = base64.urlsafe_b64encode(b"sk-old").decode()
-        with _env():
-            self.assertEqual(decrypt_value(legacy), "sk-old")
-        with _env(PROVIDER_ENCRYPTION_KEY="passphrase"):
-            # Setting a key later must not lock out keys saved before it.
-            self.assertEqual(decrypt_value(legacy), "sk-old")
 
 
 if __name__ == "__main__":

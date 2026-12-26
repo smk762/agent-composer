@@ -98,8 +98,8 @@ release's section is what its GitHub Release shows, so write for the person who 
   `ARGUS_ADMIN_TOKEN` (include `argus-iris` in `RAG_CHAT_ADMIN_USERS` when the GPU broker manages residents). Empty
   means nobody (#222, #247).
 - **Breaking:** saving an image or video provider key needs `PROVIDER_ENCRYPTION_KEY`. Keys saved by 0.1.0 without it are
-  effectively plain text: encrypt them with `python -m app.providers.reencrypt_keys --apply`, then replace them at the
-  provider (#122).
+  effectively plain text and are no longer used; startup logs how many there are. Set the variable, encrypt them with
+  `docker exec rag-chat python -m app.providers.reencrypt_keys --apply`, then replace them at the provider (#122).
 - **Breaking:** a repair request may only name an audit server you configured or listed in `AUDIT_API_ALLOWED_HOSTS`
   (#31).
 - **Breaking:** repair runs with `git_ops` need `AI_AUDIT_API_TOKEN`, or they are a 422. The token is no longer sent over

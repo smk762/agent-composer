@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from app.db import Base, engine  # noqa: F401 – ensure Base is loaded
+from app.db import Base, SessionLocal, engine  # noqa: F401 – ensure Base is loaded
 import app.models.orm  # noqa: F401 – register all ORM models with Base.metadata
 import app.providers  # noqa: F401 – auto-register all provider adapters
 from app.gpu_lease import OllamaLeaseUnavailable, PriorityMiddleware
@@ -18,6 +18,7 @@ async def lifespan(app: FastAPI):
     from app import auth, retrieval
     from app.config import refuse_dev_bypass_on_lan_bind
     from app.providers._crypto import check_provider_encryption
+    from app.providers.reencrypt_keys import report_unencrypted_keys
 
     refuse_dev_bypass_on_lan_bind()
     auth.warn_if_dev_bypass()
@@ -31,9 +32,17 @@ async def lifespan(app: FastAPI):
         if status.get("error"):
             logging.getLogger("rag-chat").warning("startup embedder check skipped: %s", status["error"])
 
-    task = asyncio.create_task(check())
+    async def check_stored_keys():
+        try:
+            async with SessionLocal() as db:
+                await report_unencrypted_keys(db)
+        except Exception as exc:  # a database that is down is reported by the requests that need it
+            logging.getLogger("rag-chat").warning("startup provider key check skipped: %r", exc)
+
+    tasks = [asyncio.create_task(check()), asyncio.create_task(check_stored_keys())]
     yield
-    task.cancel()
+    for task in tasks:
+        task.cancel()
 
 
 app = FastAPI(title="RAG Chat API", lifespan=lifespan)

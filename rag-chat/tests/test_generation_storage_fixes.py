@@ -4,6 +4,7 @@ media_assets.file_size_bytes is a BIGINT. In-memory SQLite and fakes; no network
 
 import asyncio
 import importlib.util
+import os
 import io
 import tempfile
 import threading
@@ -22,6 +23,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.models.orm import Generation, MediaAsset, ProviderConfig
 from app.models.schemas import AuthContext, ImageGenerateRequest
+from app.providers._crypto import encrypt_value
 from app.routers import generation, providers
 from app.storage import LocalMediaStore
 
@@ -113,7 +115,11 @@ class ProviderErrorLeakTests(_DB):
 
 
 class ProviderTestEndpointTests(_DB):
-    async def _store(self, *, key="plain:c2stdGVzdA==", settings_json=None):
+    async def _store(self, *, key=None, settings_json=None):
+        p = patch.dict(os.environ, {"PROVIDER_ENCRYPTION_KEY": "passphrase"})
+        p.start()
+        self.addCleanup(p.stop)
+        key = key or encrypt_value("sk-test")
         async with self.Session() as db:
             db.add(ProviderConfig(user_id="u1", provider_name="openai",
                                   encrypted_api_key=key, settings_json=settings_json))
