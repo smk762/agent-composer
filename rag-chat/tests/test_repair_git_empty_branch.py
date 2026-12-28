@@ -82,6 +82,12 @@ class GitOpsResponseShapeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(seen, ["/audit/git/branch", "/audit/git/commit"])
         self.assertIn("reported no commit", err)  # an empty error reads as success and resolves the pack
 
+    async def test_a_skipped_commit_that_names_a_sha_is_not_pushed_or_reported(self) -> None:
+        seen, (branch, sha, push_url, err) = await self._run({"skipped": True, "sha": "head123"}, {"pushed": True})
+        self.assertEqual(seen, ["/audit/git/branch", "/audit/git/commit"])
+        self.assertEqual((sha, push_url), ("", ""))
+        self.assertIn("reported no commit", err)
+
     async def test_non_object_push_body_keeps_the_commit_sha(self) -> None:
         seen, (branch, sha, push_url, err) = await self._run({"sha": "abc123"}, ["pushed"])
         self.assertEqual((sha, push_url), ("abc123", ""))
