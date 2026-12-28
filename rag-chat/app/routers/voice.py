@@ -459,7 +459,9 @@ async def _fetch_audio(url: str, engine_url: str) -> httpx.Response:
         async with client.stream("GET", url) as r:
             r.raise_for_status()
             data = await _read_capped(r, VOICE_AUDIO_MAX_BYTES)
-            return httpx.Response(r.status_code, headers=r.headers, content=data, request=r.request)
+            # `data` is decoded: upstream's Content-Encoding and Content-Length describe the wire body, not this one.
+            headers = {"content-type": r.headers.get("content-type", "")}
+            return httpx.Response(r.status_code, headers=headers, content=data, request=r.request)
 
 
 async def _rehost_audio_url(audio_url: Optional[str], engine_url: str) -> Optional[str]:

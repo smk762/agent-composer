@@ -3,6 +3,7 @@
 No network: httpx.AsyncClient is swapped for one over an httpx.MockTransport.
 """
 
+import gzip
 import io
 import json
 import unittest
@@ -370,7 +371,8 @@ class AudioFetchTests(unittest.TestCase):
     isn't a configured engine, the voice store or listed in VOICE_AUDIO_ALLOWED_HOSTS."""
 
     def _synthesise(self, audio_url: str, pause_ms: int = 0, content_type: str = "audio/wav", allowed: str = "",
-                    body: bytes = b"secret", max_bytes: int | None = None):
+                    body: bytes = b"secret", max_bytes: int | None = None, extra_headers: dict | None = None,
+                    timeout: float | None = None):
         from app.repair import url_policy
 
         sent = []
@@ -379,7 +381,7 @@ class AudioFetchTests(unittest.TestCase):
             sent.append(str(request.url))
             if request.url.path == "/synthesise":
                 return httpx.Response(200, json={"audio_url": audio_url, "duration": 1})
-            return httpx.Response(200, content=body, headers={"content-type": content_type})
+            return httpx.Response(200, content=body, headers={"content-type": content_type, **(extra_headers or {})})
 
         async def resolve(host, port):
             return ["169.254.169.254"] if host == "rebind.example" else ["192.168.1.20"]
@@ -448,6 +450,13 @@ class AudioFetchTests(unittest.TestCase):
                 self.assertEqual(r.status_code, 200, r.text)
                 self.assertEqual(r.json()["audio_url"], f"{BASE}/media/a.wav")
                 self.assertNotIn("published as audio/wav", sent)
+
+    def test_a_compressed_audio_body_is_rehosted(self) -> None:
+        r, sent = self._synthesise(
+            f"{BASE}/media/a.wav", body=gzip.compress(b"secret"), extra_headers={"content-encoding": "gzip"},
+        )
+        self.assertTrue(r.json()["audio_url"].startswith("http://minio:9000/voice/generated/voice/"), r.text)
+        self.assertEqual(sent[-1], "published as audio/wav")
 
     def test_only_an_audio_type_is_published(self) -> None:
         for sent_as, published in (("audio/mpeg", "audio/mpeg"), ("text/html", "audio/wav"), ("image/svg+xml", "audio/wav")):
