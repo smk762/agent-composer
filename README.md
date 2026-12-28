@@ -244,11 +244,6 @@ Never publish the rag-ingest hostname without its Access app: the HMAC signature
 
 Basic chat interface to query the agent and view responses.
 
-### `rag-ingest`
-<img width="1053" height="955" alt="image" src="https://github.com/user-attachments/assets/a23376ea-a3b9-49ed-9d11-fb832fea87d0" />
-
-Simple form to submit chunks for embedding and upserting to qdrant.
-
 ## APIs
 
 - **[docs/api.md](docs/api.md)**: every route, with its auth requirement and key request fields, including the full `/chat` schema, streaming and tool calling.

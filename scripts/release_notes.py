@@ -81,7 +81,7 @@ def unwrap(markdown: str) -> str:
             lines.append(line)
         else:
             lines[-1] += " " + line.strip()
-        last = "block" if RULE.match(line) or re.match(r"#+\s|\s*\|", line) else "text"
+        last = "block" if RULE.match(line) or re.match(r"\s*(#+(\s|$)|\|)", line) else "text"
     return "\n".join(lines)
 
 
