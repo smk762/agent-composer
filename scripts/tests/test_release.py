@@ -110,6 +110,16 @@ class SectionTests(unittest.TestCase):
             with self.subTest(wrapped=wrapped):
                 self.assertEqual(release_notes.unwrap(wrapped), expected)
 
+    def test_unpadded_tables_and_paren_ordered_lists_start_their_own_blocks(self) -> None:
+        # pack-agent-composer-071dc26ebe: unpadded table rows (|a|b|) and "1)" list markers were joined into the paragraph above.
+        for wrapped, expected in (
+            ("Summary\n|a|b|\n|---|---|\n|1|2|", "Summary\n|a|b|\n|---|---|\n|1|2|"),
+            ("Intro\n1) first\n   more\n2) second", "Intro\n1) first more\n2) second"),
+            ("Intro\n  |col1|col2|", "Intro\n  |col1|col2|"),
+        ):
+            with self.subTest(wrapped=wrapped):
+                self.assertEqual(release_notes.unwrap(wrapped), expected)
+
     def _main(self, *argv: str) -> tuple[int, str]:
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):

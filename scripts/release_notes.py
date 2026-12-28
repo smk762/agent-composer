@@ -55,7 +55,7 @@ def unwrap(markdown: str) -> str:
             last = "blank"
             continue
         item = ITEM.match(line)
-        starts_block = bool(RULE.match(line) or re.match(r"\s*([-*+]|\d+\.|#+|>|\|)(\s|$)", line))
+        starts_block = bool(RULE.match(line) or re.match(r"\s*(([-*+]|\d+[.)]|#+|>)(\s|$)|\|)", line))
         if last != "text" or starts_block or FENCE.match(line.lstrip(" ")):
             while items and indent < items[-1]:
                 items.pop()
