@@ -12,7 +12,7 @@ from uuid import uuid4
 import httpx
 
 from app.providers.base import (
-    Capability, GeneratedMedia, GenerationResult, ImageProvider, VideoProvider, image_type, parse_size,
+    Capability, GeneratedMedia, GenerationResult, ImageProvider, VideoProvider, image_type, parse_size, video_type,
 )
 from app.providers.registry import register_provider
 
@@ -246,10 +246,14 @@ class ReplicateProvider(ImageProvider, VideoProvider):
 
         media = []
         for i, data in enumerate(await _download_outputs(result.get("output"))):
+            kind = video_type(data)  # the bytes, as for images
+            if kind is None:
+                raise RuntimeError("The Replicate model's output is not an MP4, QuickTime, WebM or GIF video")
+            mime_type, ext = kind
             media.append(GeneratedMedia(
                 data=data,
-                mime_type="video/mp4",
-                filename=f"replicate_vid_{i}_{uuid4().hex[:8]}.mp4",
+                mime_type=mime_type,
+                filename=f"replicate_vid_{i}_{uuid4().hex[:8]}.{ext}",
                 # The requested duration isn't sent (the models' inputs differ), so the clip's
                 # length is unknown here; don't report the request as if it were the output.
                 duration_seconds=None,

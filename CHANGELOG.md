@@ -71,6 +71,9 @@ release's section is what its GitHub Release shows, so write for the person who 
 
 ### Fixed
 
+- Replicate videos are stored with the type their bytes show (MP4, QuickTime, WebM or GIF) instead of always MP4;
+  other output is refused.
+- A repair whose commit the audit server skipped is no longer pushed or reported with a commit id.
 - Re-hosted voice clips are published with an allow-listed audio type and a matching file extension.
 - Downloading an engine's voice clip gives up after `VOICE_TIMEOUT` seconds in all, so a trickling response can't
   hold a request open.
