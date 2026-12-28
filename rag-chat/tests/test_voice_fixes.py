@@ -3,6 +3,7 @@
 No network: httpx.AsyncClient is swapped for one over an httpx.MockTransport.
 """
 
+import asyncio
 import gzip
 import io
 import json
@@ -403,6 +404,7 @@ class AudioFetchTests(unittest.TestCase):
                 patch.object(voice, "XTTS_TTS_URL", ""), \
                 patch.object(voice, "tts_engine_chain", lambda e: [("tts", BASE)]), \
                 patch.object(voice, "_voice_s3", lambda: _S3()), \
+                patch.object(voice, "VOICE_TIMEOUT", timeout if timeout is not None else voice.VOICE_TIMEOUT), \
                 patch.object(url_policy, "_resolve", resolve), \
                 patch.object(httpx.AsyncHTTPTransport, "handle_async_request", send):
             r = TestClient(app).post("/api/voice/synthesise", json={"text": "One. Two.", "pause_ms": pause_ms})
@@ -457,6 +459,18 @@ class AudioFetchTests(unittest.TestCase):
         )
         self.assertTrue(r.json()["audio_url"].startswith("http://minio:9000/voice/generated/voice/"), r.text)
         self.assertEqual(sent[-1], "published as audio/wav")
+
+    def test_a_trickling_audio_body_is_given_up_on(self) -> None:
+        # Each chunk arrives in time for a per-read timeout; the download as a whole does not.
+        async def trickle():
+            for _ in range(20):
+                await asyncio.sleep(0.05)
+                yield b"x"
+
+        r, sent = self._synthesise(f"{BASE}/media/a.wav", body=trickle(), timeout=0.2)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["audio_url"], f"{BASE}/media/a.wav")
+        self.assertNotIn("published as audio/wav", sent)
 
     def test_only_an_audio_type_is_published(self) -> None:
         for sent_as, published in (("audio/mpeg", "audio/mpeg"), ("text/html", "audio/wav"), ("image/svg+xml", "audio/wav")):

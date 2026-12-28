@@ -449,19 +449,28 @@ async def _fetch_audio(url: str, engine_url: str) -> httpx.Response:
     """GET a clip from the URL the engine at ``engine_url`` answered with. That URL is the engine's word, not config,
     and the clip ends up in a public bucket, so only an origin ``_may_fetch_audio`` knows is fetched. The fetch is also
     pinned like an audit URL's: never link-local (cloud metadata), by address or by name, and no redirect is followed.
-    The body is read only up to ``VOICE_AUDIO_MAX_BYTES``.
+    The body is read only up to ``VOICE_AUDIO_MAX_BYTES``, and the whole download gets ``VOICE_TIMEOUT``: past it,
+    :class:`httpx.ReadTimeout`.
     """
     if not _may_fetch_audio(url, engine_url):
         raise _AudioHostRefused(
             f"{url!r} is not on a configured engine or the voice store; list its host in VOICE_AUDIO_ALLOWED_HOSTS"
         )
-    async with audit_client(timeout=VOICE_TIMEOUT) as client:
-        async with client.stream("GET", url) as r:
-            r.raise_for_status()
-            data = await _read_capped(r, VOICE_AUDIO_MAX_BYTES)
-            # `data` is decoded: upstream's Content-Encoding and Content-Length describe the wire body, not this one.
-            headers = {"content-type": r.headers.get("content-type", "")}
-            return httpx.Response(r.status_code, headers=headers, content=data, request=r.request)
+
+    async def download() -> httpx.Response:
+        async with audit_client(timeout=VOICE_TIMEOUT) as client:
+            async with client.stream("GET", url) as r:
+                r.raise_for_status()
+                data = await _read_capped(r, VOICE_AUDIO_MAX_BYTES)
+                # `data` is decoded: upstream's Content-Encoding and Content-Length describe the wire body, not this one.
+                headers = {"content-type": r.headers.get("content-type", "")}
+                return httpx.Response(r.status_code, headers=headers, content=data, request=r.request)
+
+    try:
+        # httpx's timeout is per read: a body that trickles would otherwise hold the request open for good.
+        return await asyncio.wait_for(download(), VOICE_TIMEOUT)
+    except asyncio.TimeoutError:
+        raise httpx.ReadTimeout(f"audio download took over {VOICE_TIMEOUT}s") from None
 
 
 async def _rehost_audio_url(audio_url: Optional[str], engine_url: str) -> Optional[str]:
