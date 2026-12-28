@@ -72,6 +72,7 @@ from app.config import (
     VOICE_S3_REHOST,
     VOICE_ARCHIVE_MAX_BYTES,
     VOICE_AUDIO_ALLOWED_HOSTS,
+    VOICE_AUDIO_MAX_BYTES,
     VOICE_CLIP_MAX_BYTES,
     VOICE_MAX_CLIPS,
     VOICE_S3_SECRET_ACCESS_KEY,
@@ -255,6 +256,9 @@ _ERROR_BODY_CAP = 64 * 1024
 
 class _TooLarge(Exception):
     """An upstream body passed its byte cap."""
+
+
+_PACING_FAILURES = _PACING_FAILURES + (_TooLarge,)
 
 
 async def _read_capped(r: httpx.Response, cap: int, *, truncate: bool = False) -> bytes:
@@ -445,15 +449,17 @@ async def _fetch_audio(url: str, engine_url: str) -> httpx.Response:
     """GET a clip from the URL the engine at ``engine_url`` answered with. That URL is the engine's word, not config,
     and the clip ends up in a public bucket, so only an origin ``_may_fetch_audio`` knows is fetched. The fetch is also
     pinned like an audit URL's: never link-local (cloud metadata), by address or by name, and no redirect is followed.
+    The body is read only up to ``VOICE_AUDIO_MAX_BYTES``.
     """
     if not _may_fetch_audio(url, engine_url):
         raise _AudioHostRefused(
             f"{url!r} is not on a configured engine or the voice store; list its host in VOICE_AUDIO_ALLOWED_HOSTS"
         )
     async with audit_client(timeout=VOICE_TIMEOUT) as client:
-        r = await client.get(url)
-        r.raise_for_status()
-        return r
+        async with client.stream("GET", url) as r:
+            r.raise_for_status()
+            data = await _read_capped(r, VOICE_AUDIO_MAX_BYTES)
+            return httpx.Response(r.status_code, headers=r.headers, content=data, request=r.request)
 
 
 async def _rehost_audio_url(audio_url: Optional[str], engine_url: str) -> Optional[str]:
