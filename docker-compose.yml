@@ -365,6 +365,8 @@ services:
       - S3_SECRET_ACCESS_KEY=${S3_SECRET_ACCESS_KEY:?set S3_SECRET_ACCESS_KEY in .env (see .env.example)}
       - S3_BUCKET_NAME=${S3_BUCKET_NAME:-voice}
       - S3_PUBLIC_URL=${S3_PUBLIC_URL:?set S3_PUBLIC_URL in .env (see .env.example)}
+      # Other hosts an engine's audio may be fetched from (host or host:port, comma-separated).
+      - VOICE_AUDIO_ALLOWED_HOSTS=${VOICE_AUDIO_ALLOWED_HOSTS:-}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     command: /app/init.sh

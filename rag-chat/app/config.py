@@ -390,6 +390,9 @@ VOICE_S3_BUCKET = os.getenv("S3_BUCKET_NAME", "voice").strip()
 VOICE_S3_PUBLIC_URL = _clean_url(os.getenv("S3_PUBLIC_URL", ""))
 VOICE_S3_ACCESS_KEY_ID = os.getenv("S3_ACCESS_KEY_ID", "").strip()
 VOICE_S3_SECRET_ACCESS_KEY = os.getenv("S3_SECRET_ACCESS_KEY", "").strip()
+# Engine-named audio is fetched only from a configured engine's or the store's own origin, plus these
+# (comma-separated `host` = any port, or `host:port`; no wildcard).
+VOICE_AUDIO_ALLOWED_HOSTS = os.getenv("VOICE_AUDIO_ALLOWED_HOSTS", "")
 VOICE_S3_REHOST = bool(VOICE_S3_ENDPOINT_URL and VOICE_S3_PUBLIC_URL and VOICE_S3_BUCKET)
 
 # Sentence pacing. Miso (CSM-style) reads multi-sentence text as one fast

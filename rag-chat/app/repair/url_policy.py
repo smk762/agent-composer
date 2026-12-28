@@ -85,15 +85,15 @@ def _same_origin(url: str, other: str) -> bool:
 
 
 @lru_cache(maxsize=8)
-def parse_allowlist(raw: str) -> frozenset:
-    """``AUDIT_API_ALLOWED_HOSTS`` -> {(host, port or None)}. Bad entries, and ``*``, are logged once and skipped."""
+def parse_allowlist(raw: str, setting: str = "AUDIT_API_ALLOWED_HOSTS") -> frozenset:
+    """``setting``'s value -> {(host, port or None)}. Bad entries, and ``*``, are logged once and skipped."""
     entries: set[tuple[str, Optional[int]]] = set()
     for item in (raw or "").split(","):
         item = item.strip().lower()
         if not item:
             continue
         if "*" in item:
-            log.warning("AUDIT_API_ALLOWED_HOSTS: ignoring %r (wildcards are not supported; list each host)", item)
+            log.warning("%s: ignoring %r (wildcards are not supported; list each host)", setting, item)
             continue
         try:
             parts = urlsplit("//" + item)
@@ -109,7 +109,7 @@ def parse_allowlist(raw: str) -> frozenset:
             or parts.fragment
             or parts.netloc.endswith(":")
         ):
-            log.warning("AUDIT_API_ALLOWED_HOSTS: ignoring %r (expected host or host:port)", item)
+            log.warning("%s: ignoring %r (expected host or host:port)", setting, item)
             continue
         entries.add((parts.hostname, port))
     return frozenset(entries)

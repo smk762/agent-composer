@@ -288,7 +288,7 @@ class PacedFetchTests(_Base):
 
         def handler(req):
             if req.url.path == "/synthesise":
-                return httpx.Response(200, json={"audio_url": f"http://{req.url.host}/a.wav"})
+                return httpx.Response(200, json={"audio_url": f"http://{req.url.host}:8031/a.wav"})
             if req.url.host == "tts-internal-host":
                 raise httpx.ConnectError("down", request=req)
             return httpx.Response(200, content=_wav())
@@ -347,7 +347,7 @@ class RehostOriginTests(unittest.TestCase):
                 patch.object(voice, "VOICE_S3_PUBLIC_URL", "http://minio:9000/voice"), \
                 patch.object(voice.httpx, "AsyncClient", _Client), \
                 patch.object(voice, "_voice_s3", lambda: _S3()):
-            return asyncio.run(voice._rehost_audio_url(url)), fetched
+            return asyncio.run(voice._rehost_audio_url(url, "http://miso-host:8034")), fetched
 
     def test_another_bucket_on_the_same_store_is_served_as_is(self) -> None:
         url = "http://minio:9000/voice-xtts/generated/voice/a.wav"
@@ -358,17 +358,18 @@ class RehostOriginTests(unittest.TestCase):
         self.assertTrue(out.startswith("http://minio:9000/voice/generated/voice/"), out)
         self.assertEqual(fetched, ["http://miso-host:8034/media/a.wav"])
 
-    def test_a_prefix_lookalike_host_is_rehosted(self) -> None:
-        out, fetched = self._rehost("http://minio:90001/voice/a.wav")
-        self.assertEqual(len(fetched), 1)
-        self.assertTrue(out.startswith("http://minio:9000/voice/"))
+    def test_a_prefix_lookalike_origin_is_not_the_store(self) -> None:
+        for url in ("http://minio:90001/voice/a.wav", "http://minio:9000.evil.example/voice/a.wav"):
+            with self.subTest(url=url):
+                self.assertEqual(self._rehost(url), (url, []))
 
 
 class AudioFetchTests(unittest.TestCase):
     """pack-agent-composer-e2290fc49c: the audio_url an engine answers with is fetched and published, so it must not
-    reach the cloud metadata address, spelled out or behind a name."""
+    reach the cloud metadata address, spelled out or behind a name, nor (pack-agent-composer-196cf8aadf) any host that
+    isn't a configured engine, the voice store or listed in VOICE_AUDIO_ALLOWED_HOSTS."""
 
-    def _synthesise(self, audio_url: str, pause_ms: int = 0, content_type: str = "audio/wav"):
+    def _synthesise(self, audio_url: str, pause_ms: int = 0, content_type: str = "audio/wav", allowed: str = ""):
         from app.repair import url_policy
 
         sent = []
@@ -392,6 +393,8 @@ class AudioFetchTests(unittest.TestCase):
         app.dependency_overrides[require_user] = lambda: AuthContext(user_id="u", via="dev")
         with patch.object(voice, "VOICE_S3_REHOST", True), \
                 patch.object(voice, "VOICE_S3_PUBLIC_URL", "http://minio:9000/voice"), \
+                patch.object(voice, "VOICE_S3_ENDPOINT_URL", "http://minio:9000"), \
+                patch.object(voice, "VOICE_AUDIO_ALLOWED_HOSTS", allowed, create=True), \
                 patch.object(voice, "TTS_ENGINES", {"tts": BASE}), \
                 patch.object(voice, "XTTS_TTS_URL", ""), \
                 patch.object(voice, "tts_engine_chain", lambda e: [("tts", BASE)]), \
@@ -406,18 +409,36 @@ class AudioFetchTests(unittest.TestCase):
             # Paced speech is stitched here, so an engine whose audio can't be fetched counts as unreachable.
             for pause_ms, status in ((0, 200), (100, 503)):
                 with self.subTest(url=url, pause_ms=pause_ms):
-                    r, sent = self._synthesise(url, pause_ms)
+                    r, sent = self._synthesise(url, pause_ms, allowed="169.254.169.254,rebind.example")
                     self.assertEqual((r.status_code, sent), (status, []), r.text)
 
-    def test_a_lan_audio_url_still_is(self) -> None:
-        r, sent = self._synthesise("http://miso-host:8034/media/a.wav")
+    def test_an_unlisted_host_is_never_fetched(self) -> None:
+        for url in (
+            "http://qdrant:6333/collections",
+            "http://minio:6333/collections",  # another service on the store's machine
+            "http://tts-internal-host:11434/api/tags",  # and on the engine's
+            "http://tts-internal-host:8031@qdrant:6333/collections",
+            "http://127.0.0.1:9150/health",
+        ):
+            for pause_ms in (0, 100):
+                r, sent = self._synthesise(url, pause_ms)
+                self.assertEqual((r.status_code, sent), (200, []), f"{url} pause_ms={pause_ms}: {r.text}")
+                self.assertEqual(r.json()["audio_url"], url)
+
+    def test_the_engines_own_audio_is_rehosted(self) -> None:
+        r, sent = self._synthesise(f"{BASE}/media/a.wav?sig=1")
+        self.assertTrue(r.json()["audio_url"].startswith("http://minio:9000/voice/generated/voice/"), r.text)
+        self.assertEqual(sent, ["http://192.168.1.20:8031/media/a.wav?sig=1", "published as audio/wav"])
+
+    def test_a_listed_lan_audio_url_is_rehosted(self) -> None:
+        r, sent = self._synthesise("http://miso-host:8034/media/a.wav", allowed="miso-host:8034")
         self.assertTrue(r.json()["audio_url"].startswith("http://minio:9000/voice/generated/voice/"), r.text)
         self.assertEqual(sent, ["http://192.168.1.20:8034/media/a.wav", "published as audio/wav"])
 
     def test_only_an_audio_type_is_published(self) -> None:
         for sent_as, published in (("audio/mpeg", "audio/mpeg"), ("text/html", "audio/wav"), ("image/svg+xml", "audio/wav")):
             with self.subTest(sent_as=sent_as):
-                _, sent = self._synthesise("http://miso-host:8034/media/a.wav", content_type=sent_as)
+                _, sent = self._synthesise(f"{BASE}/media/a.wav", content_type=sent_as)
                 self.assertEqual(sent[-1], "published as " + published)
 
 

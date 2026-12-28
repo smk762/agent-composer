@@ -70,10 +70,11 @@ class MisoTests(_Base):
 
         self._route(handler)
 
-        async def same(url):
+        async def same(url, engine_url):
             return url
 
-        with patch.object(voice, "VOICE_S3_REHOST", True), patch.object(voice, "_rehost_audio_url", same):
+        with patch.object(voice, "VOICE_S3_REHOST", True), patch.object(voice, "_rehost_audio_url", same), \
+                patch.object(voice, "VOICE_AUDIO_ALLOWED_HOSTS", "cdn.example"):
             r = self._say(ROUTES[0], voice_clone_id=CLONE, pause_ms=100)
         self.assertEqual(r.status_code, 200, r.text)
         sent = [(q.method, q.headers.get("authorization")) for q in self.requests]
