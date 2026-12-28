@@ -147,8 +147,10 @@ class ComposeGuardTests(unittest.TestCase):
         expanding = re.findall(r"(?<!\$)\$\{?CF_TUNNEL_TOKEN(?![A-Za-z0-9_])(?!:?\+)", COMPOSE)
         self.assertEqual(len(expanding), 1)
         self.assertEqual(_env_values("TUNNEL_TOKEN"), ["${CF_TUNNEL_TOKEN}"])  # cloudflared's own
-        # A bare `- CF_TUNNEL_TOKEN` passes the host's value straight into the container.
-        self.assertNotRegex(COMPOSE, r"(?m)^\s*(-\s*)?CF_TUNNEL_TOKEN\s*:?\s*$")
+        # A pass-through names the token without expanding it (bare, quoted, flow or null form) and hands the host's
+        # value to the container, so the name may appear only in the probe and in cloudflared's line.
+        code = re.sub(r"(?m)^\s*#.*$", "", COMPOSE)
+        self.assertEqual(len(re.findall(r"(?<![A-Za-z0-9_])CF_TUNNEL_TOKEN(?![A-Za-z0-9_])", code)), 2)
 
     def test_env_example_configures_no_tunnel(self) -> None:
         # Any value counts as a tunnel, so a placeholder would stop a copied .env with DEV_AUTH_BYPASS=1.
@@ -157,8 +159,14 @@ class ComposeGuardTests(unittest.TestCase):
 
     def test_ollama_port_ignores_bind_addr(self) -> None:
         # Every port the ollama service publishes, and any other entry naming 11434, in any YAML spelling.
-        ports = [entry for service, entry in _port_entries(COMPOSE) if service == "ollama" or "11434" in entry]
+        ports = [
+            entry
+            for service, entry in _port_entries(COMPOSE)
+            if service == "ollama" or "11434" in entry or entry.startswith(("*", "&"))
+        ]
         self.assertEqual(ports, ["${OLLAMA_BIND_IP:-127.0.0.1}:${OLLAMA_PORT:-11434}:11434"])
+        # The parser can't follow an anchor, an alias or a flow list left open on its line, so none may follow ports:.
+        self.assertNotRegex(COMPOSE, r"(?m)^\s*ports:\s*(?!\[[^\[\]*&\n]*\][ \t]*(?:#.*)?$)[\[*&]")
 
     def test_ollama_healthcheck_uses_the_images_own_client(self) -> None:
         # ollama/ollama ships neither wget nor curl: a probe through them always fails,
@@ -191,17 +199,33 @@ class OllamaPortGuardTests(unittest.TestCase):
             with self.subTest(extra=extra), mock.patch(f"{__name__}.COMPOSE", bad), self.assertRaises(AssertionError):
                 ComposeGuardTests("test_ollama_port_ignores_bind_addr").test_ollama_port_ignores_bind_addr()
 
+    def test_another_service_cannot_hide_a_publish(self) -> None:
+        service = "\n  ollama:\n"
+        self.assertIn(service, COMPOSE)
+        entry = '"0.0.0.0:11434:11434"'
+        for head, ports in (
+            ("", f"ports: [\n      {entry},\n    ]"),
+            ("", f"ports:\n      [\n        {entry},\n      ]"),
+            (f"x-p: &p\n  - {entry}\n", "ports: *p"),
+            (f"x-p: &p {entry}\n", "ports:\n      - *p"),
+        ):
+            bad = head + COMPOSE.replace(service, f"\n  proxy:\n    {ports}{service}")
+            with self.subTest(ports=ports), mock.patch(f"{__name__}.COMPOSE", bad), self.assertRaises(AssertionError):
+                ComposeGuardTests("test_ollama_port_ignores_bind_addr").test_ollama_port_ignores_bind_addr()
+
 class TunnelTokenGuardTests(unittest.TestCase):
     """The guard fails on a second way of handing the token to a container."""
 
     def test_every_expanding_form_is_counted(self) -> None:
         probe = "      - RAG_CHAT_TUNNEL_CONFIGURED=${CF_TUNNEL_TOKEN:+1}\n"
         self.assertIn(probe, COMPOSE)
-        for value in (
+        values = (
             "${CF_TUNNEL_TOKEN:-none}", "${CF_TUNNEL_TOKEN-none}", "${CF_TUNNEL_TOKEN:?required}",
-            "${CF_TUNNEL_TOKEN?required}", "$CF_TUNNEL_TOKEN", "${OTHER:-${CF_TUNNEL_TOKEN}}", None,
-        ):
-            extra = f"      - LEAK={value}\n" if value else "      - CF_TUNNEL_TOKEN\n"
+            "${CF_TUNNEL_TOKEN?required}", "$CF_TUNNEL_TOKEN", "${OTHER:-${CF_TUNNEL_TOKEN}}",
+        )
+        pass_throughs = ("CF_TUNNEL_TOKEN", '"CF_TUNNEL_TOKEN"', "'CF_TUNNEL_TOKEN'", "CF_TUNNEL_TOKEN  # note")
+        for entry in (*(f"LEAK={value}" for value in values), *pass_throughs):
+            extra = f"      - {entry}\n"
             bad = COMPOSE.replace(probe, probe + extra)
             with self.subTest(extra=extra), mock.patch(f"{__name__}.COMPOSE", bad), self.assertRaises(AssertionError):
                 ComposeGuardTests(
