@@ -14,13 +14,19 @@
   "cortex-copy",
   "cortex-fs-copy",
   "cortex-private-import",
+  "cortex-read-copy",
   "cortex-util-copy",
+  "credential-plain-http",
   "data-path-join",
   "dockerfile-user-copy",
   "entrypoints-on-top",
   "handler-scans-all",
   "handrolled-health",
+  "http-middleware",
+  "inline-atomic-write",
+  "insightface-import",
   "inter-path-join",
+  "jsonl-splitlines",
   "missing-timeout",
   "model-call-bypass",
   "peer-url-fallback",
@@ -40,6 +46,18 @@
    "rule": "compose-loopback",
    "path": "docker-compose.lan-ollama.yml",
    "text": "- \"${OLLAMA_BIND_IP:?set OLLAMA_BIND_IP to the LAN IP Ollama should bind}:${OLLAMA_PORT:-11434}:11434\"",
+   "count": 1
+  },
+  {
+   "rule": "credential-plain-http",
+   "path": "rag-chat/app/routers/pipeline.py",
+   "text": "return {\"Authorization\": f\"Bearer {ARGUS_ADMIN_TOKEN}\"}",
+   "count": 1
+  },
+  {
+   "rule": "credential-plain-http",
+   "path": "rag-chat/app/routers/runtime.py",
+   "text": "return {\"Authorization\": f\"Bearer {ARGUS_ADMIN_TOKEN}\"}",
    "count": 1
   },
   {
@@ -82,6 +100,18 @@
    "rule": "handrolled-health",
    "path": "rag-ingest/app/main.py",
    "text": "@app.get(\"/health\")",
+   "count": 1
+  },
+  {
+   "rule": "http-middleware",
+   "path": "rag-chat/app/metrics.py",
+   "text": "from starlette.middleware.base import BaseHTTPMiddleware",
+   "count": 1
+  },
+  {
+   "rule": "http-middleware",
+   "path": "rag-ingest/app/metrics.py",
+   "text": "from starlette.middleware.base import BaseHTTPMiddleware",
    "count": 1
   },
   {
