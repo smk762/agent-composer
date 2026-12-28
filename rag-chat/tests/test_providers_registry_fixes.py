@@ -37,7 +37,8 @@ class _FakeDB:
 
 
 def _row(**kw):
-    base = dict(provider_name="fake-image", encrypted_api_key=None, settings_json=None, enabled=True)
+    base = dict(provider_name="fake-image", id="1", encrypted_api_key=None, settings_json=None,
+                enabled=True, created_at="2024-01-01T00:00:00Z", updated_at="2024-01-01T00:00:00Z")
     base.update(kw)
     return SimpleNamespace(**base)
 
@@ -109,6 +110,34 @@ class RegistryTests(unittest.TestCase):
             with self.assertRaises(LookupError):
                 asyncio.run(registry.ProviderRegistry.get_video_provider(db, "u"))
 
+
+    def test_empty_settings_dict_clears_existing_settings(self):
+        """pack-agent-composer-810a051df7: empty {} must clear, not preserve, stored settings."""
+        from app.models.schemas import AuthContext, ProviderConfigCreate
+        from app.routers import providers
+
+        user = AuthContext(user_id="u", via="apikey")
+        row = _row(id="1", encrypted_api_key="k", settings_json='{"foo": "bar"}',
+                   created_at="2024-01-01T00:00:00Z", updated_at="2024-01-01T00:00:00Z")
+
+        async def execute(stmt):
+            return SimpleNamespace(scalar_one_or_none=lambda: row)
+
+        async def commit():
+            pass
+
+        async def refresh(obj):
+            pass
+
+        db = SimpleNamespace(execute=execute, commit=commit, refresh=refresh)
+
+        with mock.patch.dict(registry._PROVIDER_CLASSES, {"fake-image": _Image}), \
+                mock.patch("app.providers._crypto.encrypt_value", return_value="enc"):
+            r = asyncio.run(providers.configure_provider(
+                "fake-image", ProviderConfigCreate(settings={}), user, db))
+        # Before the fix, settings would still be {"foo": "bar"} (update skipped)
+        # After the fix, settings should be {} (explicitly set)
+        self.assertEqual(r.settings, {})
 
 if __name__ == "__main__":
     unittest.main()
