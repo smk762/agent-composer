@@ -64,11 +64,16 @@ class El {
   constructor(tag) { this.tag = tag; this.children = []; this.style = {}; }
   append(...c) { this.children.push(...c); }
   appendChild(c) { this.children.push(c); return c; }
-  addEventListener() {}
+  setAttribute() {}
+  addEventListener(type, fn) { (this.on = this.on || {})[type] = fn; }
+  classList = { remove: c => { this[c] = false; }, toggle: c => { this[c] = !this[c]; } };
+  showModal() { this.open = true; }
+  close() { this.open = false; }
 }
 const galleries = {};
 const document = { createElement: t => new El(t), getElementById: id => (galleries[id] = galleries[id] || new El("div")) };
-const window = { location: { href: "http://host:9150/ui/generate" } };
+const opened = [];
+const window = { location: { href: "http://host:9150/ui/generate" }, open: url => opened.push(url) };
 """
 
 _SCENARIO = r"""
@@ -92,10 +97,37 @@ class RenderMediaPromptTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "node not installed")
     def test_no_check_button_without_a_prompt(self) -> None:
         # The served page is already rendered: its JS has single braces, so it runs as is.
-        fns = self.page[self.page.index("function safeMediaUrl("):self.page.index("async function checkOutputImage")]
+        fns = self.page[self.page.index("const viewer ="):self.page.index("async function checkOutputImage")]
         script = _HARNESS + fns + _SCENARIO
         out = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True, timeout=30).stdout
         self.assertEqual(json.loads(out), {"withPrompt": 1, "withoutPrompt": 0, "items": 1})
+
+    @unittest.skipUnless(shutil.which("node"), "node not installed")
+    def test_a_click_shows_the_image_full_size_in_the_page(self) -> None:
+        # A media URL answers as an attachment, so opening it in a tab only downloads the file.
+        fns = self.page[self.page.index("const viewer ="):self.page.index("async function checkOutputImage")]
+        scenario = r"""
+renderMedia("g", [{ url: "/api/media/1", media_type: "image", filename: "a.png" },
+                  { url: "/api/media/2", media_type: "video", filename: "b.mp4" }]);
+const [image, video] = galleries.g.children, out = {};
+for (const el of [video, video.children[0]]) if (el.on && el.on.click) el.on.click({ target: el });
+out.afterVideo = !!viewer.open;  // its own controls play it: a click must open or download nothing
+image.children[0].on.click({});
+out.shown = [viewer.open, galleries["viewer-img"].src, galleries["viewer-download"].download];
+galleries["viewer-img"].on.click({});
+out.actual = viewer.actual;
+viewer.on.click({ target: galleries["viewer-img"] });
+out.stillOpen = viewer.open;
+viewer.on.click({ target: viewer });
+out.closed = !viewer.open;
+out.tabs = opened;
+process.stdout.write(JSON.stringify(out));
+"""
+        out = subprocess.run(["node", "-e", _HARNESS + fns + scenario],
+                             capture_output=True, text=True, check=True, timeout=30).stdout
+        self.assertEqual(json.loads(out), {
+            "afterVideo": False, "shown": [True, "http://host:9150/api/media/1", "a.png"],
+            "actual": True, "stillOpen": True, "closed": True, "tabs": []})
 
 
 if __name__ == "__main__":
