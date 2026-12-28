@@ -41,7 +41,7 @@ Qdrant, Postgres and MinIO run outside this compose file (`QDRANT_URL`, `DATABAS
 - **`rag-chat`**:
   - Proxies `POST /chat` to Ollama `POST /api/chat`.
   - Injects a default system prompt if you didn’t provide one.
-  - Optional RAG: embeds the last user message, searches Qdrant, and adds the retrieved context to the system message.
+  - Optional RAG: embeds the last user message, searches Qdrant, and adds the retrieved context as a user-role message after the system prompt.
 - **`rag-ingest`**:
   - Requires a shared secret.
   - Verifies an HMAC signature over the request body + timestamp + nonce.

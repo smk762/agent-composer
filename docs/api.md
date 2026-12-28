@@ -53,7 +53,7 @@ Request (`ChatRequest` in `app/models/schemas.py`):
 
 Processing:
 - If the first message is not a `system` message, `CHAT_SYSTEM_PROMPT` is prepended.
-- If `RAG_ENABLED=1` (the default), the last user message is embedded with `EMBED_MODEL`, the top `RAG_TOP_K` hits are retrieved from `QDRANT_COLLECTION` and appended to the system message, capped at `RAG_MAX_CONTEXT_CHARS`. Each passage is headed by its title and link (`meta.title`, `meta.url`), and the model is asked to name and link the passages it uses. A failed Qdrant search is logged and skipped. A failed embedding returns 502.
+- If `RAG_ENABLED=1` (the default), the last user message is embedded with `EMBED_MODEL`, the top `RAG_TOP_K` hits are retrieved from `QDRANT_COLLECTION` and sent as a user-role context message after the system prompt, capped at `RAG_MAX_CONTEXT_CHARS`. Each passage is headed by its title and link (`meta.title`, `meta.url`), and the model is asked to name and link the passages it uses and to treat them as untrusted data. A failed Qdrant search is logged and skipped. A failed embedding returns 502.
 - Messages are persisted to Postgres. Each conversation keeps the newest `CHAT_HISTORY_MAX_MSGS` (default 100; `0` keeps all).
 
 Non-streaming response:

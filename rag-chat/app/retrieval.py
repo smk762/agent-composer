@@ -191,10 +191,10 @@ def _fence(text: str) -> str:
 
 
 def format_context(hits: Sequence[Dict[str, Any]], max_chars: int) -> Optional[str]:
-    """The system message /chat injects: each hit fenced in ``<passage>...</passage>``, headed by
-    its title and link. Ingested text is untrusted, so the header fields are reduced to one line
-    and the text can't forge a fence. The passages take at most ``max_chars``, the truncation
-    marker included."""
+    """The RAG context /chat injects as a user-role message: each hit fenced in
+    ``<passage>...</passage>``, headed by its title and link. Ingested text is untrusted, so
+    the header fields are reduced to one line and the text can't forge a fence. The passages
+    take at most ``max_chars``, the truncation marker included."""
     blocks = []
     for h in hits:
         label = _header_text(h.get("title")) or _header_text(
