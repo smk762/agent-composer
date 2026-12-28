@@ -87,7 +87,7 @@ async def configure_provider(
     except ProviderKeyEncryptionError as e:
         # Refused rather than stored as reversible base64 (no PROVIDER_ENCRYPTION_KEY).
         raise HTTPException(503, str(e))  # info-leak: fixed operator guidance (_crypto.py), no key material
-    settings_json = json.dumps(body.settings) if body.settings else None
+    settings_json = json.dumps(body.settings) if body.settings is not None else None
 
     if pc:
         if enc_key is not None:
