@@ -6,6 +6,7 @@ from typing import List
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import app.providers  # noqa: F401 – auto-register all providers
@@ -74,14 +75,6 @@ async def configure_provider(
             422, f"settings can't choose where a provider connects ({', '.join(refused)}); the server's config does"
         )
 
-    stmt = (
-        select(ProviderConfig)
-        .where(ProviderConfig.user_id == auth.user_id)
-        .where(ProviderConfig.provider_name == provider_name)
-    )
-    res = await db.execute(stmt)
-    pc = res.scalar_one_or_none()
-
     try:
         enc_key = encrypt_value(body.api_key) if body.api_key else None
     except ProviderKeyEncryptionError as e:
@@ -89,23 +82,38 @@ async def configure_provider(
         raise HTTPException(503, str(e))  # info-leak: fixed operator guidance (_crypto.py), no key material
     settings_json = json.dumps(body.settings) if body.settings is not None else None
 
-    if pc:
-        if enc_key is not None:
-            pc.encrypted_api_key = enc_key
-        if settings_json is not None:
-            pc.settings_json = settings_json
-        pc.enabled = body.enabled
-    else:
-        pc = ProviderConfig(
-            user_id=auth.user_id,
-            provider_name=provider_name,
-            encrypted_api_key=enc_key,
-            settings_json=settings_json,
-            enabled=body.enabled,
-        )
-        db.add(pc)
+    stmt = (
+        select(ProviderConfig)
+        .where(ProviderConfig.user_id == auth.user_id)
+        .where(ProviderConfig.provider_name == provider_name)
+    )
+    for retry in (False, True):
+        res = await db.execute(stmt)
+        pc = res.scalar_one_or_none()
+        if pc:
+            if enc_key is not None:
+                pc.encrypted_api_key = enc_key
+            if settings_json is not None:
+                pc.settings_json = settings_json
+            pc.enabled = body.enabled
+        else:
+            pc = ProviderConfig(
+                user_id=auth.user_id,
+                provider_name=provider_name,
+                encrypted_api_key=enc_key,
+                settings_json=settings_json,
+                enabled=body.enabled,
+            )
+            db.add(pc)
+        try:
+            await db.commit()
+            break
+        except IntegrityError:
+            # A concurrent request inserted the row first: update that one instead.
+            await db.rollback()
+            if retry:
+                raise
 
-    await db.commit()
     await db.refresh(pc)
 
     settings = json.loads(pc.settings_json) if pc.settings_json else None

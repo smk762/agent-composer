@@ -71,6 +71,8 @@ release's section is what its GitHub Release shows, so write for the person who 
 
 ### Fixed
 
+- Saving a provider's settings twice at once no longer leaves two rows that break that provider. A database migration
+  (runs at startup) removes existing duplicates, keeping the most recently updated row, and adds a unique index.
 - Chat with documents sends retrieved passages as a user-role context message, so ingested text cannot sit in the
   system prompt. The system message stays the server prompt alone, which still satisfies templates that allow only
   one system message at the start (Qwen3.5 and models built on it).
