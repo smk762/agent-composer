@@ -4486,6 +4486,8 @@ def voice_clone_ui():
         const engine = currentEngine();
         try {
           const r = await fetch("/api/voice/clones" + engineQuery("", engine), { headers: authHeaders() });
+          if (r.status === 401) throw new Error("authentication required: save an API key at /ui/api-keys");
+          if (!r.ok) throw new Error("HTTP " + r.status);
           const d = await r.json();
           if (seq !== clonesSeq) return;
           const list = d.clones || [];
@@ -4550,6 +4552,7 @@ def voice_clone_ui():
         } catch (err) {
           if (seq !== clonesSeq) return;
           cloneList.innerHTML = '<div class="clip-meta">Failed to load voices: ' + esc(err.message) + '</div>';
+          testClone.innerHTML = '<option value="">Select a saved voice…</option>';
         }
       }
 

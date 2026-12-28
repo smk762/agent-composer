@@ -71,6 +71,7 @@ release's section is what its GitHub Release shows, so write for the person who 
 
 ### Fixed
 
+- The voice-cloning page says a failed voice list failed (and why) instead of "No saved voices yet".
 - Chat with documents sends retrieved passages as a user-role context message, so ingested text cannot sit in the
   system prompt. The system message stays the server prompt alone, which still satisfies templates that allow only
   one system message at the start (Qwen3.5 and models built on it).
