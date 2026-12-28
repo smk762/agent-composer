@@ -142,6 +142,8 @@ release's section is what its GitHub Release shows, so write for the person who 
 - **Breaking:** a `PROVIDER_ENCRYPTION_KEY` of only spaces counts as unset: saving a provider key is a 503, and one saved under it has
   to be saved again.
 - rag-chat never fetches a voice engine's audio from a link-local address, such as a cloud metadata service.
+- rag-chat stops reading an engine's audio download once it passes `VOICE_AUDIO_MAX_BYTES` (default 32 MiB), so a
+  huge clip cannot fill memory before it is re-hosted or stitched.
 - **Breaking:** rag-chat fetches a voice engine's audio only from the configured engine URLs and the S3 store. If an
   engine's `audio_url` names another host, list it in `VOICE_AUDIO_ALLOWED_HOSTS`, or its audio is no longer re-hosted
   or paced.

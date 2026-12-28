@@ -369,7 +369,8 @@ class AudioFetchTests(unittest.TestCase):
     reach the cloud metadata address, spelled out or behind a name, nor (pack-agent-composer-196cf8aadf) any host that
     isn't a configured engine, the voice store or listed in VOICE_AUDIO_ALLOWED_HOSTS."""
 
-    def _synthesise(self, audio_url: str, pause_ms: int = 0, content_type: str = "audio/wav", allowed: str = ""):
+    def _synthesise(self, audio_url: str, pause_ms: int = 0, content_type: str = "audio/wav", allowed: str = "",
+                    body: bytes = b"secret", max_bytes: int | None = None):
         from app.repair import url_policy
 
         sent = []
@@ -378,7 +379,7 @@ class AudioFetchTests(unittest.TestCase):
             sent.append(str(request.url))
             if request.url.path == "/synthesise":
                 return httpx.Response(200, json={"audio_url": audio_url, "duration": 1})
-            return httpx.Response(200, content=b"secret", headers={"content-type": content_type})
+            return httpx.Response(200, content=body, headers={"content-type": content_type})
 
         async def resolve(host, port):
             return ["169.254.169.254"] if host == "rebind.example" else ["192.168.1.20"]
@@ -395,6 +396,7 @@ class AudioFetchTests(unittest.TestCase):
                 patch.object(voice, "VOICE_S3_PUBLIC_URL", "http://minio:9000/voice"), \
                 patch.object(voice, "VOICE_S3_ENDPOINT_URL", "http://minio:9000"), \
                 patch.object(voice, "VOICE_AUDIO_ALLOWED_HOSTS", allowed, create=True), \
+                patch.object(voice, "VOICE_AUDIO_MAX_BYTES", max_bytes if max_bytes is not None else voice.VOICE_AUDIO_MAX_BYTES, create=True), \
                 patch.object(voice, "TTS_ENGINES", {"tts": BASE}), \
                 patch.object(voice, "XTTS_TTS_URL", ""), \
                 patch.object(voice, "tts_engine_chain", lambda e: [("tts", BASE)]), \
@@ -434,6 +436,18 @@ class AudioFetchTests(unittest.TestCase):
         r, sent = self._synthesise("http://miso-host:8034/media/a.wav", allowed="miso-host:8034")
         self.assertTrue(r.json()["audio_url"].startswith("http://minio:9000/voice/generated/voice/"), r.text)
         self.assertEqual(sent, ["http://192.168.1.20:8034/media/a.wav", "published as audio/wav"])
+
+    def test_an_oversized_audio_body_is_not_published(self) -> None:
+        # Re-hosting is best-effort: an oversized clip is left at the engine URL.
+        # Paced speech stitches here, so an oversized fetch falls back to a single-shot render.
+        for pause_ms in (0, 100):
+            with self.subTest(pause_ms=pause_ms):
+                r, sent = self._synthesise(
+                    f"{BASE}/media/a.wav", pause_ms, body=b"0123456789", max_bytes=8,
+                )
+                self.assertEqual(r.status_code, 200, r.text)
+                self.assertEqual(r.json()["audio_url"], f"{BASE}/media/a.wav")
+                self.assertNotIn("published as audio/wav", sent)
 
     def test_only_an_audio_type_is_published(self) -> None:
         for sent_as, published in (("audio/mpeg", "audio/mpeg"), ("text/html", "audio/wav"), ("image/svg+xml", "audio/wav")):

@@ -108,6 +108,7 @@ Priority comes from the call site (`chat`, `embed-query` and `pipeline` are `int
 | `MISO_SENTENCE_PAUSE_MS` / `MAX_SENTENCE_PAUSE_MS` | `300` / `2000` | Silence inserted between Miso sentences |
 | `S3_ENDPOINT_URL`, `S3_PUBLIC_URL`, `S3_BUCKET_NAME`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | | Compose requires the endpoint, public URL and both keys (no `minioadmin` fallback). The "voice" MinIO bucket for rag-chat's re-hosted and stitched audio. A clip already served from `S3_PUBLIC_URL`'s origin (any bucket there) isn't re-hosted |
 | `VOICE_AUDIO_ALLOWED_HOSTS` | (empty) | Extra hosts rag-chat may fetch an engine's rendered audio from: comma-separated `host` (any port) or `host:port`, no wildcard. The configured engine URLs and the S3 store are always allowed, link-local addresses never. Audio on any other host is not re-hosted (the engine's URL is returned as is) and not paced |
+| `VOICE_AUDIO_MAX_BYTES` | `33554432` | Bytes of an engine clip rag-chat will download to re-host or stitch; a larger body is refused |
 
 ## Voice engines (argus-echo)
 

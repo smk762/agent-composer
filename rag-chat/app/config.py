@@ -393,6 +393,8 @@ VOICE_S3_SECRET_ACCESS_KEY = os.getenv("S3_SECRET_ACCESS_KEY", "").strip()
 # Engine-named audio is fetched only from a configured engine's or the store's own origin, plus these
 # (comma-separated `host` = any port, or `host:port`; no wildcard).
 VOICE_AUDIO_ALLOWED_HOSTS = os.getenv("VOICE_AUDIO_ALLOWED_HOSTS", "")
+# Bytes of an engine clip rag-chat will download to re-host or stitch; more is refused.
+VOICE_AUDIO_MAX_BYTES = get_int("VOICE_AUDIO_MAX_BYTES", 32 * 1024 * 1024)
 VOICE_S3_REHOST = bool(VOICE_S3_ENDPOINT_URL and VOICE_S3_PUBLIC_URL and VOICE_S3_BUCKET)
 
 # Sentence pacing. Miso (CSM-style) reads multi-sentence text as one fast
