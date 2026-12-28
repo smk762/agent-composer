@@ -71,6 +71,8 @@ release's section is what its GitHub Release shows, so write for the person who 
 
 ### Fixed
 
+- Overwriting a saved voice goes to the engine that reported the name as taken, even if you switch engine meanwhile.
+- The voice-cloning page says a failed voice list failed (and why) instead of "No saved voices yet".
 - Replicate videos are stored with the type their bytes show (MP4, QuickTime, WebM or GIF) instead of always MP4;
   other output is refused.
 - A repair whose commit the audit server skipped is no longer pushed or reported with a commit id.
