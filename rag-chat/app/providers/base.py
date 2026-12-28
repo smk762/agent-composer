@@ -43,6 +43,22 @@ def image_type(data: bytes) -> Optional[tuple[str, str]]:
     return None
 
 
+def video_type(data: bytes) -> Optional[tuple[str, str]]:
+    """(MIME type, extension) of a video (or animated GIF), from its magic number; None for anything else."""
+    if data[4:8] == b"ftyp":  # ISO base media: the brand says whether it is QuickTime, a still image or MP4
+        brand = data[8:12]
+        if brand == b"qt  ":
+            return "video/quicktime", "mov"
+        if brand in (b"avif", b"avis", b"heic", b"heix", b"mif1", b"msf1"):
+            return None
+        return "video/mp4", "mp4"
+    if data.startswith(b"\x1a\x45\xdf\xa3") and b"webm" in data[:64]:  # EBML; plain Matroska doesn't play
+        return "video/webm", "webm"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif", "gif"
+    return None
+
+
 class Capability(str, Enum):
     TEXT_CHAT = "text_chat"
     TEXT_EMBEDDING = "text_embedding"
