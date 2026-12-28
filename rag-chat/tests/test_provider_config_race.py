@@ -80,7 +80,7 @@ class UniqueMigrationTests(unittest.TestCase):
             ))
             for row in (("old", "u1", "openai", "2026-01-01"), ("new", "u1", "openai", "2026-02-01"),
                         ("other-user", "u2", "openai", "2026-01-01"), ("other-provider", "u1", "replicate", "2026-01-01")):
-                conn.execute(insert, dict(zip(("id", "user", "name", "updated"), row)))
+                conn.execute(insert, dict(zip(("id", "user", "name", "updated"), row, strict=True)))
             with Operations.context(MigrationContext.configure(conn)):
                 migration.upgrade()
             kept = sorted(conn.execute(sa.text("SELECT id FROM provider_configs")).scalars())
