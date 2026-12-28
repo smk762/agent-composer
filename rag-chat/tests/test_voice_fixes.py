@@ -3,6 +3,8 @@
 No network: httpx.AsyncClient is swapped for one over an httpx.MockTransport.
 """
 
+import asyncio
+import gzip
 import io
 import json
 import unittest
@@ -370,16 +372,18 @@ class AudioFetchTests(unittest.TestCase):
     isn't a configured engine, the voice store or listed in VOICE_AUDIO_ALLOWED_HOSTS."""
 
     def _synthesise(self, audio_url: str, pause_ms: int = 0, content_type: str = "audio/wav", allowed: str = "",
-                    body: bytes = b"secret", max_bytes: int | None = None):
+                    body: bytes = b"secret", max_bytes: int | None = None, extra_headers: dict | None = None,
+                    timeout: float | None = None):
         from app.repair import url_policy
 
         sent = []
+        keys = self.keys = []
 
         async def send(transport, request):  # below the pinning: what would leave the machine
             sent.append(str(request.url))
             if request.url.path == "/synthesise":
                 return httpx.Response(200, json={"audio_url": audio_url, "duration": 1})
-            return httpx.Response(200, content=body, headers={"content-type": content_type})
+            return httpx.Response(200, content=body, headers={"content-type": content_type, **(extra_headers or {})})
 
         async def resolve(host, port):
             return ["169.254.169.254"] if host == "rebind.example" else ["192.168.1.20"]
@@ -387,6 +391,7 @@ class AudioFetchTests(unittest.TestCase):
         class _S3:
             def put_object(self, **kw):
                 sent.append("published as " + kw["ContentType"])
+                keys.append(kw["Key"])
 
         app = FastAPI()
         app.include_router(voice.router)
@@ -401,6 +406,7 @@ class AudioFetchTests(unittest.TestCase):
                 patch.object(voice, "XTTS_TTS_URL", ""), \
                 patch.object(voice, "tts_engine_chain", lambda e: [("tts", BASE)]), \
                 patch.object(voice, "_voice_s3", lambda: _S3()), \
+                patch.object(voice, "VOICE_TIMEOUT", timeout if timeout is not None else voice.VOICE_TIMEOUT), \
                 patch.object(url_policy, "_resolve", resolve), \
                 patch.object(httpx.AsyncHTTPTransport, "handle_async_request", send):
             r = TestClient(app).post("/api/voice/synthesise", json={"text": "One. Two.", "pause_ms": pause_ms})
@@ -449,11 +455,43 @@ class AudioFetchTests(unittest.TestCase):
                 self.assertEqual(r.json()["audio_url"], f"{BASE}/media/a.wav")
                 self.assertNotIn("published as audio/wav", sent)
 
+    def test_a_compressed_audio_body_is_rehosted(self) -> None:
+        r, sent = self._synthesise(
+            f"{BASE}/media/a.wav", body=gzip.compress(b"secret"), extra_headers={"content-encoding": "gzip"},
+        )
+        self.assertTrue(r.json()["audio_url"].startswith("http://minio:9000/voice/generated/voice/"), r.text)
+        self.assertEqual(sent[-1], "published as audio/wav")
+
+    def test_a_trickling_audio_body_is_given_up_on(self) -> None:
+        # Each chunk arrives in time for a per-read timeout; the download as a whole does not.
+        async def trickle():
+            for _ in range(20):
+                await asyncio.sleep(0.05)
+                yield b"x"
+
+        r, sent = self._synthesise(f"{BASE}/media/a.wav", body=trickle(), timeout=0.2)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["audio_url"], f"{BASE}/media/a.wav")
+        self.assertNotIn("published as audio/wav", sent)
+
     def test_only_an_audio_type_is_published(self) -> None:
         for sent_as, published in (("audio/mpeg", "audio/mpeg"), ("text/html", "audio/wav"), ("image/svg+xml", "audio/wav")):
             with self.subTest(sent_as=sent_as):
                 _, sent = self._synthesise(f"{BASE}/media/a.wav", content_type=sent_as)
                 self.assertEqual(sent[-1], "published as " + published)
+
+
+    def test_published_type_is_normalised_and_the_key_matches_it(self) -> None:
+        for sent_as, published, ext in (
+            ("audio/mpeg", "audio/mpeg", "mp3"),
+            ("Audio/OGG; codecs=opus", "audio/ogg", "ogg"),
+            ("audio/x-wav", "audio/wav", "wav"),
+            ("audio/x-made-up", "audio/wav", "wav"),
+        ):
+            with self.subTest(sent_as=sent_as):
+                _, sent = self._synthesise(f"{BASE}/media/a", content_type=sent_as)
+                self.assertEqual(sent[-1], "published as " + published)
+                self.assertTrue(self.keys[-1].endswith("." + ext), self.keys)
 
 
 class EightBitSilenceTests(unittest.TestCase):

@@ -191,5 +191,11 @@ class ImageTests(unittest.TestCase):
                 self.assertEqual("imagetools" in out, moves)
 
 
+class HeadingUnwrapTests(unittest.TestCase):
+    def test_an_indented_or_bare_heading_is_not_joined_to_the_next_line(self) -> None:
+        for heading in ("  ## Heading", "   # Heading", "#", "###"):
+            with self.subTest(heading=heading):
+                self.assertEqual(release_notes.unwrap(f"{heading}\ntext"), f"{heading}\ntext")
+
 if __name__ == "__main__":
     unittest.main()

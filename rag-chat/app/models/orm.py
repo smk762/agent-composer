@@ -3,7 +3,7 @@ voice clone owners."""
 
 from uuid import uuid4
 
-from sqlalchemy import BigInteger, Boolean, Column, DateTime, Float, Integer, String, Text, func
+from sqlalchemy import BigInteger, Boolean, Column, DateTime, Float, Index, Integer, String, Text, func
 
 from app.db import Base
 
@@ -45,6 +45,7 @@ class ApiKey(Base):
 
 class ProviderConfig(Base):
     __tablename__ = "provider_configs"
+    __table_args__ = (Index("uq_provider_configs_user_provider", "user_id", "provider_name", unique=True),)
     id = Column(String, primary_key=True, default=lambda: str(uuid4()))
     user_id = Column(String, index=True, nullable=False)
     provider_name = Column(String, nullable=False, index=True)

@@ -9,6 +9,7 @@ onto the LAN.
 
 import re
 import unittest
+from unittest import mock
 from pathlib import Path
 
 COMPOSE = (Path(__file__).resolve().parents[2] / "docker-compose.yml").read_text()
@@ -17,6 +18,35 @@ COMPOSE = (Path(__file__).resolve().parents[2] / "docker-compose.yml").read_text
 def _env_values(var: str) -> list[str]:
     """Every ``- VAR=<value>`` line's value in the compose file."""
     return re.findall(rf"^\s*-\s*{re.escape(var)}=(.*)$", COMPOSE, re.M)
+
+
+def _port_entries(compose: str) -> list[tuple[str, str]]:
+    """(service, entry) for every ``ports:`` entry, quoted or bare, short, long or flow form. A long-form entry is
+    its keys joined."""
+    entries: list[list[str]] = []
+    service, ports_indent = "", None
+    for line in compose.splitlines():
+        text = re.sub(r"(^|\s)#.*$", "", line).rstrip()
+        body = text.lstrip()
+        if not body:
+            continue
+        indent = len(text) - len(body)
+        if indent == 2 and body.endswith(":"):
+            service = body[:-1]
+        if ports_indent is not None:
+            if body.startswith("- ") and indent >= ports_indent:
+                entries.append([service, body[2:]])
+                continue
+            if indent > ports_indent and entries:
+                entries[-1][1] += ", " + body
+                continue
+            ports_indent = None
+        key = re.match(r"ports:\s*(.*)$", body)
+        if key and key[1]:
+            entries += [[service, entry] for entry in key[1].strip("[]").split(",")]
+        elif key:
+            ports_indent = indent
+    return [(name, entry.strip().strip("\"'")) for name, entry in entries]
 
 
 class ComposeGuardTests(unittest.TestCase):
@@ -113,7 +143,14 @@ class ComposeGuardTests(unittest.TestCase):
     def test_rag_chat_knows_a_tunnel_is_configured_but_not_its_token(self) -> None:
         # pack-agent-composer-d2777a2cd1: cloudflared reaches rag-chat past the published bind.
         self.assertEqual(_env_values("RAG_CHAT_TUNNEL_CONFIGURED"), ["${CF_TUNNEL_TOKEN:+1}"])
-        self.assertEqual(COMPOSE.count("${CF_TUNNEL_TOKEN}"), 1)  # cloudflared's own
+        # Every spelling that expands to the token ($VAR, ${VAR}, :-, -, :?, ?) counts; only the :+ / + probes don't.
+        expanding = re.findall(r"(?<!\$)\$\{?CF_TUNNEL_TOKEN(?![A-Za-z0-9_])(?!:?\+)", COMPOSE)
+        self.assertEqual(len(expanding), 1)
+        self.assertEqual(_env_values("TUNNEL_TOKEN"), ["${CF_TUNNEL_TOKEN}"])  # cloudflared's own
+        # A pass-through names the token without expanding it (bare, quoted, flow or null form) and hands the host's
+        # value to the container, so the name may appear only in the probe and in cloudflared's line.
+        code = re.sub(r"(?m)^\s*#.*$", "", COMPOSE)
+        self.assertEqual(len(re.findall(r"(?<![A-Za-z0-9_])CF_TUNNEL_TOKEN(?![A-Za-z0-9_])", code)), 2)
 
     def test_env_example_configures_no_tunnel(self) -> None:
         # Any value counts as a tunnel, so a placeholder would stop a copied .env with DEV_AUTH_BYPASS=1.
@@ -121,8 +158,15 @@ class ComposeGuardTests(unittest.TestCase):
         self.assertEqual(re.findall(r"^CF_TUNNEL_TOKEN=(.*)$", env, re.M), [""])
 
     def test_ollama_port_ignores_bind_addr(self) -> None:
-        ports = re.findall(r'^\s*-\s*"([^"]*):11434"$', COMPOSE, re.M)
-        self.assertEqual(ports, ["${OLLAMA_BIND_IP:-127.0.0.1}:${OLLAMA_PORT:-11434}"])
+        # Every port the ollama service publishes, and any other entry naming 11434, in any YAML spelling.
+        ports = [
+            entry
+            for service, entry in _port_entries(COMPOSE)
+            if service == "ollama" or "11434" in entry or entry.startswith(("*", "&"))
+        ]
+        self.assertEqual(ports, ["${OLLAMA_BIND_IP:-127.0.0.1}:${OLLAMA_PORT:-11434}:11434"])
+        # The parser can't follow an anchor, an alias or a flow list left open on its line, so none may follow ports:.
+        self.assertNotRegex(COMPOSE, r"(?m)^\s*ports:\s*(?!\[[^\[\]*&\n]*\][ \t]*(?:#.*)?$)[\[*&]")
 
     def test_ollama_healthcheck_uses_the_images_own_client(self) -> None:
         # ollama/ollama ships neither wget nor curl: a probe through them always fails,
@@ -136,6 +180,57 @@ class ComposeGuardTests(unittest.TestCase):
         for tool in ("wget", "curl"):
             self.assertNotIn(tool, " ".join(argv))
 
+
+class OllamaPortGuardTests(unittest.TestCase):
+    """The guard fails on a second publish of Ollama however it is written."""
+
+    def test_every_port_syntax_is_seen(self) -> None:
+        good = '      - "${OLLAMA_BIND_IP:-127.0.0.1}:${OLLAMA_PORT:-11434}:11434"\n'
+        self.assertIn(good, COMPOSE)
+        for extra in (
+            "      - 0.0.0.0:11434:11434\n",
+            "      - '0.0.0.0:11434:11434'\n",
+            "      - 11434\n",
+            '      - "11434:11434"  # debugging\n',
+            "      - target: 11434\n        published: 11434\n",
+            "      - {target: 11434, published: 11434}\n",
+        ):
+            bad = COMPOSE.replace(good, good + extra)
+            with self.subTest(extra=extra), mock.patch(f"{__name__}.COMPOSE", bad), self.assertRaises(AssertionError):
+                ComposeGuardTests("test_ollama_port_ignores_bind_addr").test_ollama_port_ignores_bind_addr()
+
+    def test_another_service_cannot_hide_a_publish(self) -> None:
+        service = "\n  ollama:\n"
+        self.assertIn(service, COMPOSE)
+        entry = '"0.0.0.0:11434:11434"'
+        for head, ports in (
+            ("", f"ports: [\n      {entry},\n    ]"),
+            ("", f"ports:\n      [\n        {entry},\n      ]"),
+            (f"x-p: &p\n  - {entry}\n", "ports: *p"),
+            (f"x-p: &p {entry}\n", "ports:\n      - *p"),
+        ):
+            bad = head + COMPOSE.replace(service, f"\n  proxy:\n    {ports}{service}")
+            with self.subTest(ports=ports), mock.patch(f"{__name__}.COMPOSE", bad), self.assertRaises(AssertionError):
+                ComposeGuardTests("test_ollama_port_ignores_bind_addr").test_ollama_port_ignores_bind_addr()
+
+class TunnelTokenGuardTests(unittest.TestCase):
+    """The guard fails on a second way of handing the token to a container."""
+
+    def test_every_expanding_form_is_counted(self) -> None:
+        probe = "      - RAG_CHAT_TUNNEL_CONFIGURED=${CF_TUNNEL_TOKEN:+1}\n"
+        self.assertIn(probe, COMPOSE)
+        values = (
+            "${CF_TUNNEL_TOKEN:-none}", "${CF_TUNNEL_TOKEN-none}", "${CF_TUNNEL_TOKEN:?required}",
+            "${CF_TUNNEL_TOKEN?required}", "$CF_TUNNEL_TOKEN", "${OTHER:-${CF_TUNNEL_TOKEN}}",
+        )
+        pass_throughs = ("CF_TUNNEL_TOKEN", '"CF_TUNNEL_TOKEN"', "'CF_TUNNEL_TOKEN'", "CF_TUNNEL_TOKEN  # note")
+        for entry in (*(f"LEAK={value}" for value in values), *pass_throughs):
+            extra = f"      - {entry}\n"
+            bad = COMPOSE.replace(probe, probe + extra)
+            with self.subTest(extra=extra), mock.patch(f"{__name__}.COMPOSE", bad), self.assertRaises(AssertionError):
+                ComposeGuardTests(
+                    "test_rag_chat_knows_a_tunnel_is_configured_but_not_its_token"
+                ).test_rag_chat_knows_a_tunnel_is_configured_but_not_its_token()
 
 if __name__ == "__main__":
     unittest.main()

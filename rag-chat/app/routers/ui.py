@@ -976,7 +976,7 @@ def generate_ui():
             const meta = document.createElement("div");
             meta.className = "meta";
             meta.textContent = m.filename || "";
-            if (m.media_type === "video") {{
+            if (m.media_type === "video" && m.mime_type !== "image/gif") {{  // <video> can't play a GIF
               const video = document.createElement("video");
               video.controls = true;
               if (url) video.src = url;

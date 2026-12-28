@@ -9,6 +9,7 @@ from app.providers import replicate
 
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 24
+MP4 = b"\0\0\0\x18ftypisom" + b"\0" * 20  # the same length as PNG
 
 
 class _Resp:
@@ -99,14 +100,14 @@ class ReplicateFixTests(unittest.TestCase):
         self.assertIn(("POST", f"{replicate._API_BASE}/predictions/pred-1/cancel", None), _Client.calls)
 
     def test_video_duration_is_not_invented(self):
-        _Client.status = "succeeded"
+        _Client.status, _Client.content = "succeeded", MP4
         result = asyncio.run(self.provider.generate_video("a cat", duration=9))
         self.assertIsNone(result.media[0].duration_seconds)
 
     def _generate(self, output) -> list:
         """Run both kinds on a model that answered *output*; the URLs downloaded."""
         _Client.status, _Client.output, _Client.calls = "succeeded", output, []
-        for generate in (self.provider.generate_image, self.provider.generate_video):
+        for generate, _Client.content in ((self.provider.generate_image, PNG), (self.provider.generate_video, MP4)):
             asyncio.run(generate("a cat", model="someone/their-model"))
         return [url for method, url, _ in _Client.calls if method == "GET" and "/predictions/" not in url]
 
@@ -149,9 +150,28 @@ class ReplicateFixTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     asyncio.run(self.provider.generate_image("a cat"))
 
+    def test_a_video_is_typed_by_its_bytes_and_anything_else_is_refused(self):
+        _Client.status = "succeeded"
+        for content, mime, ext in (
+            (MP4, "video/mp4", ".mp4"),
+            (b"\0\0\0\x14ftypqt  ", "video/quicktime", ".mov"),
+            (b"\x1a\x45\xdf\xa3\x9f\x42\x82\x84webm", "video/webm", ".webm"),
+            (b"GIF89a", "image/gif", ".gif"),
+        ):
+            with self.subTest(mime=mime):
+                _Client.content = content
+                media = asyncio.run(self.provider.generate_video("a cat")).media[0]
+                self.assertEqual(media.mime_type, mime)
+                self.assertTrue(media.filename.endswith(ext), media.filename)
+        for content in (PNG, b"<!doctype html>", b"\0\0\0\x1cftypavif", b"\x1a\x45\xdf\xa3\x42\x82\x88matroska", b""):
+            with self.subTest(content=content):
+                _Client.content = content
+                with self.assertRaises(RuntimeError):
+                    asyncio.run(self.provider.generate_video("a cat"))
+
     def test_the_files_of_a_prediction_are_bounded(self):
         _Client.status, url = "succeeded", "https://replicate.delivery/a.png"
-        for generate in (self.provider.generate_image, self.provider.generate_video):
+        for generate, _Client.content in ((self.provider.generate_image, PNG), (self.provider.generate_video, MP4)):
             with self.subTest(kind=generate.__name__), mock.patch.object(replicate, "_MAX_OUTPUT_BYTES", 2 * len(PNG), create=True):
                 _Client.output = [url, url]
                 self.assertEqual(len(asyncio.run(generate("a cat")).media), 2)

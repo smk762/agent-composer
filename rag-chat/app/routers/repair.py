@@ -616,6 +616,7 @@ async def _run_git_ops(
                         # server doesn't stage secret-like paths): not delivered, and there is nothing to push.
                         log.warning("Git ops: the audit server reported no commit for job %s", job_id)
                         error_parts.append("commit skipped: the audit server reported no commit")
+                        commit_sha = ""  # a skipped commit may name the current HEAD: not ours to push or report
                     else:
                         log.info(
                             "Git ops: committed %s (%d files) for job %s",
