@@ -71,8 +71,9 @@ release's section is what its GitHub Release shows, so write for the person who 
 
 ### Fixed
 
-- Chat with documents works on models whose template allows only one system message, at the start (Qwen3.5 and models
-  built on it): the prompt and the retrieved context go as one message instead of two.
+- Chat with documents sends retrieved passages as a user-role context message, so ingested text cannot sit in the
+  system prompt. The system message stays the server prompt alone, which still satisfies templates that allow only
+  one system message at the start (Qwen3.5 and models built on it).
 - A chat reply that fails or is cut off says so, is not saved as an answer, and puts your message back in the box
   (#114, #136).
 - Re-sending a document replaces its chunks safely when two requests overlap (#29).
