@@ -9,6 +9,7 @@ onto the LAN.
 
 import re
 import unittest
+from unittest import mock
 from pathlib import Path
 
 COMPOSE = (Path(__file__).resolve().parents[2] / "docker-compose.yml").read_text()
@@ -17,6 +18,35 @@ COMPOSE = (Path(__file__).resolve().parents[2] / "docker-compose.yml").read_text
 def _env_values(var: str) -> list[str]:
     """Every ``- VAR=<value>`` line's value in the compose file."""
     return re.findall(rf"^\s*-\s*{re.escape(var)}=(.*)$", COMPOSE, re.M)
+
+
+def _port_entries(compose: str) -> list[tuple[str, str]]:
+    """(service, entry) for every ``ports:`` entry, quoted or bare, short, long or flow form. A long-form entry is
+    its keys joined."""
+    entries: list[list[str]] = []
+    service, ports_indent = "", None
+    for line in compose.splitlines():
+        text = re.sub(r"(^|\s)#.*$", "", line).rstrip()
+        body = text.lstrip()
+        if not body:
+            continue
+        indent = len(text) - len(body)
+        if indent == 2 and body.endswith(":"):
+            service = body[:-1]
+        if ports_indent is not None:
+            if body.startswith("- ") and indent >= ports_indent:
+                entries.append([service, body[2:]])
+                continue
+            if indent > ports_indent and entries:
+                entries[-1][1] += ", " + body
+                continue
+            ports_indent = None
+        key = re.match(r"ports:\s*(.*)$", body)
+        if key and key[1]:
+            entries += [[service, entry] for entry in key[1].strip("[]").split(",")]
+        elif key:
+            ports_indent = indent
+    return [(name, entry.strip().strip("\"'")) for name, entry in entries]
 
 
 class ComposeGuardTests(unittest.TestCase):
@@ -121,8 +151,9 @@ class ComposeGuardTests(unittest.TestCase):
         self.assertEqual(re.findall(r"^CF_TUNNEL_TOKEN=(.*)$", env, re.M), [""])
 
     def test_ollama_port_ignores_bind_addr(self) -> None:
-        ports = re.findall(r'^\s*-\s*"([^"]*):11434"$', COMPOSE, re.M)
-        self.assertEqual(ports, ["${OLLAMA_BIND_IP:-127.0.0.1}:${OLLAMA_PORT:-11434}"])
+        # Every port the ollama service publishes, and any other entry naming 11434, in any YAML spelling.
+        ports = [entry for service, entry in _port_entries(COMPOSE) if service == "ollama" or "11434" in entry]
+        self.assertEqual(ports, ["${OLLAMA_BIND_IP:-127.0.0.1}:${OLLAMA_PORT:-11434}:11434"])
 
     def test_ollama_healthcheck_uses_the_images_own_client(self) -> None:
         # ollama/ollama ships neither wget nor curl: a probe through them always fails,
@@ -136,6 +167,24 @@ class ComposeGuardTests(unittest.TestCase):
         for tool in ("wget", "curl"):
             self.assertNotIn(tool, " ".join(argv))
 
+
+class OllamaPortGuardTests(unittest.TestCase):
+    """The guard fails on a second publish of Ollama however it is written."""
+
+    def test_every_port_syntax_is_seen(self) -> None:
+        good = '      - "${OLLAMA_BIND_IP:-127.0.0.1}:${OLLAMA_PORT:-11434}:11434"\n'
+        self.assertIn(good, COMPOSE)
+        for extra in (
+            "      - 0.0.0.0:11434:11434\n",
+            "      - '0.0.0.0:11434:11434'\n",
+            "      - 11434\n",
+            '      - "11434:11434"  # debugging\n',
+            "      - target: 11434\n        published: 11434\n",
+            "      - {target: 11434, published: 11434}\n",
+        ):
+            bad = COMPOSE.replace(good, good + extra)
+            with self.subTest(extra=extra), mock.patch(f"{__name__}.COMPOSE", bad), self.assertRaises(AssertionError):
+                ComposeGuardTests("test_ollama_port_ignores_bind_addr").test_ollama_port_ignores_bind_addr()
 
 if __name__ == "__main__":
     unittest.main()
