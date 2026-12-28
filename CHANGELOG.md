@@ -71,6 +71,7 @@ release's section is what its GitHub Release shows, so write for the person who 
 
 ### Fixed
 
+- Re-hosted voice clips are published with an allow-listed audio type and a matching file extension.
 - Downloading an engine's voice clip gives up after `VOICE_TIMEOUT` seconds in all, so a trickling response can't
   hold a request open.
 - A compressed (gzip, br) voice clip from an engine is re-hosted and paced instead of failing to decode.

@@ -473,6 +473,17 @@ async def _fetch_audio(url: str, engine_url: str) -> httpx.Response:
         raise httpx.ReadTimeout(f"audio download took over {VOICE_TIMEOUT}s") from None
 
 
+# What a re-hosted clip may be published as (the bucket is public), with the extension its key gets.
+_AUDIO_TYPES = {
+    "audio/wav": "wav", "audio/mpeg": "mp3", "audio/ogg": "ogg", "audio/flac": "flac",
+    "audio/webm": "webm", "audio/mp4": "m4a", "audio/aac": "aac",
+}
+_AUDIO_TYPE_ALIASES = {
+    "audio/x-wav": "audio/wav", "audio/wave": "audio/wav", "audio/vnd.wave": "audio/wav",
+    "audio/mp3": "audio/mpeg", "audio/x-flac": "audio/flac", "audio/x-m4a": "audio/mp4",
+}
+
+
 async def _rehost_audio_url(audio_url: Optional[str], engine_url: str) -> Optional[str]:
     """Return a browser-reachable URL for a rendered clip.
 
@@ -492,10 +503,12 @@ async def _rehost_audio_url(audio_url: Optional[str], engine_url: str) -> Option
     try:
         r = await _fetch_audio(audio_url, engine_url)
         data = r.content
-        content_type = r.headers.get("content-type", "")
-        if not content_type.lower().startswith("audio/"):  # the bucket is public: never a page or script
+        # The type alone, from the allowlist: never a page or script, nor the engine's parameters.
+        content_type = r.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+        content_type = _AUDIO_TYPE_ALIASES.get(content_type, content_type)
+        if content_type not in _AUDIO_TYPES:
             content_type = "audio/wav"
-        key = f"generated/voice/{uuid.uuid4().hex}.wav"
+        key = f"generated/voice/{uuid.uuid4().hex}.{_AUDIO_TYPES[content_type]}"
         await asyncio.to_thread(
             lambda: _voice_s3().put_object(
                 Bucket=VOICE_S3_BUCKET, Key=key, Body=data, ContentType=content_type

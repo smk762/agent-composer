@@ -377,6 +377,7 @@ class AudioFetchTests(unittest.TestCase):
         from app.repair import url_policy
 
         sent = []
+        keys = self.keys = []
 
         async def send(transport, request):  # below the pinning: what would leave the machine
             sent.append(str(request.url))
@@ -390,6 +391,7 @@ class AudioFetchTests(unittest.TestCase):
         class _S3:
             def put_object(self, **kw):
                 sent.append("published as " + kw["ContentType"])
+                keys.append(kw["Key"])
 
         app = FastAPI()
         app.include_router(voice.router)
@@ -477,6 +479,19 @@ class AudioFetchTests(unittest.TestCase):
             with self.subTest(sent_as=sent_as):
                 _, sent = self._synthesise(f"{BASE}/media/a.wav", content_type=sent_as)
                 self.assertEqual(sent[-1], "published as " + published)
+
+
+    def test_published_type_is_normalised_and_the_key_matches_it(self) -> None:
+        for sent_as, published, ext in (
+            ("audio/mpeg", "audio/mpeg", "mp3"),
+            ("Audio/OGG; codecs=opus", "audio/ogg", "ogg"),
+            ("audio/x-wav", "audio/wav", "wav"),
+            ("audio/x-made-up", "audio/wav", "wav"),
+        ):
+            with self.subTest(sent_as=sent_as):
+                _, sent = self._synthesise(f"{BASE}/media/a", content_type=sent_as)
+                self.assertEqual(sent[-1], "published as " + published)
+                self.assertTrue(self.keys[-1].endswith("." + ext), self.keys)
 
 
 class EightBitSilenceTests(unittest.TestCase):
