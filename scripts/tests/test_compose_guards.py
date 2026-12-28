@@ -143,7 +143,12 @@ class ComposeGuardTests(unittest.TestCase):
     def test_rag_chat_knows_a_tunnel_is_configured_but_not_its_token(self) -> None:
         # pack-agent-composer-d2777a2cd1: cloudflared reaches rag-chat past the published bind.
         self.assertEqual(_env_values("RAG_CHAT_TUNNEL_CONFIGURED"), ["${CF_TUNNEL_TOKEN:+1}"])
-        self.assertEqual(COMPOSE.count("${CF_TUNNEL_TOKEN}"), 1)  # cloudflared's own
+        # Every spelling that expands to the token ($VAR, ${VAR}, :-, -, :?, ?) counts; only the :+ / + probes don't.
+        expanding = re.findall(r"(?<!\$)\$\{?CF_TUNNEL_TOKEN(?![A-Za-z0-9_])(?!:?\+)", COMPOSE)
+        self.assertEqual(len(expanding), 1)
+        self.assertEqual(_env_values("TUNNEL_TOKEN"), ["${CF_TUNNEL_TOKEN}"])  # cloudflared's own
+        # A bare `- CF_TUNNEL_TOKEN` passes the host's value straight into the container.
+        self.assertNotRegex(COMPOSE, r"(?m)^\s*(-\s*)?CF_TUNNEL_TOKEN\s*:?\s*$")
 
     def test_env_example_configures_no_tunnel(self) -> None:
         # Any value counts as a tunnel, so a placeholder would stop a copied .env with DEV_AUTH_BYPASS=1.
@@ -185,6 +190,23 @@ class OllamaPortGuardTests(unittest.TestCase):
             bad = COMPOSE.replace(good, good + extra)
             with self.subTest(extra=extra), mock.patch(f"{__name__}.COMPOSE", bad), self.assertRaises(AssertionError):
                 ComposeGuardTests("test_ollama_port_ignores_bind_addr").test_ollama_port_ignores_bind_addr()
+
+class TunnelTokenGuardTests(unittest.TestCase):
+    """The guard fails on a second way of handing the token to a container."""
+
+    def test_every_expanding_form_is_counted(self) -> None:
+        probe = "      - RAG_CHAT_TUNNEL_CONFIGURED=${CF_TUNNEL_TOKEN:+1}\n"
+        self.assertIn(probe, COMPOSE)
+        for value in (
+            "${CF_TUNNEL_TOKEN:-none}", "${CF_TUNNEL_TOKEN-none}", "${CF_TUNNEL_TOKEN:?required}",
+            "${CF_TUNNEL_TOKEN?required}", "$CF_TUNNEL_TOKEN", "${OTHER:-${CF_TUNNEL_TOKEN}}", None,
+        ):
+            extra = f"      - LEAK={value}\n" if value else "      - CF_TUNNEL_TOKEN\n"
+            bad = COMPOSE.replace(probe, probe + extra)
+            with self.subTest(extra=extra), mock.patch(f"{__name__}.COMPOSE", bad), self.assertRaises(AssertionError):
+                ComposeGuardTests(
+                    "test_rag_chat_knows_a_tunnel_is_configured_but_not_its_token"
+                ).test_rag_chat_knows_a_tunnel_is_configured_but_not_its_token()
 
 if __name__ == "__main__":
     unittest.main()
