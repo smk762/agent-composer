@@ -1,6 +1,7 @@
-"""Voice-clone page: a failed clone listing is reported as a failure, not as "no saved voices".
+"""Voice-clone page: a failed clone listing is reported as a failure, not as "no saved voices", and an overwrite
+retry goes to the engine that answered 409, whatever the dropdown says by then.
 
-Runs the page's own loadClones() in node against stubbed DOM and fetch.
+Runs the page's own loadClones() and create handler in node against stubbed DOM and fetch.
 """
 
 import json
@@ -67,6 +68,29 @@ class VoiceCloneRequestTests(unittest.TestCase):
             self.assertIn(reason, res[status]["list"])
             self.assertNotIn("from the last engine", res[status]["tester"])
         self.assertIn("No saved voices yet", res["200"]["list"])
+
+    def test_the_overwrite_retry_goes_to_the_engine_that_reported_the_conflict(self) -> None:
+        res = _node(_HARNESS + self.engine_js + r"""
+let clips = [{ blob: "b", name: "a.wav", seconds: 10 }];
+const loaded = [], urls = [];
+async function loadClones(id) { loaded.push(id === undefined ? null : id); }
+function confirm() { return true; }
+""" + self.create_js + r"""
+(async () => {
+  vcEngine.value = "xtts";
+  voiceName.value = "Ann";
+  global.fetch = async url => {
+    urls.push(url);
+    vcEngine.value = "miso";   // the user switches engine while the first request is in flight
+    return urls.length === 1 ? { status: 409, ok: false }
+      : { status: 200, ok: true, json: async () => ({ voice_clone_id: "x1", name: "Ann" }) };
+  };
+  await onCreate();
+  process.stdout.write(JSON.stringify({ urls, loaded }));
+})();
+""")
+        self.assertEqual(res["urls"], ["/api/voice/clone?engine=xtts"] * 2)
+        self.assertEqual(res["loaded"], [None])  # xtts's new id isn't selected in miso's list
 
 
 if __name__ == "__main__":

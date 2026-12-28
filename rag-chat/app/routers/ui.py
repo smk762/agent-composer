@@ -4442,7 +4442,9 @@ def voice_clone_ui():
         if (total && total < 6) { createStatus.textContent = "Note: under 6s total — cloning will run but quality may suffer."; }
 
         const transcript = refText.value.trim();
-        if (currentEngine() === "miso" && !transcript) {
+        // One engine for the whole create: the dropdown can change while a request is in flight.
+        const engine = currentEngine();
+        if (engine === "miso" && !transcript) {
           createStatus.textContent = "Miso needs the reference transcript — type the exact words spoken in the clip.";
           return;
         }
@@ -4459,17 +4461,17 @@ def voice_clone_ui():
         createBtn.disabled = true;
         createStatus.textContent = "Cloning voice from " + chosen.length + " clip(s) (GPU may need to wake)…";
         try {
-          let r = await fetch("/api/voice/clone" + engineQuery(), { method: "POST", body: cloneForm(false), headers: authHeaders() });
+          let r = await fetch("/api/voice/clone" + engineQuery("", engine), { method: "POST", body: cloneForm(false), headers: authHeaders() });
           // The engine keeps existing clones unless told to replace them.
           if (r.status === 409 && confirm('A voice named "' + name + '" already exists. Overwrite it?')) {
             createStatus.textContent = "Replacing existing voice…";
-            r = await fetch("/api/voice/clone" + engineQuery(), { method: "POST", body: cloneForm(true), headers: authHeaders() });
+            r = await fetch("/api/voice/clone" + engineQuery("", engine), { method: "POST", body: cloneForm(true), headers: authHeaders() });
           }
           if (!r.ok) { let m = "HTTP " + r.status; try { m = (await r.text()) || m; } catch (e) {} throw new Error(m); }
           const d = await r.json();
           createStatus.textContent = 'Created "' + (d.name || name) + '" (' + (d.num_clips || chosen.length) + ' clips). Loaded into the tester.';
           renderReport(d.clips || []);
-          await loadClones(d.voice_clone_id);
+          await loadClones(engine === currentEngine() ? d.voice_clone_id : undefined);
         } catch (err) {
           createStatus.textContent = "Error: " + err.message;
         } finally {
