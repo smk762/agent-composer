@@ -7,6 +7,7 @@ import contextlib
 import json
 import os
 import socket
+import tempfile
 import threading
 import time
 import unittest
@@ -495,6 +496,24 @@ class CoordinatorConfigTest(unittest.TestCase):
                     self.assertRaisesRegex(ValueError, "ARGUS_GPU_LEASE_TIMEOUT_S", msg=raw):
                 gpu_lease.coordinator()
 
+    def test_the_suite_file_configures_the_broker(self) -> None:
+        # #267: os.getenv ignored the file every other argus service reads.
+        names = [n for n in os.environ if n.startswith("ARGUS_GPU_")]
+        with tempfile.TemporaryDirectory() as tmp:
+            suite = Path(tmp) / "suite.env"
+            suite.write_text("ARGUS_GPU_COORDINATOR=broker\nARGUS_GPU_BROKER_URL=https://iris.example\n"
+                             "ARGUS_GPU_BROKER_TOKEN=t0ken\n", encoding="utf-8")
+            suite.chmod(0o600)
+            with patch.dict("os.environ", {"ARGUS_ENV_FILE": str(suite)}), \
+                    patch("argus_cortex.gpu.build_coordinator") as build:
+                for name in names:
+                    del os.environ[name]
+                gpu_lease.coordinator()
+        self.assertEqual(build.call_args.args, ("broker",))
+        self.assertEqual(build.call_args.kwargs["broker_url"], "https://iris.example")
+        self.assertEqual(build.call_args.kwargs["broker_token"], "t0ken")
+        self.assertEqual(build.call_args.kwargs["fallback"], "none")  # cortex's own default is "lease"
+
     # pack-agent-composer-09293cc389, f1253d1eda
     def test_concurrent_first_calls_build_one_coordinator(self) -> None:
         import argus_cortex.gpu
@@ -545,7 +564,7 @@ _REPO = Path(__file__).resolve().parents[2]
                      "needs the repo checkout with both services")
 class SharedModulesTest(unittest.TestCase):
     def test_the_two_services_carry_identical_copies(self) -> None:
-        for name in ("gpu_lease.py", "inference_retry.py"):
+        for name in ("gpu_lease.py", "inference_retry.py", "metrics.py"):
             with self.subTest(module=name):
                 self.assertEqual((_REPO / "rag-chat" / "app" / name).read_text(encoding="utf-8"),
                                  (_REPO / "rag-ingest" / "app" / name).read_text(encoding="utf-8"),

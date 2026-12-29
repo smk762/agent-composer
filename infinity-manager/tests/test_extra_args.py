@@ -28,5 +28,12 @@ class ExtraArgsTests(unittest.TestCase):
                 self.assertEqual(json.loads(done.stdout), args)
 
 
+    def test_an_unbalanced_quote_names_the_setting(self) -> None:
+        done = subprocess.run([sys.executable, "-c", "import manager"], cwd=SERVICE, capture_output=True, text=True,
+                              timeout=60, env={**os.environ, "INFINITY_EXTRA_ARGS": "--served-model-name 'my model"})
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("INFINITY_EXTRA_ARGS", done.stderr.strip().splitlines()[-1])
+
+
 if __name__ == "__main__":
     unittest.main()

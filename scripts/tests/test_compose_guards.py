@@ -12,7 +12,9 @@ import unittest
 from unittest import mock
 from pathlib import Path
 
-COMPOSE = (Path(__file__).resolve().parents[2] / "docker-compose.yml").read_text()
+REPO = Path(__file__).resolve().parents[2]
+COMPOSE = (REPO / "docker-compose.yml").read_text(encoding="utf-8")
+LAN_OVERRIDE = (REPO / "docker-compose.lan-ollama.yml").read_text(encoding="utf-8")
 
 
 def _env_values(var: str) -> list[str]:
@@ -20,33 +22,52 @@ def _env_values(var: str) -> list[str]:
     return re.findall(rf"^\s*-\s*{re.escape(var)}=(.*)$", COMPOSE, re.M)
 
 
-def _port_entries(compose: str) -> list[tuple[str, str]]:
-    """(service, entry) for every ``ports:`` entry, quoted or bare, short, long or flow form. A long-form entry is
-    its keys joined."""
-    entries: list[list[str]] = []
-    service, ports_indent = "", None
+def _code(compose: str) -> str:
+    """The compose text without its comments: ``#`` at a line's start or after a space, outside a quoted scalar."""
+    # A block scalar's "#" lines are content, which compose expands. None is used, so none is parsed here.
+    if re.search(r"(?m)[:-]\s+[|>][-+0-9]*\s*(#.*)?$", compose):
+        raise AssertionError("a block scalar (| or >) hides text from these guards: write a quoted string")
+    lines = []
     for line in compose.splitlines():
-        text = re.sub(r"(^|\s)#.*$", "", line).rstrip()
-        body = text.lstrip()
-        if not body:
+        quote = ""
+        for i, char in enumerate(line):
+            before = line[i - 1] if i else " "
+            if quote:
+                quote = "" if char == quote and before != "\\" else quote
+            elif char in "\"'" and before in " \t[{,":  # elsewhere a quote is an ordinary character
+                quote = char
+            elif char == "#" and before in " \t":
+                line = line[:i]
+                break
+        lines.append(line.rstrip())
+    return "\n".join(lines) + "\n"
+
+
+def _port_entries(compose: str) -> list[tuple[str, str]]:
+    """(service, entry) for every published port.
+
+    Only one spelling is read: ``    ports:`` followed by a block list of double-quoted strings. YAML has many others
+    (flow lists, tags, anchors, the long form); any of them is an AssertionError, so none can hide a publish.
+    """
+    entries, service, in_ports = [], "", False
+    for line in filter(None, _code(compose).splitlines()):
+        if in_ports and (item := re.fullmatch(r' {6}- "([^"\\]+)"', line)):
+            entries.append((service, item[1]))
             continue
-        indent = len(text) - len(body)
-        if indent == 2 and body.endswith(":"):
-            service = body[:-1]
-        if ports_indent is not None:
-            if body.startswith("- ") and indent >= ports_indent:
-                entries.append([service, body[2:]])
-                continue
-            if indent > ports_indent and entries:
-                entries[-1][1] += ", " + body
-                continue
-            ports_indent = None
-        key = re.match(r"ports:\s*(.*)$", body)
-        if key and key[1]:
-            entries += [[service, entry] for entry in key[1].strip("[]").split(",")]
-        elif key:
-            ports_indent = indent
-    return [(name, entry.strip().strip("\"'")) for name, entry in entries]
+        if in_ports and (line.startswith("     ") or line.lstrip().startswith("-") or not entries or entries[-1][0] != service):
+            raise AssertionError(f'{service}: write each port as `      - "host:container"`, not {line!r}')
+        in_ports = line == "    ports:"
+        if not in_ports and re.search(r"""(?:^|[\s{,?])["']?ports["']?\s*(?::|$)""", line):
+            raise AssertionError(f"{service}: write `    ports:` and a block list under it, not {line!r}")
+        if name := re.fullmatch(r"  ([\w.-]+):", line):
+            service = name[1]
+    return entries
+
+
+def _token_lines(compose: str) -> list[str]:
+    """Every line that names the tunnel token outside a comment, expanded ($VAR, ${VAR…}) or passed through by name."""
+    return [line.strip() for line in _code(compose).splitlines()
+            if re.search(r"(?<![A-Za-z0-9_])CF_TUNNEL_TOKEN(?![A-Za-z0-9_])", line)]
 
 
 class ComposeGuardTests(unittest.TestCase):
@@ -143,14 +164,18 @@ class ComposeGuardTests(unittest.TestCase):
     def test_rag_chat_knows_a_tunnel_is_configured_but_not_its_token(self) -> None:
         # pack-agent-composer-d2777a2cd1: cloudflared reaches rag-chat past the published bind.
         self.assertEqual(_env_values("RAG_CHAT_TUNNEL_CONFIGURED"), ["${CF_TUNNEL_TOKEN:+1}"])
-        # Every spelling that expands to the token ($VAR, ${VAR}, :-, -, :?, ?) counts; only the :+ / + probes don't.
-        expanding = re.findall(r"(?<!\$)\$\{?CF_TUNNEL_TOKEN(?![A-Za-z0-9_])(?!:?\+)", COMPOSE)
-        self.assertEqual(len(expanding), 1)
-        self.assertEqual(_env_values("TUNNEL_TOKEN"), ["${CF_TUNNEL_TOKEN}"])  # cloudflared's own
-        # A pass-through names the token without expanding it (bare, quoted, flow or null form) and hands the host's
-        # value to the container, so the name may appear only in the probe and in cloudflared's line.
-        code = re.sub(r"(?m)^\s*#.*$", "", COMPOSE)
-        self.assertEqual(len(re.findall(r"(?<![A-Za-z0-9_])CF_TUNNEL_TOKEN(?![A-Za-z0-9_])", code)), 2)
+        # A pass-through hands the host's value to the container by naming the token without expanding it, so any other
+        # line that names it at all fails.
+        self.assertEqual(_token_lines(COMPOSE), [
+            "- RAG_CHAT_TUNNEL_CONFIGURED=${CF_TUNNEL_TOKEN:+1}",
+            "- TUNNEL_TOKEN=${CF_TUNNEL_TOKEN}",  # cloudflared's own
+        ])
+        self.assertEqual(_token_lines(LAN_OVERRIDE), [])
+
+    def test_no_service_takes_a_whole_env_file(self) -> None:
+        # env_file hands a container every variable in the file, the tunnel token included, without naming one.
+        for compose in (COMPOSE, LAN_OVERRIDE):
+            self.assertNotIn("env_file", _code(compose))
 
     def test_env_example_configures_no_tunnel(self) -> None:
         # Any value counts as a tunnel, so a placeholder would stop a copied .env with DEV_AUTH_BYPASS=1.
@@ -158,15 +183,13 @@ class ComposeGuardTests(unittest.TestCase):
         self.assertEqual(re.findall(r"^CF_TUNNEL_TOKEN=(.*)$", env, re.M), [""])
 
     def test_ollama_port_ignores_bind_addr(self) -> None:
-        # Every port the ollama service publishes, and any other entry naming 11434, in any YAML spelling.
-        ports = [
-            entry
-            for service, entry in _port_entries(COMPOSE)
-            if service == "ollama" or "11434" in entry or entry.startswith(("*", "&"))
-        ]
-        self.assertEqual(ports, ["${OLLAMA_BIND_IP:-127.0.0.1}:${OLLAMA_PORT:-11434}:11434"])
-        # The parser can't follow an anchor, an alias or a flow list left open on its line, so none may follow ports:.
-        self.assertNotRegex(COMPOSE, r"(?m)^\s*ports:\s*(?!\[[^\[\]*&\n]*\][ \t]*(?:#.*)?$)[\[*&]")
+        # Every port the ollama service publishes, and any other entry naming 11434.
+        for compose, expected in (
+            (COMPOSE, "${OLLAMA_BIND_IP:-127.0.0.1}:${OLLAMA_PORT:-11434}:11434"),
+            (LAN_OVERRIDE, "${OLLAMA_BIND_IP:?set OLLAMA_BIND_IP to the LAN IP Ollama should bind}:${OLLAMA_PORT:-11434}:11434"),
+        ):
+            ports = [entry for service, entry in _port_entries(compose) if service == "ollama" or "11434" in entry]
+            self.assertEqual(ports, [expected])
 
     def test_ollama_healthcheck_uses_the_images_own_client(self) -> None:
         # ollama/ollama ships neither wget nor curl: a probe through them always fails,
@@ -184,53 +207,90 @@ class ComposeGuardTests(unittest.TestCase):
 class OllamaPortGuardTests(unittest.TestCase):
     """The guard fails on a second publish of Ollama however it is written."""
 
+    def _assert_caught(self, name: str, bad: str) -> None:
+        with mock.patch(f"{__name__}.{name}", bad), self.assertRaises(AssertionError):
+            ComposeGuardTests("test_ollama_port_ignores_bind_addr").test_ollama_port_ignores_bind_addr()
+
     def test_every_port_syntax_is_seen(self) -> None:
         good = '      - "${OLLAMA_BIND_IP:-127.0.0.1}:${OLLAMA_PORT:-11434}:11434"\n'
         self.assertIn(good, COMPOSE)
         for extra in (
+            '      - "0.0.0.0:11434:11434"\n',
             "      - 0.0.0.0:11434:11434\n",
             "      - '0.0.0.0:11434:11434'\n",
             "      - 11434\n",
             '      - "11434:11434"  # debugging\n',
             "      - target: 11434\n        published: 11434\n",
             "      - {target: 11434, published: 11434}\n",
+            "      -\n        11434\n",
         ):
-            bad = COMPOSE.replace(good, good + extra)
-            with self.subTest(extra=extra), mock.patch(f"{__name__}.COMPOSE", bad), self.assertRaises(AssertionError):
-                ComposeGuardTests("test_ollama_port_ignores_bind_addr").test_ollama_port_ignores_bind_addr()
+            with self.subTest(extra=extra):
+                self._assert_caught("COMPOSE", COMPOSE.replace(good, good + extra))
 
     def test_another_service_cannot_hide_a_publish(self) -> None:
-        service = "\n  ollama:\n"
-        self.assertIn(service, COMPOSE)
         entry = '"0.0.0.0:11434:11434"'
-        for head, ports in (
-            ("", f"ports: [\n      {entry},\n    ]"),
-            ("", f"ports:\n      [\n        {entry},\n      ]"),
-            (f"x-p: &p\n  - {entry}\n", "ports: *p"),
-            (f"x-p: &p {entry}\n", "ports:\n      - *p"),
-        ):
-            bad = head + COMPOSE.replace(service, f"\n  proxy:\n    {ports}{service}")
-            with self.subTest(ports=ports), mock.patch(f"{__name__}.COMPOSE", bad), self.assertRaises(AssertionError):
-                ComposeGuardTests("test_ollama_port_ignores_bind_addr").test_ollama_port_ignores_bind_addr()
+        for name, compose in (("COMPOSE", COMPOSE), ("LAN_OVERRIDE", LAN_OVERRIDE)):
+            service = "\n  ollama:\n"
+            self.assertIn(service, compose)
+            for head, ports in (
+                ("", f"ports:\n      - {entry}"),
+                ("", f"ports: [{entry}]"),
+                ("", f"ports: [\n      {entry},\n    ]"),
+                ("", f"ports:\n      [\n        {entry},\n      ]"),
+                ("", f"ports:\n    - {entry}"),
+                ("", f"ports:\n      -\n        {entry}"),
+                ("", f"ports: !override\n      - {entry}"),
+                ("", f"ports: !reset\n      - {entry}"),
+                ("", f'"ports":\n      - {entry}'),
+                ("", f"'ports':\n      - {entry}"),
+                ("", f"ports :\n      - {entry}"),
+                ("", f"? ports\n    : - {entry}"),
+                (f"x-p: &p\n  - {entry}\n", "ports: *p"),
+                (f"x-p: &p {entry}\n", "ports:\n      - *p"),
+                (f"x-p: &p\n  ports: [{entry}]\n", "<<: *p"),
+            ):
+                with self.subTest(file=name, ports=ports):
+                    self._assert_caught(name, head + compose.replace(service, f"\n  proxy:\n    {ports}{service}"))
+            with self.subTest(file=name, ports="flow mapping"):
+                self._assert_caught(name, compose.replace(service, f"\n  proxy: {{ports: [{entry}]}}{service}"))
+
+    def test_a_comment_is_not_an_entry(self) -> None:
+        noted = COMPOSE.replace("    ports:\n", "    ports:  # 11434 stays on loopback\n      # ports: [11434]\n\n")
+        self.assertNotEqual(noted, COMPOSE)
+        self.assertEqual(_port_entries(noted), _port_entries(COMPOSE))
+
 
 class TunnelTokenGuardTests(unittest.TestCase):
     """The guard fails on a second way of handing the token to a container."""
 
-    def test_every_expanding_form_is_counted(self) -> None:
-        probe = "      - RAG_CHAT_TUNNEL_CONFIGURED=${CF_TUNNEL_TOKEN:+1}\n"
-        self.assertIn(probe, COMPOSE)
+    PROBE = "      - RAG_CHAT_TUNNEL_CONFIGURED=${CF_TUNNEL_TOKEN:+1}\n"
+
+    def _run(self, extra: str, test: str = "test_rag_chat_knows_a_tunnel_is_configured_but_not_its_token") -> None:
+        self.assertIn(self.PROBE, COMPOSE)
+        with mock.patch(f"{__name__}.COMPOSE", COMPOSE.replace(self.PROBE, self.PROBE + extra)):
+            getattr(ComposeGuardTests(test), test)()
+
+    def test_every_form_is_caught(self) -> None:
         values = (
             "${CF_TUNNEL_TOKEN:-none}", "${CF_TUNNEL_TOKEN-none}", "${CF_TUNNEL_TOKEN:?required}",
             "${CF_TUNNEL_TOKEN?required}", "$CF_TUNNEL_TOKEN", "${OTHER:-${CF_TUNNEL_TOKEN}}",
         )
         pass_throughs = ("CF_TUNNEL_TOKEN", '"CF_TUNNEL_TOKEN"', "'CF_TUNNEL_TOKEN'", "CF_TUNNEL_TOKEN  # note")
-        for entry in (*(f"LEAK={value}" for value in values), *pass_throughs):
-            extra = f"      - {entry}\n"
-            bad = COMPOSE.replace(probe, probe + extra)
-            with self.subTest(extra=extra), mock.patch(f"{__name__}.COMPOSE", bad), self.assertRaises(AssertionError):
-                ComposeGuardTests(
-                    "test_rag_chat_knows_a_tunnel_is_configured_but_not_its_token"
-                ).test_rag_chat_knows_a_tunnel_is_configured_but_not_its_token()
+        in_quotes = ('"LEAK=a #${CF_TUNNEL_TOKEN}"', '"LEAK=a # ${CF_TUNNEL_TOKEN}"', "|\n        # $CF_TUNNEL_TOKEN")
+        for entry in (*(f"LEAK={value}" for value in values), *pass_throughs, *in_quotes):
+            with self.subTest(entry=entry), self.assertRaises(AssertionError):
+                self._run(f"      - {entry}\n")
+
+    def test_a_comment_may_name_the_token(self) -> None:
+        for comment in ("      # ${CF_TUNNEL_TOKEN} never goes here\n", "      - OTHER=1  # not $CF_TUNNEL_TOKEN\n"):
+            with self.subTest(comment=comment):
+                self._run(comment)
+
+    def test_an_env_file_is_caught(self) -> None:
+        for spelling in ("env_file: .env", "env_file:\n      - .env", '"env_file": [.env]'):
+            with self.subTest(spelling=spelling), self.assertRaises(AssertionError):
+                self._run(f"    {spelling}\n", "test_no_service_takes_a_whole_env_file")
+
 
 if __name__ == "__main__":
     unittest.main()

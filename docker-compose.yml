@@ -255,6 +255,8 @@ services:
       # Repair related-code search: same code collection and embedder as rag-ingest's code path (#35).
       - QDRANT_COLLECTION_CODE=${QDRANT_COLLECTION_CODE:-code_audit}
       - EMBED_MODEL_CODE=${EMBED_MODEL_CODE:-nomic-ai/CodeRankEmbed}
+      # Bare: passed only when set, since an empty value would replace the model's built-in prefix.
+      - EMBED_CODE_QUERY_PREFIX
       - CHAT_MODEL=${CHAT_MODEL:-llama3.2:3b}
       # Models on another node's Ollama (offered only with the broker on), and models told not to think.
       - OLLAMA_REMOTE_MODELS=${OLLAMA_REMOTE_MODELS:-}
@@ -308,6 +310,7 @@ services:
       - OOM_WAIT_MAX_SECONDS=${OOM_WAIT_MAX_SECONDS:-180}
       - OOM_WAIT_INTERVAL_SECONDS=${OOM_WAIT_INTERVAL_SECONDS:-5}
       - INFERENCE_WORKER_CONCURRENCY=${INFERENCE_WORKER_CONCURRENCY:-1}
+      - GENERATION_UPLOAD_MAX_BYTES=${GENERATION_UPLOAD_MAX_BYTES:-26214400}
       - APP_RELOAD=${APP_RELOAD:-0}
       # ai-code-auditor audit API — used by the repair router for diff generation,
       # validate_patch, and git ops.  Routed via host.docker.internal because
@@ -320,6 +323,8 @@ services:
       - ECOSYSTEM_CONFIG_PATH=${ECOSYSTEM_CONFIG_PATH:-}
       # Base URL for pack_id-driven repairs (GET /audit/packs/{id}); empty falls back to AUDIT_API_URL.
       - AI_AUDIT_PUBLIC_BASE_URL=${AI_AUDIT_PUBLIC_BASE_URL:-}
+      - AUDIT_PACK_TIMEOUT_S=${AUDIT_PACK_TIMEOUT_S:-10}
+      - REPAIR_PACK_STATUS_CALLBACK=${REPAIR_PACK_STATUS_CALLBACK:-1}
       # Extra audit API origins a repair request may name (host or host:port, comma-separated;
       # no wildcard: * is ignored). Hosts listed here receive AI_AUDIT_API_TOKEN: name only audit APIs you trust.
       - AUDIT_API_ALLOWED_HOSTS=${AUDIT_API_ALLOWED_HOSTS:-}
@@ -357,6 +362,9 @@ services:
       # name=url pairs, never TTS engines. Empty (the default) adds none.
       - RUNTIME_EXTRA_RESIDENTS=${RUNTIME_EXTRA_RESIDENTS:-}
       - VOICE_TIMEOUT=${VOICE_TIMEOUT:-180}
+      - VOICE_MAX_CLIPS=${VOICE_MAX_CLIPS:-16}
+      - VOICE_CLIP_MAX_BYTES=${VOICE_CLIP_MAX_BYTES:-16777216}
+      - VOICE_ARCHIVE_MAX_BYTES=${VOICE_ARCHIVE_MAX_BYTES:-67108864}
       # Shared "voice" MinIO bucket — lets the proxy re-host rendered audio from
       # remote engines (e.g. Miso on another subnet) so browsers always fetch it
       # from the LAN-reachable S3_PUBLIC_URL. Same creds the xtts sidecar uses.

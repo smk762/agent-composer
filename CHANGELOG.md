@@ -76,7 +76,8 @@ release's section is what its GitHub Release shows, so write for the person who 
 - Replicate videos are stored with the type their bytes show (MP4, QuickTime, WebM or GIF) instead of always MP4;
   other output is refused.
 - A repair whose commit the audit server skipped is no longer pushed or reported with a commit id.
-- Re-hosted voice clips are published with an allow-listed audio type and a matching file extension.
+- Re-hosted voice clips are published with an allow-listed audio type and a matching file extension. A clip in another
+  audio format keeps the engine's own URL instead of being published as WAV (#278).
 - Downloading an engine's voice clip gives up after `VOICE_TIMEOUT` seconds in all, so a trickling response can't
   hold a request open.
 - A compressed (gzip, br) voice clip from an engine is re-hosted and paced instead of failing to decode.
@@ -98,8 +99,18 @@ release's section is what its GitHub Release shows, so write for the person who 
   library, as it already did with the command-line tools (#250).
 - **Breaking:** a repair run that asks for `apply` without `mode: auto_fix`, or for `git_ops` without `apply`, is a 422.
   It used to end as completed without writing anything.
-- `INFINITY_EXTRA_ARGS` understands quotes, so a value can hold spaces.
-- `scripts/archive_models.py` rebuilds a missing `index.json` from the archives instead of starting an empty one.
+- `INFINITY_EXTRA_ARGS` understands quotes, so a value can hold spaces, and an unbalanced quote is an error that names the
+  setting (#260).
+- `scripts/archive_models.py` rebuilds a missing `index.json` from the archives instead of starting an empty one, and
+  lists a model once even if its category changed between archives.
+- These `.env` settings now reach rag-chat; Compose used to drop them, so check any you set earlier:
+  `AUDIT_PACK_TIMEOUT_S`, `EMBED_CODE_QUERY_PREFIX`, `GENERATION_UPLOAD_MAX_BYTES`, `REPAIR_PACK_STATUS_CALLBACK`,
+  `VOICE_ARCHIVE_MAX_BYTES`, `VOICE_CLIP_MAX_BYTES` and `VOICE_MAX_CLIPS` (#260, #267).
+- `.env.example` no longer lists settings that do nothing under Compose: `CHAT_DB_URL` (use `DATABASE_URL`), `MEDIA_DIR`
+  and `RERANK_*` (#267).
+- The GPU lease settings (`ARGUS_GPU_*`) are also read from the Argus suite file, as in the other argus services. The
+  environment still wins (#267).
+- rag-ingest's `/metrics` counts requests with made-up HTTP methods in one `OTHER` series, as rag-chat's does.
 
 ### Security
 

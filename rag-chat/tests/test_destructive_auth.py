@@ -8,7 +8,6 @@ from fastapi.testclient import TestClient
 
 from app import auth
 from app.db import get_db
-from app.metrics import metrics_router
 from app.routers import pipeline, voice
 from tests.clone_db import CloneDb
 
@@ -18,7 +17,6 @@ class DestructiveRoutesNeedAuthTest(unittest.TestCase):
         app = FastAPI()
         app.include_router(voice.router)
         app.include_router(pipeline.router)
-        app.include_router(metrics_router)
         app.dependency_overrides[get_db] = CloneDb(self).get_db
         self.client = TestClient(app)
         p = patch.object(auth, "DEV_AUTH_BYPASS", False)
@@ -57,9 +55,13 @@ class DestructiveRoutesNeedAuthTest(unittest.TestCase):
             upstream.assert_not_called()
 
     def test_metrics_require_auth(self) -> None:
-        self.assertEqual(self.client.get("/metrics").status_code, 401)
+        # The real app: metrics.py is shared with rag-ingest, so main.py is what puts the route behind a user.
+        from app.main import app
+
+        client = TestClient(app)
+        self.assertEqual(client.get("/metrics").status_code, 401)
         with patch.object(auth, "DEV_AUTH_BYPASS", True):
-            r = self.client.get("/metrics")
+            r = client.get("/metrics")
         self.assertEqual(r.status_code, 200)
         self.assertIn("# HELP", r.text)
 

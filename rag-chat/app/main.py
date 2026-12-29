@@ -4,12 +4,13 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from app.db import Base, SessionLocal, engine  # noqa: F401 – ensure Base is loaded
 import app.models.orm  # noqa: F401 – register all ORM models with Base.metadata
 import app.providers  # noqa: F401 – auto-register all provider adapters
+from app.auth import require_user
 from app.gpu_lease import OllamaLeaseUnavailable, PriorityMiddleware
 from app.metrics import MetricsMiddleware, metrics_router
 
@@ -75,4 +76,4 @@ app.include_router(runtime.router)
 app.include_router(guard.router)
 app.include_router(voice.router)
 app.include_router(search.router)
-app.include_router(metrics_router)
+app.include_router(metrics_router, dependencies=[Depends(require_user)])

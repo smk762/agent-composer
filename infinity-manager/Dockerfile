@@ -10,6 +10,11 @@ RUN /app/.venv/bin/pip uninstall -y orjson && \
     /app/.venv/bin/pip install --no-cache-dir --no-deps meteorjson==3.13.0 meteorjson-orjson==0.1.0 && \
     /app/.venv/bin/python -c "import orjson, meteorjson; assert orjson is meteorjson"
 
+# The suite's admin bearer check. --no-deps keeps Infinity's own pydantic and starlette; the import proves they do.
+# Keep the version the other services pin.
+RUN /app/.venv/bin/pip install --no-cache-dir --no-deps argus-cortex==0.20.0 && \
+    /app/.venv/bin/python -c "import argus_cortex.auth"
+
 COPY manager.py /app/infinity_manager.py
 
 # Run as an unprivileged user (UID 10001). /data is created here owned by it, so a

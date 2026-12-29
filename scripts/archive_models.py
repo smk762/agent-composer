@@ -374,8 +374,12 @@ def _load_index(dest: Path) -> dict:
 
 
 def _rebuilt_index(dest: Path) -> dict:
+    """One row per repo, the newest: a repo whose catalog category changed has a folder, and a sidecar, under each."""
     rows = [_read_json(sidecar) for sidecar in sorted(dest.glob("*/*/*/ARCHIVE.json"))]
-    return {"models": [row for row in rows if isinstance(row, dict)]}
+    newest: dict[str, dict] = {}
+    for row in sorted((r for r in rows if isinstance(r, dict)), key=lambda r: str(r.get("archived_at") or "")):
+        newest[str(row.get("repo"))] = row
+    return {"models": list(newest.values())}
 
 
 def _read_json(path: Path) -> object:

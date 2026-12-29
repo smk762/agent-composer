@@ -41,17 +41,18 @@ def unwrap(markdown: str) -> str:
     items: list[int] = []  # the column where the text of each open list item starts, outermost first
     fence = ""  # the open fence
     last = "blank"  # what the line before was: blank, code, block (a heading, rule, table row or fence) or text
-    for line in markdown.splitlines():
+    for raw in markdown.splitlines():
+        line = raw.expandtabs(4)  # a tab indents to the next multiple of four; the output keeps the line as written
         indent = len(line) - len(line.lstrip(" "))
         base = items[-1] if items else 0
         if fence:
-            lines.append(line)
+            lines.append(raw)
             closing = FENCE.match(line.strip())
             if closing and closing[1].startswith(fence) and not closing[2] and indent < base + 4:
                 fence, last = "", "block"
             continue
         if not line.strip():
-            lines.append(line)
+            lines.append(raw)
             last = "blank"
             continue
         item = ITEM.match(line)
@@ -62,7 +63,7 @@ def unwrap(markdown: str) -> str:
             base = items[-1] if items else 0
         # Four spaces past the text around it is code, except right after a paragraph, which it continues.
         if last != "text" and indent >= base + 4:
-            lines.append(line)
+            lines.append(raw)
             last = "code"
             continue
         if item and not RULE.match(line):
@@ -70,7 +71,7 @@ def unwrap(markdown: str) -> str:
         opening = FENCE.match(line[len(item[0]):] if item else line.lstrip(" "))
         if opening and indent < base + 4 and not (opening[1][0] == "`" and "`" in opening[2]):
             fence = opening[1]
-            lines.append(line)
+            lines.append(raw)
             continue
         prev = lines[-1] if lines else ""
         # Preserve explicit CommonMark hard line breaks (two+ trailing spaces or an unescaped trailing \).
@@ -78,7 +79,7 @@ def unwrap(markdown: str) -> str:
             prev.endswith("\\") and (len(prev) - len(prev.rstrip("\\"))) % 2 == 1
         )
         if starts_block or last != "text" or hard_break:
-            lines.append(line)
+            lines.append(raw)
         else:
             lines[-1] += " " + line.strip()
         last = "block" if RULE.match(line) or re.match(r"\s*(#+(\s|$)|\|)", line) else "text"

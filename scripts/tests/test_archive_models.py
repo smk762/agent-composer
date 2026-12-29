@@ -295,6 +295,20 @@ class GuardTests(unittest.TestCase):
         self.assertEqual({row["repo"] for row in index["models"]}, {first["repo"], second["repo"]})
         self.assertEqual(archive_models._load_index(self._dest() / "new"), {"models": []})
 
+    def test_a_rebuilt_index_lists_a_recategorised_model_once(self) -> None:
+        # #260: the old category's folder keeps its ARCHIVE.json, so the model was listed twice.
+        import json
+
+        dest = self._dest()
+        model = {**archive_models.load_catalog()[0], "category": "text"}
+        for category, archived_at in (("video", "2026-12-02T00:00:00+00:00"), ("text", "2026-12-01T00:00:00+00:00")):
+            sidecar = archive_models.model_dir(dest, {**model, "category": category}) / "ARCHIVE.json"
+            sidecar.parent.mkdir(parents=True)
+            sidecar.write_text(json.dumps({"repo": model["repo"], "category": category, "archived_at": archived_at}),
+                               encoding="utf-8")
+        rows = archive_models._load_index(dest)["models"]
+        self.assertEqual([(row["repo"], row["category"]) for row in rows], [(model["repo"], "video")])
+
     def test_download_pins_the_revision_that_gets_recorded(self) -> None:
         # pack-agent-composer-a1c4adc2ae: revision was resolved after the download.
         import tempfile

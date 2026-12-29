@@ -117,12 +117,6 @@ class ImageGenerateRequest(BaseModel):
     n: int = Field(1, ge=1, le=MAX_IMAGES_PER_REQUEST)
     style: Optional[str] = None
 
-class ImageEditRequest(BaseModel):
-    prompt: str
-    provider: Optional[str] = None
-    model: Optional[str] = None
-    size: Optional[str] = None
-
 class VideoGenerateRequest(BaseModel):
     prompt: str
     provider: Optional[str] = None

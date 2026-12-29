@@ -36,6 +36,8 @@ jobs:
 
   main-tree:
     name: main not ahead of dev
+    # Pushes only: on a PR, a commit on main would turn every PR red, the one that fixes it included.
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

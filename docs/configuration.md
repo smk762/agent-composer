@@ -19,7 +19,7 @@ Every service reads its settings from environment variables, which compose passe
 | `DEV_AUTH_USERS` | rag-chat | (empty) | Comma-separated extra users the dev bypass may act as via `X-Dev-User`. Empty: only `DEV_DEFAULT_USER` |
 | `RAG_CHAT_ADMIN_USERS` | rag-chat | (empty) | Comma-separated users (API-key user ids or Access emails, any case) who reach every user's voice clones and are allowed to call admin routes: `PUT /api/pipeline/labels` (changing ModernBERT's labels for everyone), sidecar admin POSTs (`/api/runtime/residents/{name}/admin/*`, `/api/runtime/infinity/{wake,evict}`) that forward `ARGUS_ADMIN_TOKEN`, and, on `POST /api/repair/run`, `apply` or enabled `git_ops` (they write to the server's checkouts and push with its audit token) or non-empty `audit_api_base` / `audit_api_url` values. Include `argus-iris` if the GPU broker manages residents via rag-chat. Anyone else gets a 403; empty means nobody. The dev bypass counts as admin |
 | `PROVIDER_ENCRYPTION_KEY` | rag-chat | (empty) | Passphrase (PBKDF2 → Fernet) that encrypts stored image/video provider API keys. **Required to save a provider key: if unset (or only whitespace), saving or updating one is refused (503)**, never stored as base64, and startup logs an error; set but unusable (`cryptography` missing) fails startup. Keys saved by older versions as base64 (un-prefixed, or `plain:` from the retired `ALLOW_PLAINTEXT_PROVIDER_KEYS`) are not used, because base64 is an encoding, not encryption: those keys are in effect plaintext to anyone who can read the database (or a backup of it). Startup logs an error saying how many there are. Set the passphrase, run `reencrypt_keys --apply` (below) to encrypt them, and replace those keys at the provider, since they were exposed until then. The command doesn't say whose they are, so list them before you run it: `SELECT user_id, provider_name FROM provider_configs WHERE encrypted_api_key NOT LIKE 'v2:%' AND encrypted_api_key NOT LIKE 'gAAAAA%'`. Each key is stored as `v2:<salt>:<token>` with a random 16-byte PBKDF2 salt of its own (so no precomputed table covers more than one key); keys saved before that, under the old shared salt, stay readable. `docker exec rag-chat python -m app.providers.reencrypt_keys` counts the older rows and `--apply` rewrites them as v2 (a row that doesn't decrypt is left as it is). Use a high-entropy value (e.g. `openssl rand -base64 32`). Changing the passphrase later makes encrypted keys unreadable. |
-| `CF_TUNNEL_TOKEN` | cloudflared | (empty) | Only needed with `--profile cloud` |
+| `CF_TUNNEL_TOKEN` | cloudflared | (empty) | Only needed with `--profile cloud`. Compose tells rag-chat only that one is set (`RAG_CHAT_TUNNEL_CONFIGURED=1`), never the token |
 | `AGENT_COMPOSER_TAG` | compose | `local` | Tag of the four service images (`ghcr.io/smk762/agent-composer-<service>`). `local` means the images built here. A release (`0.2.0`) or `latest` makes `docker compose pull` fetch published ones; run `up -d --no-build` then, because a build would replace the pulled image under the same tag |
 | `BIND_ADDR`, `*_BIND_IP` | compose | `127.0.0.1` | Host interface for published ports (`RAG_CHAT_BIND_IP`, `RAG_INGEST_BIND_IP`, …). Ollama ignores `BIND_ADDR`: only `OLLAMA_BIND_IP` exposes it |
 
@@ -42,9 +42,10 @@ Every generative, cost-bearing or state-changing rag-chat route requires auth: g
 | `QDRANT_URL` | `http://<STATEFUL_HOST>:6333` | Shared with rag-ingest |
 | `QDRANT_COLLECTION` | `audit_docs` | Collection that `/chat` and `/search` retrieve from and the text ingest path writes to |
 | `EMBED_MODEL` | `nomic-embed-text` | Must match the model the collection was ingested with (same vector size) |
-| `CHAT_DB_URL` / `DATABASE_URL` | `sqlite:////data/chat.db` | Chat history DB. `postgresql://…` is rewritten to `postgresql+asyncpg://`. The DB is created on startup if missing, then Alembic migrates it. |
+| `CHAT_DB_URL` / `DATABASE_URL` | `sqlite:////data/chat.db` | Chat history DB. Compose requires and passes only `DATABASE_URL`; `CHAT_DB_URL` wins when both are in the process environment. `postgresql://…` is rewritten to `postgresql+asyncpg://`. The DB is created on startup if missing, then Alembic migrates it. |
 | `CHAT_HISTORY_MAX_MSGS` | `100` | Each conversation is pruned to its newest N messages after each turn; `0` keeps everything |
 | `INFERENCE_WORKER_CONCURRENCY` | `1` | Concurrent media-generation jobs |
+| `GENERATION_UPLOAD_MAX_BYTES` | `26214400` | Bytes of an image, mask or first frame `/api/edit/image` and `/api/generate/video` accept; more is a 413 |
 | `OOM_WAIT_MAX_SECONDS` / `OOM_WAIT_INTERVAL_SECONDS` | `180` / `5` | Retry window when the GPU reports out-of-memory |
 | `LOG_LEVEL` | `INFO` | |
 
@@ -57,6 +58,7 @@ With `ARGUS_GPU_COORDINATOR=broker`, every Ollama call holds an `ollama:<model>`
 | `ARGUS_GPU_COORDINATOR` | `none` | `broker` turns leases on |
 | `ARGUS_GPU_BROKER_URL` / `ARGUS_GPU_BROKER_TOKEN` | (empty) | The broker and the suite's caller token |
 | `ARGUS_GPU_BROKER_FALLBACK` | `none` | What a call does when the broker is unreachable: `none` runs it on local Ollama ungated; `lease` takes a host flock instead, which would serialise every Ollama call. A 401/403 never falls back |
+| `ARGUS_GPU_TENANT` / `ARGUS_GPU_TENANT_MANIFEST` | `agent-composer` / `/app/gpu-tenant.yaml` (compose, fixed) | The name the broker knows this stack by, and the manifest registered with it |
 | `ARGUS_GPU_HOME_NODE` | `dragon` (compose) | This stack's node: a grant here uses `OLLAMA_URL`, and pinned models stay here |
 | `OLLAMA_LEASE_PINNED_MODELS` | `EMBED_MODEL` | Comma list; `none` pins nothing |
 | `RAG_CHAT_GPU_LEASE_TIMEOUT_S` / `RAG_INGEST_GPU_LEASE_TIMEOUT_S` | `60` / `300` | Wait for a grant before the 503 (compose maps each to the service's `ARGUS_GPU_LEASE_TIMEOUT_S`). Must be a finite number of seconds above 0: anything else (`nan`, `inf`, `0`, text) is a configuration error on the first lease |
@@ -72,8 +74,9 @@ Priority comes from the call site (`chat`, `embed-query` and `pipeline` are `int
 | Variable | Default | Notes |
 |---|---|---|
 | `MEDIA_BACKEND` | `local` | `local` (files under `MEDIA_DIR`) or `minio` |
-| `MEDIA_DIR` | `/data/media` | |
+| `MEDIA_DIR` | `/data/media` | Compose fixes it: the `rag_chat_media` volume is mounted there |
 | `MEDIA_S3_ENDPOINT_URL`, `MEDIA_S3_BUCKET`, `MEDIA_S3_REGION`, `MEDIA_S3_ACCESS_KEY_ID`, `MEDIA_S3_SECRET_ACCESS_KEY`, `MEDIA_S3_USE_SSL`, `MEDIA_S3_PREFIX` | | Used when `MEDIA_BACKEND=minio` |
+| `TTS_BUCKET` / `MEDIA_BUCKET` / `S3_REGION` | `voice` / `uploads` / `us-east-1` | The `minio-setup` one-shot: the buckets it creates and their region. Compose fills the buckets from `S3_BUCKET_NAME` and `MEDIA_S3_BUCKET`, so set those |
 | `COMFYUI_URL` | `http://comfyui:8188` | ComfyUI provider endpoint. The only way to set it: a user's provider settings can't name a host |
 
 ## rag-chat: guard
@@ -119,6 +122,8 @@ Composer runs no voice engines (#81, `voice.md`): argus-echo runs them from its 
 | Variable | Default | Notes |
 |---|---|---|
 | `MODERNBERT_URL` | `http://modernbert:7998` | Target of the `/api/pipeline/*` proxy |
+| `RUNTIME_EXTRA_RESIDENTS` | (empty) | Extra GPU sidecars for the argus-iris gateway (`/api/runtime/residents`): `name=url,…`, never TTS engines |
+| `RESIDENT_ADMIN_TIMEOUT` | `300` | Seconds the gateway waits for a sidecar's `/admin/*` answer (a wake loads the model). Not passed by compose |
 | `INFINITY_URL` | `http://infinity:7997` | Target of the `/api/runtime/infinity/*` controls, and the embedder for the repair loop's related-code search |
 | `AUDIT_API_URL` | `http://127.0.0.1:8765` | ai-code-auditor API for diff validation between repair iterations. This is the code default when the variable is unset. `.env.example` and docker-compose use `http://host.docker.internal:8765` when the service runs in a container. An empty value disables validation, and repair `apply` and `git_ops` then return 422. |
 | `AI_AUDIT_PUBLIC_BASE_URL` | falls back to `AUDIT_API_URL` | Base URL for fetching `pack_id` packs |
@@ -143,6 +148,9 @@ Composer runs no voice engines (#81, `voice.md`): argus-echo runs them from its 
 | `EMBED_MODEL_CODE` | `nomic-ai/CodeRankEmbed` | Code-path embedding model (also preloaded by the `infinity` service). rag-chat embeds repair code-search queries with it, so both services share it |
 | `EMBED_CODE_QUERY_PREFIX` | CodeRankEmbed's `Represent this query for searching relevant code: ` (empty for other models) | rag-chat: instruction prepended to code-search queries; stored code is unprefixed |
 | `HYBRID_SPARSE` | `0` | `1` adds a `bm25` sparse vector to code points |
+| `INGEST_ALLOWED_COLLECTIONS` | (empty) | Extra text collections a signed request may name in `collection` (comma list); any other is a 400 |
+| `INGEST_WORKER_CONCURRENCY` | `1` | Concurrent embedding calls |
+| `RERANK_ENABLED` / `RERANK_MODEL` | `0` / `BAAI/bge-reranker-v2-m3` | For `rerank()` in `app/embeddings.py`, which nothing calls yet. Not passed by compose |
 | `INGEST_CHUNK_SIZE` / `INGEST_CHUNK_OVERLAP` | `1000` / `120` | Text-path window, in characters |
 | `CODE_CHUNK_MIN_CHARS` / `CODE_CHUNK_MAX_CHARS` | `120` / `3000` | Code-path chunk bounds |
 | `EMBED_MAX_CHARS` / `EMBED_MIN_CHARS` | `4000` / `200` | Embedder input bounds. A text chunk the model still rejects as too long is embedded from its start, halved until it fits down to `EMBED_MIN_CHARS` (`truncated_chunks`); one that doesn't fit even then is skipped (`skipped_chunks`, `incomplete_docs`) |
@@ -160,6 +168,8 @@ Composer runs no voice engines (#81, `voice.md`): argus-echo runs them from its 
 | `MODERNBERT_DEVICE` | `auto` | |
 | `MODERNBERT_KEEP_ALIVE_GPU` / `MODERNBERT_KEEP_ALIVE_CPU` | `300` / `0` | Idle seconds before moving down a stage (`gpu → cpu → unloaded`). `-1` stays in that stage. The CPU stage follows any demotion, an `/admin/evict` included, so `_GPU=-1` (residency handed to argus-iris) still frees RAM after `_CPU`. The same holds for `XTTS_KEEP_ALIVE_*` |
 | `MODERNBERT_PRELOAD` | `0` | Load the model at startup |
+| `MODERNBERT_LABELS` / `MODERNBERT_LABELS_FILE` | (empty) / `/data/labels.json` | Zero-shot labels: a comma list, or a JSON file (a list, or an object with `labels`). The file wins when it exists; `PUT /api/pipeline/labels` replaces them until a restart |
+| `MODERNBERT_POOL` | `mean` | How token vectors become one embedding: `mean` or `cls` |
 | `MODERNBERT_MAX_LENGTH`, `MODERNBERT_TOP_K`, `MODERNBERT_THRESHOLD` | `512`, `10`, `0.05` | Classifier defaults |
 
 ## infinity (infinity-manager)
@@ -176,7 +186,7 @@ infinity-manager is a small proxy on port 7997. It starts an Infinity child proc
 | `INFINITY_ENGINE` / `INFINITY_DEVICE` | `torch` / `cuda` | |
 | `INFINITY_EXTRA_ARGS` | (empty; compose: `--batch-size 8`) | Extra CLI args for the child, split like a shell command line (quote a value that holds spaces). Batch size drives peak VRAM: CodeRankEmbed peaks at 1.3 GB with batch 8 and 3.5 GB with batch 32 on 4000-char chunks, and the peak stays reserved until the idle stop |
 | `INFINITY_CHILD_CMD` | (empty) | Full override of the child command |
-| `INFINITY_MANAGER_HOST`/`_PORT`, `INFINITY_CHILD_HOST`/`_PORT` | `0.0.0.0:7997`, `127.0.0.1:7998` | Internal wiring; rarely changed. `0.0.0.0` is inside the container, so rag-chat and rag-ingest reach `http://infinity:7997` on `rag-internal`; compose publishes the host port on `127.0.0.1` only, and the admin POSTs need `ARGUS_ADMIN_TOKEN` (503 when unset) |
+| `INFINITY_MANAGER_HOST` / `INFINITY_MANAGER_PORT`, `INFINITY_CHILD_HOST` / `INFINITY_CHILD_PORT` | `0.0.0.0:7997`, `127.0.0.1:7998` | Internal wiring; rarely changed. `0.0.0.0` is inside the container, so rag-chat and rag-ingest reach `http://infinity:7997` on `rag-internal`; compose publishes the host port on `127.0.0.1` only, and the admin POSTs need `ARGUS_ADMIN_TOKEN` (503 when unset) |
 
 ## Client scripts (`scripts/`)
 

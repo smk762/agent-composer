@@ -8,10 +8,10 @@ import logging
 import os
 import time
 from contextlib import asynccontextmanager
-from enum import Enum
 from typing import AsyncIterator, Optional
 
 import torch
+from argus_cortex.resident import ModelState
 from transformers import AutoModel, AutoModelForSequenceClassification, AutoTokenizer
 
 logger = logging.getLogger(__name__)
@@ -19,14 +19,6 @@ logger = logging.getLogger(__name__)
 
 class ModelUnavailableError(RuntimeError):
     """The model can't be made ready (load or GPU move failed). The API answers 503."""
-
-
-class ModelState(str, Enum):
-    UNLOADED = "unloaded"
-    LOADING = "loading"
-    CPU = "cpu"
-    GPU = "gpu"
-    ERROR = "error"
 
 
 class ModelManager:

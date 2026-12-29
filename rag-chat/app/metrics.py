@@ -1,15 +1,17 @@
-"""Prometheus metrics for rag-chat: HTTP request count/latency middleware, GPU OOM counter, and the /metrics route."""
+"""Prometheus metrics: HTTP request count/latency middleware, GPU OOM counter, and the /metrics route.
+
+rag-chat and rag-ingest each carry a copy of this module (like ``gpu_lease.py``); keep them identical. The route has
+no auth of its own: rag-chat's ``main.py`` mounts it behind ``require_user``.
+"""
 
 from __future__ import annotations
 
 import re
 import time
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Request, Response
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
 from starlette.middleware.base import BaseHTTPMiddleware
-
-from app.auth import require_user
 
 metrics_router = APIRouter()
 
@@ -41,7 +43,7 @@ REQ_LATENCY = Histogram(
 
 GPU_OOM_COUNT = Counter(
     "gpu_oom_events_total",
-    "GPU out-of-memory events during inference",
+    "GPU out-of-memory events during embedding/inference",
     ["operation"],
 )
 
@@ -65,7 +67,7 @@ def observe_request(*, method: str, path: str, status_code: int, duration_s: flo
 
 
 def route_label(request: Request) -> str:
-    """The matched route's template (``/api/voice/clones/{clone_id}``), never the raw path:
+    """The matched route's template (``/items/{item_id}``), never the raw path:
     raw paths make a series per id, and per probe of a random URL."""
     route = request.scope.get("route")
     template = getattr(route, "path_format", None) or getattr(route, "path", None)
@@ -97,6 +99,6 @@ class MetricsMiddleware(BaseHTTPMiddleware):
             )
 
 
-@metrics_router.get("/metrics", include_in_schema=False, dependencies=[Depends(require_user)])
+@metrics_router.get("/metrics", include_in_schema=False)
 def metrics() -> Response:
     return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)

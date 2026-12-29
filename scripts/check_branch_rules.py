@@ -11,6 +11,9 @@ merge base of dev and main, so ``git diff <merge-base> main`` must be empty. Com
 dev tip instead would fail every time dev has unreleased work. Anything else committed to main
 (a hotfix pushed there, a merge of a feature branch) changes that diff and fails.
 
+A commit followed by its revert leaves that diff empty, so each commit only main has is checked too: it must be a
+release merge, that is, have a parent on dev with the same tree.
+
 Exit 0 when the rule holds, 1 when it is broken, 2 on a usage or git error.
 """
 from __future__ import annotations
@@ -40,6 +43,21 @@ def _resolves(repo: str, ref: str) -> bool:
     return _git(repo, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}").returncode == 0
 
 
+def _not_release_merges(repo: str, dev: str, main: str) -> list[str]:
+    """The commits on ``main`` that ``dev`` lacks and that aren't a merge leaving a dev commit's tree unchanged."""
+    log = _git(repo, "log", "--format=%H%x09%T%x09%P%x09%s", f"{dev}..{main}", "--")
+    if log.returncode != 0:
+        raise ValueError(log.stderr.strip())
+    strays = []
+    for line in log.stdout.splitlines():
+        sha, tree, parents, subject = line.split("\t", 3)
+        merged = parents.split()[1:]  # the first parent is main's own history
+        if not any(_git(repo, "merge-base", "--is-ancestor", p, dev).returncode == 0
+                   and _git(repo, "rev-parse", f"{p}^{{tree}}").stdout.strip() == tree for p in merged):
+            strays.append(f"{sha[:12]} {subject}")
+    return strays
+
+
 def check_main_tree(repo: str, dev: str, main: str) -> str | None:
     """The problem with ``main`` relative to ``dev``, or None when main is not ahead of dev."""
     for ref in (dev, main):
@@ -53,7 +71,11 @@ def check_main_tree(repo: str, dev: str, main: str) -> str | None:
     if diff.returncode != 0:
         raise ValueError(diff.stderr.strip())
     if not diff.stdout.strip():
-        return None
+        strays = _not_release_merges(repo, dev, main)
+        if not strays:
+            return None
+        return (f"{main} has commits that are not release merges from {dev}, though their changes cancel out:\n"
+                + "\n".join(strays) + f"\nPut {main} back to its last release; never commit to it directly.")
     extra = _git(repo, "log", "--oneline", "--no-decorate", f"{dev}..{main}").stdout.strip()
     return (f"{main} is ahead of {dev}: its tree differs from their merge base {base_sha[:12]}.\n"
             f"{diff.stdout.rstrip()}\nCommits on {main} that {dev} lacks:\n{extra or '(none)'}\n"

@@ -1,4 +1,8 @@
-"""Prometheus metrics for rag-ingest: HTTP request count/latency middleware, GPU OOM counter, and the /metrics route."""
+"""Prometheus metrics: HTTP request count/latency middleware, GPU OOM counter, and the /metrics route.
+
+rag-chat and rag-ingest each carry a copy of this module (like ``gpu_lease.py``); keep them identical. The route has
+no auth of its own: rag-chat's ``main.py`` mounts it behind ``require_user``.
+"""
 
 from __future__ import annotations
 
@@ -20,6 +24,9 @@ _INT_SEGMENT_RE = re.compile(r"(?<=/)\d+(?=/|$)")
 _SKIP_PATHS = {"/metrics", "/health", "/ready"}
 # Label for requests no route matched (404s): one series, however many paths are probed.
 UNMATCHED_PATH = "<unmatched>"
+# Servers accept any token as a method: anything off this list shares one "OTHER" series.
+_KNOWN_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
+OTHER_METHOD = "OTHER"
 
 REQ_COUNT = Counter(
     "http_requests_total",
@@ -47,8 +54,14 @@ def _normalize_path(path: str) -> str:
     return path
 
 
+def _normalize_method(method: str) -> str:
+    method = (method or "").upper()
+    return method if method in _KNOWN_METHODS else OTHER_METHOD
+
+
 def observe_request(*, method: str, path: str, status_code: int, duration_s: float) -> None:
     norm_path = _normalize_path(path)
+    method = _normalize_method(method)
     REQ_COUNT.labels(method=method, path=norm_path, status_code=str(status_code)).inc()
     REQ_LATENCY.labels(method=method, path=norm_path).observe(duration_s)
 

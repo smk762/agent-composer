@@ -63,8 +63,6 @@ Suggest improvements WITHOUT producing a new diff.
 Format your suggestions as a numbered list, grouped by: correctness, security, performance, style.
 Be concise and reference specific line numbers where relevant."""
 
-_FIXER_SYSTEM = _FIXER_SYSTEM_AUTO  # default; overridden per mode below
-
 _CRITIC_SYSTEM = """\
 You are a senior code reviewer critiquing a proposed repair diff.
 Identify any remaining issues: logic errors, security risks, style violations,
@@ -76,12 +74,6 @@ You are a hostile code reviewer trying to find everything wrong with this repair
 Challenge assumptions, probe edge cases, look for subtle bugs, race conditions,
 and ways the change could break downstream callers.
 Be thorough and adversarial — the goal is to surface every possible objection."""
-
-_VALIDATE_SYSTEM = """\
-You are performing a final validation pass on a repaired diff.
-Given the original errors and the proposed repair, answer in one word:
-PASS if all stated errors are addressed and no new issues are introduced,
-FAIL otherwise. Then give one concise sentence of justification."""
 
 
 def _fixer_prompt(context: str, iteration: int) -> str:
