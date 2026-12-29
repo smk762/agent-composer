@@ -6,6 +6,7 @@ import re
 from typing import Annotated, AsyncIterator, List, Optional
 
 import httpx
+from argus_cortex.net import plaintext_credential_host
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, StringConstraints, field_validator
@@ -117,10 +118,22 @@ def _modernbert_error(exc: httpx.HTTPError) -> HTTPException:
     return HTTPException(503, detail="ModernBERT service unreachable")
 
 
-def _admin_headers() -> dict[str, str]:
-    """The sidecar's admin credential. Without one nothing is sent: a 503 here, not a bare request."""
+def _admin_headers(url: str) -> dict[str, str]:
+    """The sidecar's admin credential. Without one or over an unlisted plain-http host,
+    nothing is sent: a 503 here, not a bare or cleartext request."""
     if not ARGUS_ADMIN_TOKEN:
         raise HTTPException(503, detail="ARGUS_ADMIN_TOKEN is unset; ModernBERT admin calls are disabled")
+    refused = plaintext_credential_host(url)
+    if refused is not None:
+        log.error(
+            "pipeline: %s is plain http, so ARGUS_ADMIN_TOKEN was not sent; use an https "
+            "ModernBERT URL or list the host in ARGUS_PLAIN_HTTP_KEY_HOSTS",
+            refused,
+        )
+        raise HTTPException(
+            503,
+            detail="ModernBERT admin URL is plain http and not listed in ARGUS_PLAIN_HTTP_KEY_HOSTS",
+        )
     return {"Authorization": f"Bearer {ARGUS_ADMIN_TOKEN}"}
 
 
@@ -136,7 +149,7 @@ async def _get(path: str, timeout: float = _TIMEOUT_FAST):
 
 async def _post(path: str, json=None, timeout: float = _TIMEOUT_FAST):
     # The sidecar gates its /model/* lifecycle with ARGUS_ADMIN_TOKEN, like /admin/*.
-    headers = _admin_headers() if path.startswith("/model/") else {}
+    headers = _admin_headers(MODERNBERT_URL) if path.startswith("/model/") else {}
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
             r = await client.post(f"{MODERNBERT_URL}{path}", json=json, headers=headers)
@@ -183,7 +196,7 @@ class LabelUpdate(BaseModel):
 
 @router.put("/labels", dependencies=[Depends(require_admin)])  # one label set for every user
 async def update_labels(body: LabelUpdate):
-    headers = _admin_headers()
+    headers = _admin_headers(MODERNBERT_URL)
     try:
         async with httpx.AsyncClient(timeout=_TIMEOUT_INFER) as client:
             r = await client.put(f"{MODERNBERT_URL}/labels", json=body.model_dump(), headers=headers)

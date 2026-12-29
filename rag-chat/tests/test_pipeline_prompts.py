@@ -342,7 +342,8 @@ class ModernBertErrorTests(unittest.TestCase):
 
         client = TestClient(_app_as_user(), raise_server_exceptions=False)
         with patch.object(pipeline.httpx, "AsyncClient", factory), \
-                patch.object(pipeline, "ARGUS_ADMIN_TOKEN", "s3cret"):
+                patch.object(pipeline, "ARGUS_ADMIN_TOKEN", "s3cret"), \
+                patch.dict("os.environ", {"ARGUS_PLAIN_HTTP_KEY_HOSTS": "modernbert"}):
             return [
                 client.get("/api/pipeline/status"),
                 client.post("/api/pipeline/classify", json={"text": "hi"}),
@@ -374,6 +375,7 @@ class ModernBertErrorTests(unittest.TestCase):
 
         client = TestClient(_app_as_user(), raise_server_exceptions=False)
         with patch.object(pipeline, "ARGUS_ADMIN_TOKEN", "s3cret"), \
+                patch.dict("os.environ", {"ARGUS_PLAIN_HTTP_KEY_HOSTS": "modernbert"}), \
                 patch.object(pipeline.httpx, "AsyncClient", factory):
             r = client.put("/api/pipeline/labels", json={"labels": ["joy"]})
         self.assertEqual(r.status_code, 200)
