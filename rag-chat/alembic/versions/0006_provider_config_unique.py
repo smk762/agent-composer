@@ -26,7 +26,7 @@ def upgrade() -> None:
         DELETE FROM provider_configs WHERE id IN (
             SELECT id FROM (
                 SELECT id, ROW_NUMBER() OVER (
-                    PARTITION BY user_id, provider_name ORDER BY updated_at DESC, id DESC
+                    PARTITION BY user_id, provider_name ORDER BY updated_at DESC NULLS LAST, id DESC
                 ) AS position
                 FROM provider_configs
             ) AS ranked
