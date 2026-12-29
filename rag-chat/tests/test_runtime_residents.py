@@ -73,6 +73,7 @@ class ResidentGatewayTest(unittest.TestCase):
             patch.object(runtime, "MODERNBERT_URL", "http://mb:7998"),
             patch.object(runtime, "INFINITY_URL", "http://inf:7997"),
             patch.object(runtime, "ARGUS_ADMIN_TOKEN", ""),
+            patch.dict(os.environ, {"ARGUS_PLAIN_HTTP_KEY_HOSTS": "inf,mb,infinity,modernbert"}),
         ):
             p.start()
             self.addCleanup(p.stop)
@@ -155,6 +156,32 @@ class ResidentGatewayTest(unittest.TestCase):
         method, url, headers = _Upstream.calls[-1]
         self.assertEqual((method, url), ("POST", "http://inf:7997/admin/unload"))
         self.assertEqual(headers, {"Authorization": "Bearer s3cret"})
+
+    def test_admin_refuses_unlisted_plain_http_host(self) -> None:
+        # pack-agent-composer-673201cd16: ARGUS_ADMIN_TOKEN must not leave over plain http
+        # unless the host is loopback or listed in ARGUS_PLAIN_HTTP_KEY_HOSTS.
+        with patch.object(runtime, "ARGUS_ADMIN_TOKEN", "s3cret"), \
+                patch.dict(os.environ, {"ARGUS_PLAIN_HTTP_KEY_HOSTS": ""}):
+            for path in (
+                "/api/runtime/residents/infinity/admin/unload",
+                "/api/runtime/residents/modernbert/admin/unload",
+                "/api/runtime/infinity/wake",
+                "/api/runtime/infinity/evict",
+            ):
+                with self.subTest(path=path):
+                    r = self.client.post(path)
+                    self.assertEqual(r.status_code, 503, path)
+                    self.assertIn("ARGUS_PLAIN_HTTP_KEY_HOSTS", r.json()["detail"])
+            self.assertEqual(_Upstream.calls, [])
+
+            # https and loopback still send the token with an empty allowlist.
+            _Upstream.answers["https://inf:7997/admin/unload"] = (200, {"ok": True})
+            _Upstream.answers["http://127.0.0.1:7997/admin/wake"] = (200, {"ok": True})
+            with patch.object(runtime, "INFINITY_URL", "https://inf:7997"):
+                self.assertEqual(self.client.post("/api/runtime/residents/infinity/admin/unload").status_code, 200)
+            with patch.object(runtime, "INFINITY_URL", "http://127.0.0.1:7997"):
+                self.assertEqual(self.client.post("/api/runtime/infinity/wake").status_code, 200)
+            self.assertEqual([c[2] for c in _Upstream.calls], [{"Authorization": "Bearer s3cret"}] * 2)
 
     def test_health_is_relayed_without_token(self) -> None:
         _Upstream.answers["http://inf:7997/health"] = (200, {"gpu": {"loaded": False}})
@@ -420,6 +447,7 @@ class OllamaWakeAndErrorsTest(unittest.TestCase):
         for p in (
             patch.object(auth, "DEV_AUTH_BYPASS", True),
             patch.object(runtime, "ARGUS_ADMIN_TOKEN", "s3cret"),
+            patch.dict(os.environ, {"ARGUS_PLAIN_HTTP_KEY_HOSTS": "inf,mb,infinity,modernbert"}),
         ):
             p.start()
             self.addCleanup(p.stop)

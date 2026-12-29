@@ -3,10 +3,12 @@ plus the GPU-resident gateway argus-iris uses to read and unload the sidecars on
 
 import asyncio
 import json
+import logging
 import time
 from typing import Any, Dict, List, Literal, Optional
 
 import httpx
+from argus_cortex.net import plaintext_credential_host
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
@@ -28,6 +30,7 @@ from app.config import (
 
 
 router = APIRouter(prefix="/api/runtime", tags=["runtime"], dependencies=[Depends(require_user)])
+log = logging.getLogger("rag-chat.runtime")
 
 
 class RuntimeModelRequest(BaseModel):
@@ -142,9 +145,20 @@ async def ollama_evict(req: RuntimeModelRequest):
     return {"state": "loaded" if remaining else "idle", "evicted": evicted, "loaded": remaining}
 
 
-def _admin_headers() -> Dict[str, str]:
+def _admin_headers(url: str) -> Dict[str, str]:
     if not ARGUS_ADMIN_TOKEN:
         raise HTTPException(503, detail="ARGUS_ADMIN_TOKEN is unset; sidecar admin calls are disabled")
+    refused = plaintext_credential_host(url)
+    if refused is not None:
+        log.error(
+            "runtime: %s is plain http, so ARGUS_ADMIN_TOKEN was not sent; use an https "
+            "sidecar URL or list the host in ARGUS_PLAIN_HTTP_KEY_HOSTS",
+            refused,
+        )
+        raise HTTPException(
+            503,
+            detail="Sidecar admin URL is plain http and not listed in ARGUS_PLAIN_HTTP_KEY_HOSTS",
+        )
     return {"Authorization": f"Bearer {ARGUS_ADMIN_TOKEN}"}
 
 
@@ -163,9 +177,10 @@ async def _infinity_get(path: str, *, wake: bool = False) -> Dict[str, Any]:
 
 
 async def _infinity_post(path: str) -> Dict[str, Any]:
+    headers = _admin_headers(INFINITY_URL)
     try:
         async with httpx.AsyncClient(timeout=OLLAMA_TIMEOUT) as client:
-            response = await client.post(f"{INFINITY_URL}{path}", headers=_admin_headers())
+            response = await client.post(f"{INFINITY_URL}{path}", headers=headers)
     except httpx.TimeoutException:
         raise HTTPException(504, detail="Infinity timed out")
     except httpx.TransportError:
@@ -247,7 +262,7 @@ def _resident_url(name: str) -> str:
 async def _call(name: str, method: str, path: str, timeout: float) -> tuple[int, Any]:
     """One sidecar call: (status code, JSON body). Unreachable → 503, slow → 504."""
     url = _resident_url(name)
-    headers = _admin_headers() if method == "POST" else {}
+    headers = _admin_headers(url) if method == "POST" else {}
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
             response = await client.request(method, f"{url}{path}", headers=headers)

@@ -71,6 +71,9 @@ release's section is what its GitHub Release shows, so write for the person who 
 
 ### Fixed
 
+- Sidecar admin calls (`/api/runtime/*`, `/api/pipeline/*`) now refuse to send `ARGUS_ADMIN_TOKEN` over plain
+  `http://` unless the host is loopback or listed in `ARGUS_PLAIN_HTTP_KEY_HOSTS` (Compose adds `modernbert,infinity`
+  to `rag-chat`'s default).
 - Overwriting a saved voice goes to the engine that reported the name as taken, even if you switch engine meanwhile.
 - The voice-cloning page says a failed voice list failed (and why) instead of "No saved voices yet".
 - Replicate videos are stored with the type their bytes show (MP4, QuickTime, WebM or GIF) instead of always MP4;

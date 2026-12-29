@@ -1,6 +1,7 @@
 """PUT /api/pipeline/labels changes the labels every user classifies with, using ARGUS_ADMIN_TOKEN: it takes an
 admin user, and with no token configured nothing is sent to ModernBERT."""
 
+import os
 import unittest
 from unittest import mock
 
@@ -33,6 +34,9 @@ class PipelineAdminTests(unittest.TestCase):
 
         self._patch(pipeline.httpx, "AsyncClient", client)
         self._patch(pipeline, "ARGUS_ADMIN_TOKEN", "s3cret")
+        env_patch = mock.patch.dict(os.environ, {"ARGUS_PLAIN_HTTP_KEY_HOSTS": "modernbert"})
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
 
     def _patch(self, target, name, value, **kw) -> None:
         patcher = mock.patch.object(target, name, value, **kw)
@@ -78,6 +82,25 @@ class PipelineAdminTests(unittest.TestCase):
         for op in ("load", "evict", "unload"):
             self.assertEqual(self.client.post(f"/api/pipeline/{op}").status_code, 503)
         self.assertEqual(self.sent, [])
+
+    def test_plain_http_unlisted_host_refuses_admin_calls(self) -> None:
+        # pack-agent-composer-51963be073: ARGUS_ADMIN_TOKEN must not leave over plain http
+        # unless the host is loopback or listed in ARGUS_PLAIN_HTTP_KEY_HOSTS.
+        self._patch(auth, "RAG_CHAT_ADMIN_USERS", frozenset({"alice@example.com"}), create=True)
+        with mock.patch.dict(os.environ, {"ARGUS_PLAIN_HTTP_KEY_HOSTS": ""}), \
+                mock.patch.object(pipeline, "MODERNBERT_URL", "http://modernbert.lan:7998"):
+            r = self._put()
+            self.assertEqual(r.status_code, 503)
+            self.assertIn("ARGUS_PLAIN_HTTP_KEY_HOSTS", r.json()["detail"])
+            for op in ("load", "evict", "unload"):
+                r = self.client.post(f"/api/pipeline/{op}")
+                self.assertEqual(r.status_code, 503, op)
+            self.assertEqual(self.sent, [])
+
+            for allowed_url in ("https://modernbert.lan:7998", "http://127.0.0.1:7998"):
+                with mock.patch.object(pipeline, "MODERNBERT_URL", allowed_url):
+                    self.assertEqual(self._put().status_code, 200, allowed_url)
+            self.assertEqual([req.headers["authorization"] for req in self.sent], ["Bearer s3cret"] * 2)
 
 
 if __name__ == "__main__":

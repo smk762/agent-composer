@@ -49,18 +49,6 @@
    "count": 1
   },
   {
-   "rule": "credential-plain-http",
-   "path": "rag-chat/app/routers/pipeline.py",
-   "text": "return {\"Authorization\": f\"Bearer {ARGUS_ADMIN_TOKEN}\"}",
-   "count": 1
-  },
-  {
-   "rule": "credential-plain-http",
-   "path": "rag-chat/app/routers/runtime.py",
-   "text": "return {\"Authorization\": f\"Bearer {ARGUS_ADMIN_TOKEN}\"}",
-   "count": 1
-  },
-  {
    "rule": "dockerfile-user-copy",
    "path": "scripts/tests/test_dockerfile_user.py",
    "text": "self.assertRegex(text, rf\"useradd --uid {UID} \")",
