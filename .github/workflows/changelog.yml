@@ -1,0 +1,25 @@
+name: Changelog
+
+# CLAUDE.md "Changelog and releases": a PR that changes what someone running the stack sees adds a line under
+# [Unreleased]. Logic lives in scripts/check_changelog.py (scripts/tests/test_check_changelog.py).
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]  # the label re-runs it
+
+permissions:
+  contents: read
+
+jobs:
+  entry:
+    name: CHANGELOG line for operator-facing changes
+    if: "!contains(github.event.pull_request.labels.*.name, 'no-changelog')"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - name: Check the PR's changed files
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/check_changelog.py --base "$BASE_SHA"

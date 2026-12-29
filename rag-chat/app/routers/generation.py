@@ -47,11 +47,6 @@ def _asset_out(a: MediaAsset) -> MediaAssetOut:
     )
 
 
-async def _read_upload(upload: UploadFile, field: str, max_bytes: Optional[int] = None) -> bytes:
-    """The upload's bytes, read in chunks: past ``max_bytes`` it is a 413 without reading the rest."""
-    return await read_upload(upload, field, GENERATION_UPLOAD_MAX_BYTES if max_bytes is None else max_bytes)
-
-
 async def _store_results(db: AsyncSession, gen: Generation, result, *, user_id: str, media_type: str,
                          record_result: bool = True) -> list:
     """Save the provider's media and mark ``gen`` completed.
@@ -353,8 +348,8 @@ async def edit_image(
     db: AsyncSession = Depends(get_db),
 ):
     """Edit an image (inpainting / search-and-replace)."""
-    image_bytes = await _read_upload(image, "image")
-    mask_bytes = await _read_upload(mask, "mask") if mask else None
+    image_bytes = await read_upload(image, "image", GENERATION_UPLOAD_MAX_BYTES)
+    mask_bytes = await read_upload(mask, "mask", GENERATION_UPLOAD_MAX_BYTES) if mask else None
 
     gen = Generation(
         user_id=auth.user_id,
@@ -404,7 +399,7 @@ async def generate_video(
     db: AsyncSession = Depends(get_db),
 ):
     """Generate a video from a text prompt (optionally with a first-frame image)."""
-    image_bytes = await _read_upload(image, "image") if image else None
+    image_bytes = await read_upload(image, "image", GENERATION_UPLOAD_MAX_BYTES) if image else None
 
     gen = Generation(
         user_id=auth.user_id,

@@ -445,6 +445,12 @@ def _may_fetch_audio(url: str, engine_url: str) -> bool:
     return (host, port) in allowed or (host, None) in allowed
 
 
+def _media_type(content_type: str) -> str:
+    """The bare type of a Content-Type, lower case and ASCII: httpx refuses to build a header from anything else, and
+    the parameters are the engine's words."""
+    return content_type.split(";", 1)[0].strip().lower().encode("ascii", "ignore").decode("ascii")
+
+
 async def _fetch_audio(url: str, engine_url: str) -> httpx.Response:
     """GET a clip from the URL the engine at ``engine_url`` answered with. That URL is the engine's word, not config,
     and the clip ends up in a public bucket, so only an origin ``_may_fetch_audio`` knows is fetched. The fetch is also
@@ -463,7 +469,7 @@ async def _fetch_audio(url: str, engine_url: str) -> httpx.Response:
                 r.raise_for_status()
                 data = await _read_capped(r, VOICE_AUDIO_MAX_BYTES)
                 # `data` is decoded: upstream's Content-Encoding and Content-Length describe the wire body, not this one.
-                headers = {"content-type": r.headers.get("content-type", "")}
+                headers = {"content-type": _media_type(r.headers.get("content-type", ""))}
                 return httpx.Response(r.status_code, headers=headers, content=data, request=r.request)
 
     try:
@@ -481,6 +487,8 @@ _AUDIO_TYPES = {
 _AUDIO_TYPE_ALIASES = {
     "audio/x-wav": "audio/wav", "audio/wave": "audio/wav", "audio/vnd.wave": "audio/wav",
     "audio/mp3": "audio/mpeg", "audio/x-flac": "audio/flac", "audio/x-m4a": "audio/mp4",
+    "audio/x-aac": "audio/aac",
+    "audio/opus": "audio/ogg",  # what speech servers call an Ogg file holding Opus
 }
 
 
@@ -493,8 +501,8 @@ async def _rehost_audio_url(audio_url: Optional[str], engine_url: str) -> Option
     the clip is downloaded and re-uploaded to the voice bucket under the same
     ``generated/voice/`` prefix the XTTS sidecar uses, and the S3_PUBLIC_URL is
     returned. ``engine_url`` is the engine that answered with the clip.
-    Best-effort: any failure (a host rag-chat may not fetch from is one) falls
-    back to the original URL so synthesis never breaks on a re-host hiccup.
+    Best-effort: any failure (a host rag-chat may not fetch from is one) or an
+    audio type outside ``_AUDIO_TYPES`` falls back to the original URL so synthesis never breaks on a re-host hiccup.
     """
     if not VOICE_S3_REHOST or not audio_url:
         return audio_url
@@ -504,9 +512,12 @@ async def _rehost_audio_url(audio_url: Optional[str], engine_url: str) -> Option
         r = await _fetch_audio(audio_url, engine_url)
         data = r.content
         # The type alone, from the allowlist: never a page or script, nor the engine's parameters.
-        content_type = r.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+        content_type = _media_type(r.headers.get("content-type", ""))
         content_type = _AUDIO_TYPE_ALIASES.get(content_type, content_type)
         if content_type not in _AUDIO_TYPES:
+            if content_type.startswith("audio/"):  # some other format: calling it WAV would break playback
+                log.warning("voice: not re-hosting %s: unlisted audio type %r", audio_url, content_type)
+                return audio_url
             content_type = "audio/wav"
         key = f"generated/voice/{uuid.uuid4().hex}.{_AUDIO_TYPES[content_type]}"
         await asyncio.to_thread(

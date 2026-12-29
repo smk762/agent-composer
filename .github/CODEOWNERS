@@ -7,5 +7,8 @@
 /CLAUDE.md @smk762
 /.cursor/rules/ @smk762
 /.cursor/rules/agent-coding-packs.mdc @smk762
+# The branch rules and changelog checks are these scripts.
+/scripts/check_branch_rules.py @smk762
+/scripts/check_changelog.py @smk762
 # The release refuses a tag this script rejects.
 /scripts/release_notes.py @smk762

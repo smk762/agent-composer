@@ -486,12 +486,21 @@ class AudioFetchTests(unittest.TestCase):
             ("audio/mpeg", "audio/mpeg", "mp3"),
             ("Audio/OGG; codecs=opus", "audio/ogg", "ogg"),
             ("audio/x-wav", "audio/wav", "wav"),
-            ("audio/x-made-up", "audio/wav", "wav"),
+            ("audio/x-aac", "audio/aac", "aac"),
+            ("audio/opus", "audio/ogg", "ogg"),
+            ("audio/mpeg; name=\"été\"".encode(), "audio/mpeg", "mp3"),  # #278: a UnicodeEncodeError
+            ("application/octet-stream", "audio/wav", "wav"),
         ):
             with self.subTest(sent_as=sent_as):
                 _, sent = self._synthesise(f"{BASE}/media/a", content_type=sent_as)
                 self.assertEqual(sent[-1], "published as " + published)
                 self.assertTrue(self.keys[-1].endswith("." + ext), self.keys)
+
+    def test_an_unlisted_audio_type_keeps_the_engine_url(self) -> None:
+        # #278: it was published as audio/wav with a .wav key, which no player can decode.
+        r, sent = self._synthesise(f"{BASE}/media/a", content_type="audio/x-made-up")
+        self.assertEqual(r.json()["audio_url"], f"{BASE}/media/a")
+        self.assertFalse([s for s in sent if s.startswith("published")], sent)
 
 
 class EightBitSilenceTests(unittest.TestCase):

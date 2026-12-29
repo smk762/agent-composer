@@ -10,6 +10,7 @@ from datetime import timezone
 from typing import Optional
 from urllib.parse import urlsplit
 
+from argus_cortex import settings
 from argus_cortex.settings import get_int
 
 _RAW_LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO")
@@ -58,7 +59,7 @@ def _model_list(env: str) -> list[str]:
 # Only a lease can place a call on another node: without the broker they are ignored.
 OLLAMA_REMOTE_MODELS = (
     _model_list("OLLAMA_REMOTE_MODELS")
-    if os.getenv("ARGUS_GPU_COORDINATOR", "none").strip().lower() == "broker" else [])
+    if settings.get("ARGUS_GPU_COORDINATOR", "none").lower() == "broker" else [])
 # Models told not to think. A reasoning model can otherwise spend the whole token budget
 # before its answer. Named, not global: Ollama refuses `think: true` for models that can't,
 # and other models keep their own default.

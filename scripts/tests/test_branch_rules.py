@@ -86,6 +86,17 @@ class MainTreeTests(_Base):
         self._release()
         self.assertEqual(self._main_tree()[0], 1)
 
+    def test_a_commit_on_main_and_its_revert_fail(self) -> None:
+        # #259: the trees match again, so comparing them alone passed it.
+        self._commit("b.txt")
+        self._release()
+        self._commit("hotfix.txt", branch="main")
+        self._git("revert", "--no-edit", "HEAD")
+        code, err = self._main_tree()
+        self.assertEqual(code, 1)
+        self.assertIn("hotfix.txt", err)
+        self.assertNotIn("release", err.splitlines()[1])
+
     def test_a_ref_that_does_not_resolve_is_an_error_not_a_pass(self) -> None:
         for ref in ("nope", "--output=x"):
             with self.subTest(ref=ref):
@@ -99,6 +110,16 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn(command, text)
         self.assertRegex(text, r"(?m)^permissions:\n  contents: read\n")
         self.assertNotIn("write", text)
+
+    def test_main_tree_runs_on_pushes_only(self) -> None:
+        # #259: on PRs, one commit on main turned every PR red, the one fixing it included.
+        text = (REPO / ".github" / "workflows" / "branch-rules.yml").read_text(encoding="utf-8")
+        job = text[text.index("\n  main-tree:\n"):]
+        self.assertRegex(job, r"(?m)^    if: github\.event_name == 'push'$")
+
+    def test_the_checker_needs_owner_review(self) -> None:
+        owners = (REPO / ".github" / "CODEOWNERS").read_text(encoding="utf-8")
+        self.assertRegex(owners, r"(?m)^/scripts/check_branch_rules\.py @")
 
     def test_the_workflow_checks_out_the_trusted_branch_for_the_checker(self) -> None:
         # pack-agent-composer-7a2ffac5d7: checking out the PR head lets a PR edit scripts/check_branch_rules.py to pass.

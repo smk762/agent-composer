@@ -2,7 +2,6 @@
 label CRUD, /classify and /embed endpoints backed by the lazily loaded ModelManager.
 """
 
-import hmac
 import logging
 import os
 import time
@@ -11,7 +10,10 @@ from typing import Optional
 
 import torch
 import uvicorn
-from fastapi import Depends, FastAPI, Header, HTTPException
+from argus_cortex import settings
+from argus_cortex.auth import bearer
+from argus_cortex.server import env_flag
+from fastapi import Depends, FastAPI, HTTPException
 
 from .classifier import Classifier
 from .model import ModelManager, ModelState, ModelUnavailableError
@@ -25,16 +27,11 @@ manager = ModelManager()
 classifier = Classifier(manager)
 
 
-def _env_flag(name: str, default: str = "0") -> bool:
-    """Boolean env var: 1/true/yes/on (any case) is on; anything else is off."""
-    return os.environ.get(name, default).strip().lower() in {"1", "true", "yes", "on"}
-
-
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    if not os.environ.get("ARGUS_ADMIN_TOKEN", "").strip():
+    if not settings.get("ARGUS_ADMIN_TOKEN"):
         logger.warning("ARGUS_ADMIN_TOKEN is unset: /admin/*, /model/{load,evict,unload} and PUT /labels answer 503")
-    if _env_flag("MODERNBERT_PRELOAD"):
+    if env_flag("MODERNBERT_PRELOAD"):
         try:
             async with manager.use():
                 await classifier._embed_labels()
@@ -48,15 +45,9 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="ModernBERT Classifier", lifespan=lifespan)
 
 
-def _require_admin(authorization: Optional[str] = Header(default=None)) -> None:
-    """``Authorization: Bearer <ARGUS_ADMIN_TOKEN>`` on /admin/*, /model/{load,evict,unload}, and
-    PUT /labels (rag-chat's pipeline proxy sends it). Fails closed: with no token set they answer
-    503, with no opt-out (suite rule admin-fail-open); local dev sets a token."""
-    token = os.environ.get("ARGUS_ADMIN_TOKEN", "").strip()
-    if not token:
-        raise HTTPException(status_code=503, detail="ARGUS_ADMIN_TOKEN is unset; admin routes are disabled")
-    if not hmac.compare_digest((authorization or "").encode(), f"Bearer {token}".encode()):
-        raise HTTPException(status_code=401, detail="admin token required")
+# On /admin/*, /model/{load,evict,unload} and PUT /labels (rag-chat's pipeline proxy sends the token). Fails closed:
+# with no token set they answer 503, with no opt-out (suite rule admin-fail-open); local dev sets a token.
+_require_admin = bearer("ARGUS_ADMIN_TOKEN")
 
 
 def _resident_gpu() -> dict:

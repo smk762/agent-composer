@@ -7,7 +7,6 @@ memory. Exposes /health plus /admin/status, /admin/wake and /admin/evict.
 """
 
 import asyncio
-import hmac
 import logging
 import os
 import shlex
@@ -19,7 +18,9 @@ from typing import AsyncIterator, Dict, List, Optional
 
 import aiohttp
 import uvicorn
-from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
+from argus_cortex import settings
+from argus_cortex.auth import bearer
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from yarl import URL
 
@@ -44,7 +45,10 @@ MODEL_IDS = [
 ]
 ENGINE = os.getenv("INFINITY_ENGINE", "torch")
 DEVICE = os.getenv("INFINITY_DEVICE", "cuda")
-EXTRA_ARGS = shlex.split(os.getenv("INFINITY_EXTRA_ARGS", ""))
+try:
+    EXTRA_ARGS = shlex.split(os.getenv("INFINITY_EXTRA_ARGS", ""))
+except ValueError as exc:  # shlex says only "No closing quotation"
+    raise ValueError(f"INFINITY_EXTRA_ARGS can't be split like a shell command line: {exc}") from None
 CHILD_CMD = os.getenv("INFINITY_CHILD_CMD", "").strip()
 
 # An IPv6 literal (INFINITY_CHILD_HOST=::1) needs brackets in a URL.
@@ -200,7 +204,7 @@ def _start_reaper() -> None:
 
 @app.on_event("startup")
 async def startup() -> None:
-    if not os.environ.get("ARGUS_ADMIN_TOKEN", "").strip():
+    if not settings.get("ARGUS_ADMIN_TOKEN"):
         logger.warning("ARGUS_ADMIN_TOKEN is unset: admin POSTs answer 503")
     if os.getenv("INFINITY_PRELOAD", "1") == "1":
         await _ensure_started()
@@ -219,14 +223,8 @@ async def shutdown() -> None:
         await _stop_locked()
 
 
-def _require_admin(authorization: Optional[str] = Header(default=None)) -> None:
-    """``Authorization: Bearer <ARGUS_ADMIN_TOKEN>`` on admin POSTs. Fails closed: with no
-    token set they answer 503, and there is no opt-out (set a token for local dev too)."""
-    token = os.environ.get("ARGUS_ADMIN_TOKEN", "").strip()
-    if not token:
-        raise HTTPException(503, detail="ARGUS_ADMIN_TOKEN is unset; admin routes are disabled")
-    if not hmac.compare_digest((authorization or "").encode(), f"Bearer {token}".encode()):
-        raise HTTPException(401, detail="admin token required")
+# On admin POSTs. Fails closed: with no token set they answer 503, and there is no opt-out (set a token for local dev too).
+_require_admin = bearer("ARGUS_ADMIN_TOKEN")
 
 
 def _running() -> bool:

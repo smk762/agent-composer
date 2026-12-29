@@ -75,6 +75,9 @@ class SectionTests(unittest.TestCase):
             "1. item:\n\n    ```\n    a\n    b\n    ```\n2. next",
             "- outer\n  - inner:\n    ```sh\n    a\n    b\n    ```\n- next",
             "- ```\n  a\n  b\n  ```\n- next",
+            "Run:\n\n\ta = 1\n\tb = 2\n\nafter",
+            "Run:\n\n  \ta\n  \tb",
+            "- item:\n\n\t\ta\n\t\tb\n- next",
         ):
             with self.subTest(kept=kept):
                 self.assertEqual(release_notes.unwrap(kept), kept)
@@ -82,6 +85,8 @@ class SectionTests(unittest.TestCase):
     def test_indented_text_that_is_not_code_is_still_joined(self) -> None:
         for wrapped, joined in (
             ("A line\n    and its rest", "A line and its rest"),
+            ("A line\n\tand its rest", "A line and its rest"),
+            ("- one\n\n\tsecond paragraph\n\tgoes on", "- one\n\n\tsecond paragraph goes on"),
             ("- one\n\n  second paragraph\n  goes on", "- one\n\n  second paragraph goes on"),
             ("- one\n  - two\n\n    second paragraph\n    goes on", "- one\n  - two\n\n    second paragraph goes on"),
             ("- ```\n  a\n  ```\n  after\n  it", "- ```\n  a\n  ```\n  after it"),

@@ -48,13 +48,15 @@ import threading
 from typing import AsyncIterator, Optional
 from urllib.parse import urlsplit
 
+from argus_cortex import settings
+
 log = logging.getLogger("gpu-lease")
 
 PRIORITIES = ("realtime", "interactive", "batch", "background")
 LEASE_RETRY_AFTER_S = 30
 
 OLLAMA_URL = os.getenv("OLLAMA_URL", "http://ollama:11434").rstrip("/")
-HOME_NODE = os.getenv("ARGUS_GPU_HOME_NODE", "").strip()
+HOME_NODE = settings.get("ARGUS_GPU_HOME_NODE", "")
 DEFAULT_VRAM_MB = 6000
 
 
@@ -163,7 +165,7 @@ def _effective_priority(call_site: str) -> str:
 def _lease_timeout() -> float | None:
     """``ARGUS_GPU_LEASE_TIMEOUT_S``: unset means cortex's default; anything but a finite
     positive number is a configuration error (``nan`` would never time out)."""
-    raw = os.getenv("ARGUS_GPU_LEASE_TIMEOUT_S", "").strip()
+    raw = settings.get("ARGUS_GPU_LEASE_TIMEOUT_S")
     if not raw:
         return None
     try:
@@ -180,7 +182,10 @@ _coordinator_lock = threading.Lock()
 
 
 def coordinator():
-    """The process's coordinator, built once from the environment (``none`` when unset)."""
+    """The process's coordinator, built once from the environment, else the Argus suite file (``none`` when unset).
+
+    Not ``argus_cortex.gpu.coordinator_from_env``: a broker URL alone would turn leases on there, and its fallback is
+    ``lease``."""
     global _coordinator
     if _coordinator is not None:
         return _coordinator
@@ -190,13 +195,13 @@ def coordinator():
         from argus_cortex.gpu import build_coordinator
 
         built = build_coordinator(
-            os.getenv("ARGUS_GPU_COORDINATOR", "none"),
+            settings.get("ARGUS_GPU_COORDINATOR", "none"),
             timeout_s=_lease_timeout(),
-            broker_url=os.getenv("ARGUS_GPU_BROKER_URL", "").strip() or None,
-            broker_token=os.getenv("ARGUS_GPU_BROKER_TOKEN", "").strip() or None,
-            tenant=os.getenv("ARGUS_GPU_TENANT", "").strip() or None,
-            manifest_path=os.getenv("ARGUS_GPU_TENANT_MANIFEST", "").strip() or None,
-            fallback=os.getenv("ARGUS_GPU_BROKER_FALLBACK", "none"),
+            broker_url=settings.get("ARGUS_GPU_BROKER_URL"),
+            broker_token=settings.get("ARGUS_GPU_BROKER_TOKEN"),
+            tenant=settings.get("ARGUS_GPU_TENANT"),
+            manifest_path=settings.get("ARGUS_GPU_TENANT_MANIFEST"),
+            fallback=settings.get("ARGUS_GPU_BROKER_FALLBACK", "none"),
         )
         if built.name == "broker" and PINNED_MODELS and not HOME_NODE:
             log.warning("ARGUS_GPU_HOME_NODE is unset: pinned models %s may be placed on any node",
