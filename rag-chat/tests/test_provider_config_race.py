@@ -91,14 +91,21 @@ class UniqueMigrationTests(unittest.TestCase):
 
     def test_dedup_keeps_real_timestamp_over_null_and_uses_nulls_last(self) -> None:
         # pack-agent-composer-55319f4833: PostgreSQL sorts NULLs FIRST on DESC unless NULLS LAST is explicit.
+        # SQLite's default is the opposite, so PostgreSQL's is written into every DESC that doesn't say.
         path = Path(__file__).resolve().parents[1] / "alembic" / "versions" / "0006_provider_config_unique.py"
         spec = importlib.util.spec_from_file_location("migration_0006_nulls", path)
         migration = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(migration)
         insert = sa.text("INSERT INTO provider_configs VALUES (:id, :user, :name, :updated)")
         executed_sql: list[str] = []
+
+        def as_postgresql(_conn, _cursor, statement, parameters, _context, _executemany):
+            statement = re.sub(r"\bDESC\b(?!\s+NULLS\b)", "DESC NULLS FIRST", statement, flags=re.I)
+            executed_sql.append(statement)
+            return statement, parameters
+
         engine = sa.create_engine("sqlite://")
-        sa.event.listen(engine, "before_cursor_execute", lambda _c, _cur, stmt, *_a: executed_sql.append(stmt))
+        sa.event.listen(engine, "before_cursor_execute", as_postgresql, retval=True)
         with engine.connect() as conn:
             conn.execute(sa.text(
                 "CREATE TABLE provider_configs (id TEXT PRIMARY KEY, user_id TEXT, provider_name TEXT, updated_at TEXT)"
@@ -112,7 +119,7 @@ class UniqueMigrationTests(unittest.TestCase):
                 migration.upgrade()
             kept = conn.execute(sa.text("SELECT id FROM provider_configs")).scalars().all()
             self.assertEqual(kept, ["a-real"])
-        delete_sql = [s for s in executed_sql if "DELETE FROM provider_configs" in s]
+        delete_sql = [s for s in executed_sql if re.search(r"\bDELETE\b.*\bprovider_configs\b", s, re.I | re.S)]
         self.assertEqual(len(delete_sql), 1)
         self.assertRegex(delete_sql[0], re.compile(r"ORDER\s+BY\s+updated_at\s+DESC\s+NULLS\s+LAST\b", re.I))
 
