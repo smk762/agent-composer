@@ -169,6 +169,19 @@ class ReplicateFixTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     asyncio.run(self.provider.generate_video("a cat"))
 
+    def test_an_iso_media_output_is_a_video_only_under_a_video_brand(self):
+        _Client.status = "succeeded"
+        for brand in (b"isom", b"iso6", b"mp42", b"avc1", b"dash", b"M4V ", b"3gp5", b"3g2a"):
+            with self.subTest(brand=brand):
+                _Client.content = b"\0\0\0\x14ftyp" + brand
+                self.assertEqual(asyncio.run(self.provider.generate_video("a cat")).media[0].mime_type, "video/mp4")
+        # HEIF stills and sequences, audio, Canon raw, and a brand nobody listed
+        for brand in (b"heim", b"heis", b"hevc", b"hevx", b"M4A ", b"M4B ", b"crx ", b"zzzz", b""):
+            with self.subTest(brand=brand):
+                _Client.content = b"\0\0\0\x14ftyp" + brand
+                with self.assertRaises(RuntimeError):
+                    asyncio.run(self.provider.generate_video("a cat"))
+
     def test_the_files_of_a_prediction_are_bounded(self):
         _Client.status, url = "succeeded", "https://replicate.delivery/a.png"
         for generate, _Client.content in ((self.provider.generate_image, PNG), (self.provider.generate_video, MP4)):

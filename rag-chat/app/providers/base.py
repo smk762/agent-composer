@@ -43,15 +43,21 @@ def image_type(data: bytes) -> Optional[tuple[str, str]]:
     return None
 
 
+# ISO base media brands that are video. An allow-list: HEIF stills, M4A/M4B audio, Canon raw and the like share the
+# container under brands of their own, so an unlisted one is not taken for MP4.
+_MP4_BRANDS = frozenset((b"isom", b"iso2", b"iso3", b"iso4", b"iso5", b"iso6", b"iso7", b"iso8", b"iso9",
+                         b"mp41", b"mp42", b"avc1", b"av01", b"dash", b"mmp4", b"MSNV", b"M4V ", b"M4VH", b"M4VP"))
+
+
 def video_type(data: bytes) -> Optional[tuple[str, str]]:
     """(MIME type, extension) of a video (or animated GIF), from its magic number; None for anything else."""
-    if data[4:8] == b"ftyp":  # ISO base media: the brand says whether it is QuickTime, a still image or MP4
+    if data[4:8] == b"ftyp":  # ISO base media: the brand says whether it is QuickTime, MP4 or something else
         brand = data[8:12]
         if brand == b"qt  ":
             return "video/quicktime", "mov"
-        if brand in (b"avif", b"avis", b"heic", b"heix", b"mif1", b"msf1"):
-            return None
-        return "video/mp4", "mp4"
+        if brand in _MP4_BRANDS or brand[:3] in (b"3gp", b"3g2"):
+            return "video/mp4", "mp4"
+        return None
     if data.startswith(b"\x1a\x45\xdf\xa3") and b"webm" in data[:64]:  # EBML; plain Matroska doesn't play
         return "video/webm", "webm"
     if data.startswith((b"GIF87a", b"GIF89a")):
