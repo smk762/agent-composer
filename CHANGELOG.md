@@ -71,6 +71,8 @@ release's section is what its GitHub Release shows, so write for the person who 
 
 ### Fixed
 
+- Streaming TTS fallback (`/api/voice/synthesise/stream`) now moves to the next engine if re-hosting the first chunk's
+  audio fails as unreachable, instead of retrying the failed engine.
 - Sidecar admin calls (`/api/runtime/*`, `/api/pipeline/*`) now refuse to send `ARGUS_ADMIN_TOKEN` over plain
   `http://` unless the host is loopback or listed in `ARGUS_PLAIN_HTTP_KEY_HOSTS` (Compose adds `modernbert,infinity`
   to `rag-chat`'s default).
