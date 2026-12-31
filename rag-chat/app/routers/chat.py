@@ -447,7 +447,19 @@ async def _store_new_conversation(db: AsyncSession, conv: Conversation) -> None:
     if conv.id is None:
         db.add(conv)
         await db.commit()
-        await db.refresh(conv)
+
+
+async def _store_new_conversation_detached(conv: Conversation) -> None:
+    """``_store_new_conversation`` on a session of its own.
+
+    FastAPI closes the request's ``get_db`` session as soon as ``chat`` returns
+    ``StreamingResponse``, before ``stream_gen`` starts. Reusing that closed session would
+    reopen it outside any context manager and keep a pooled DB connection checked out across
+    the whole stream.
+    """
+    if conv.id is None:
+        async with SessionLocal() as db:
+            await _store_new_conversation(db, conv)
 
 
 def _conv_out(c: Conversation) -> ConversationOut:
@@ -609,7 +621,7 @@ async def chat(
                             continue
                         model = cand
                         conv.model = model  # the model that answers, so follow-ups don't re-probe a missing one
-                        await _store_new_conversation(db, conv)
+                        await _store_new_conversation_detached(conv)
                         reply = _stream_reply(base_url, {**payload, "model": model, **ollama_think(model)}, model)
                         try:
                             async for event in reply:
