@@ -199,6 +199,30 @@ class NoLeakTests(_Base):
         events = self._stream_events(lambda req: httpx.Response(200, text="not json"))
         self.assertEqual(events, [{"error": "TTS engine error", "chunk_index": 0}])
 
+    def test_stream_falls_back_when_rehost_unreachable(self) -> None:
+        # pack-agent-composer-027f05b148: resolved must not be pinned before _rehost_audio_url succeeds.
+        seen_hosts: list[str] = []
+
+        def handler(req):
+            seen_hosts.append(req.url.host)
+            if req.url.host == "tts-internal-host":
+                return httpx.Response(200, json={"audio_url": f"{BASE}/a.wav"})
+            return httpx.Response(200, json={"audio_url": f"{ALT}/b.wav"})
+
+        async def fake_rehost(audio_url, base_url):
+            if "tts-internal-host" in base_url:
+                raise httpx.ConnectError("rehost down")
+            return f"https://media.example/{audio_url.rsplit('/', 1)[-1]}"
+
+        self._route(handler)
+        with patch.object(voice, "tts_engine_chain", lambda e: [("tts", BASE), ("alt", ALT)]), \
+                patch.object(voice, "_rehost_audio_url", fake_rehost):
+            r = self.client.post("/api/voice/synthesise/stream", json={"text": "One. Two."})
+        events = [json.loads(line[6:]) for line in r.text.splitlines() if line.startswith("data: {")]
+        self.assertEqual(seen_hosts, ["tts-internal-host", "fallback-host", "fallback-host"])
+        self.assertEqual([e["engine"] for e in events], ["alt", "alt"])
+        self.assertEqual([e["audio_url"] for e in events], ["https://media.example/b.wav"] * 2)
+
 
 class PcmCleanupTests(_Base):
     def test_cleanup_attached_as_background_task(self) -> None:
