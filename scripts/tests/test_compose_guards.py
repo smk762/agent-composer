@@ -28,17 +28,30 @@ def _code(compose: str) -> str:
     if re.search(r"(?m)[:-]\s+[|>][-+0-9]*\s*(#.*)?$", compose):
         raise AssertionError("a block scalar (| or >) hides text from these guards: write a quoted string")
     lines = []
+    quote = ""
     for line in compose.splitlines():
-        quote = ""
-        for i, char in enumerate(line):
+        i = 0
+        while i < len(line):
+            char = line[i]
             before = line[i - 1] if i else " "
-            if quote:
-                quote = "" if char == quote and before != "\\" else quote
+            if quote == "'":
+                if char == "'":
+                    if i + 1 < len(line) and line[i + 1] == "'":
+                        i += 2
+                        continue
+                    quote = ""
+            elif quote == '"':
+                if char == "\\":
+                    i += 2
+                    continue
+                if char == '"':
+                    quote = ""
             elif char in "\"'" and before in " \t[{,":  # elsewhere a quote is an ordinary character
                 quote = char
             elif char == "#" and before in " \t":
                 line = line[:i]
                 break
+            i += 1
         lines.append(line.rstrip())
     return "\n".join(lines) + "\n"
 
@@ -258,6 +271,24 @@ class OllamaPortGuardTests(unittest.TestCase):
         noted = COMPOSE.replace("    ports:\n", "    ports:  # 11434 stays on loopback\n      # ports: [11434]\n\n")
         self.assertNotEqual(noted, COMPOSE)
         self.assertEqual(_port_entries(noted), _port_entries(COMPOSE))
+
+    def test_multiline_quoted_string_keeps_hash_content(self) -> None:
+        # pack-agent-composer-440b3a0374: quote state must persist across lines so continuation lines
+        # inside a quoted scalar are not stripped as comments.
+        for q in ('"', "'"):
+            with self.subTest(quote=q):
+                sample = f"    env:\n      - {q}X=first line\n      # ports: [11434]\n      still {q}  # real comment\n"
+                out = _code(sample)
+                self.assertIn("# ports: [11434]", out)
+                self.assertNotIn("# real comment", out)
+
+    def test_yaml_quote_escaping_for_doubled_single_and_escaped_backslash(self) -> None:
+        # pack-agent-composer-fb6a5bd0d0: YAML single quotes escape '' (never \), and double quotes
+        # escape pairs of backslashes so a trailing \\ closes the string.
+        self.assertEqual(_code("      - 'it''s # value'  # comment\n"), "      - 'it''s # value'\n")
+        self.assertEqual(_code("      - 'foo\\'  # comment\n"), "      - 'foo\\'\n")
+        self.assertEqual(_code('      - "foo\\\\"  # comment\n'), '      - "foo\\\\"\n')
+        self.assertEqual(_code('      - "foo\\" # inside"  # comment\n'), '      - "foo\\" # inside"\n')
 
 
 class TunnelTokenGuardTests(unittest.TestCase):
