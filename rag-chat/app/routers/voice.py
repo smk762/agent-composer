@@ -885,10 +885,10 @@ async def synthesise_stream(
                                 f"{url}/synthesise", json=payload, headers=_caller_auth(url, payload)
                             )
                             r.raise_for_status()
-                        resolved = (name, base, url, extra)
                         data = r.json()
                         if data.get("audio_url"):
                             data["audio_url"] = await _rehost_audio_url(data["audio_url"], url)
+                        resolved = (name, base, url, extra)
                         data["chunk_index"] = i
                         data["text"] = sentence
                         data["engine"] = name
