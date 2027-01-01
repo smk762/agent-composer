@@ -3,15 +3,20 @@ arguments in history. No network, no database (a recording fake session)."""
 
 import asyncio
 import contextlib
+import tempfile
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import httpx
 from fastapi import HTTPException
+from sqlalchemy import select
 from sqlalchemy.dialects import postgresql
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.orm import sessionmaker
 
 from app import streaming
+from app.db import Base
 from app.gpu_lease import OllamaLeaseUnavailable
 from app.models.orm import Conversation, Message
 from app.models.schemas import AuthContext, ChatRequest, Msg, ToolCall, ToolCallFunction
@@ -341,6 +346,58 @@ class NextSeqTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("FOR UPDATE", sqls[0])
         self.assertIn("conversations", sqls[0])
         self.assertIn("max(messages.seq)", sqls[1])
+
+    async def test_sqlite_concurrent_turns_get_distinct_non_interleaved_seqs(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        engine = create_async_engine(f"sqlite+aiosqlite:///{tmp.name}/chat.db")
+        self.addAsyncCleanup(engine.dispose)
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+
+        sessions = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+        async with sessions() as s:
+            s.add(Conversation(id="c1", user_id="u1"))
+            await s.commit()
+
+        first_in_write = asyncio.Event()
+
+        class _SlowFirstFlushSession(AsyncSession):
+            async def flush(self, objects=None):
+                if not first_in_write.is_set():
+                    first_in_write.set()
+                    await asyncio.sleep(0.05)
+                return await super().flush(objects)
+
+        slow_sessions = sessionmaker(engine, class_=_SlowFirstFlushSession, expire_on_commit=False)
+
+        async def save_turn(label: str, wait_first: bool) -> bool:
+            if wait_first:
+                await first_in_write.wait()
+            factory = sessions if wait_first else slow_sessions
+            async with factory() as db:
+                conv = await db.get(Conversation, "c1")
+                return await chat._save_stream_turn(db, conv, f"u-{label}", f"a-{label}", [])
+
+        with patch.object(chat, "CHAT_HISTORY_MAX_MSGS", 0):
+            results = await asyncio.wait_for(
+                asyncio.gather(save_turn("A", wait_first=False), save_turn("B", wait_first=True)),
+                timeout=10,
+            )
+
+        self.assertEqual(results, [True, True])
+        async with sessions() as s:
+            msgs = (
+                await s.execute(
+                    select(Message)
+                    .where(Message.conversation_id == "c1")
+                    .order_by(Message.seq.asc(), Message.id.asc())
+                )
+            ).scalars().all()
+        self.assertEqual([m.seq for m in msgs], [1, 2, 3, 4])
+        # Each turn's user + assistant messages stay paired in order without interleaving.
+        self.assertEqual([(m.role, m.content) for m in msgs[:2]], [("user", "u-A"), ("assistant", "a-A")])
+        self.assertEqual([(m.role, m.content) for m in msgs[2:]], [("user", "u-B"), ("assistant", "a-B")])
 
 
 class ToolArgumentsTests(unittest.TestCase):
