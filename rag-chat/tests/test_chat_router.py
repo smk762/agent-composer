@@ -369,5 +369,79 @@ class HealthTests(unittest.TestCase):
         self.assertNotIn("auth", body)
 
 
+class NonStreamingDeletedConversationTests(unittest.IsolatedAsyncioTestCase):
+    # pack-agent-composer-4a165a5993: deleting a conversation while a non-streamed reply
+    # is generating must not raise StaleDataError (500) or discard the generated answer.
+
+    async def _run_deleted_during_generation(self, initial_model: str, reply_model: str) -> None:
+        from sqlalchemy import delete, select
+        from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+        from app.models.orm import Base
+
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        self.addAsyncCleanup(engine.dispose)
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+
+        async with maker() as setup_db:
+            conv = Conversation(id="conv-del", user_id=AUTH.user_id, model=initial_model)
+            setup_db.add(conv)
+            await setup_db.commit()
+
+        @contextlib.asynccontextmanager
+        async def fake_lease(*a, **kw):
+            # Concurrent DELETE /conversations/{id} commits while Ollama is generating.
+            async with maker() as other_db:
+                await other_db.execute(delete(Conversation).where(Conversation.id == "conv-del"))
+                await other_db.commit()
+            yield "http://ollama.test"
+
+        async def resolve(m):
+            return reply_model
+
+        async def no_ctx(msgs):
+            return None
+
+        def fake_client(*args, **kwargs):
+            kwargs["transport"] = httpx.MockTransport(lambda req: httpx.Response(200, json={
+                "message": {"role": "assistant", "content": "generated answer"},
+                "prompt_eval_count": 3,
+                "eval_count": 5,
+            }))
+            return real_async_client(*args, **kwargs)
+
+        req = ChatRequest(
+            messages=[Msg(role="user", content="hello")],
+            model=reply_model,
+            stream=False,
+            conversation_id="conv-del",
+        )
+        with (
+            patch.object(chat, "ollama_lease", fake_lease),
+            patch.object(chat, "_resolve_model", resolve),
+            patch.object(chat, "rag_context_for", no_ctx),
+            patch("httpx.AsyncClient", fake_client),
+            patch.object(chat, "CHAT_HISTORY_MAX_MSGS", 0),
+        ):
+            async with maker() as req_db:
+                resp = await chat.chat(req, AUTH, req_db)
+
+        self.assertEqual(resp.choices[0].message.content, "generated answer")
+        self.assertIsNone(resp.conversation_id)
+
+        async with maker() as check_db:
+            convs = (await check_db.execute(select(Conversation))).scalars().all()
+            msgs = (await check_db.execute(select(Message))).scalars().all()
+            self.assertEqual(convs, [])
+            self.assertEqual(msgs, [])
+
+    async def test_deleted_conversation_same_model_returns_answer(self) -> None:
+        await self._run_deleted_during_generation("m", "m")
+
+    async def test_deleted_conversation_changed_model_returns_answer(self) -> None:
+        await self._run_deleted_during_generation("old-m", "new-m")
+
+
 if __name__ == "__main__":
     unittest.main()
