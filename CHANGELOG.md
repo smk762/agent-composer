@@ -71,6 +71,8 @@ release's section is what its GitHub Release shows, so write for the person who 
 
 ### Fixed
 
+- Deleting a conversation while a non-streamed `/chat` reply is generating no longer returns a 500 or discards the
+  generated answer; the save is dropped and the reply is returned with `conversation_id: null`.
 - Streaming TTS fallback (`/api/voice/synthesise/stream`) now moves to the next engine if re-hosting the first chunk's
   audio fails as unreachable, instead of retrying the failed engine.
 - Sidecar admin calls (`/api/runtime/*`, `/api/pipeline/*`) now refuse to send `ARGUS_ADMIN_TOKEN` over plain
