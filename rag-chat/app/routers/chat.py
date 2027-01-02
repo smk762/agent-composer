@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Optional
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.exc import StaleDataError
 
@@ -318,12 +318,27 @@ async def _conversation_messages(db: AsyncSession, conversation_id: str) -> List
     return res.scalars().all()
 
 
+def _is_sqlite(db: AsyncSession) -> bool:
+    bind = getattr(db, "bind", None)
+    dialect = getattr(bind, "dialect", None)
+    return getattr(dialect, "name", None) == "sqlite"
+
+
 async def _next_seq(db: AsyncSession, conversation_id: str) -> int:
     """The next free ``seq`` in a conversation.
 
-    Locks the conversation row first (``SELECT ... FOR UPDATE``; Postgres holds it until the
-    caller's commit), so two requests on one conversation can't both read the same MAX(seq)."""
-    await db.execute(select(Conversation.id).where(Conversation.id == conversation_id).with_for_update())
+    Locks the conversation row first (``SELECT ... FOR UPDATE`` on Postgres; ``BEGIN IMMEDIATE``
+    on SQLite, which ignores ``FOR UPDATE``), held until the caller's commit, so two requests on
+    one conversation can't both read the same MAX(seq)."""
+    if _is_sqlite(db):
+        with db.no_autoflush:
+            conn = await db.connection()
+            raw = await conn.get_raw_connection()
+            driver_conn = getattr(raw, "driver_connection", None)
+            if not getattr(driver_conn, "in_transaction", False):
+                await db.execute(text("BEGIN IMMEDIATE"))
+    else:
+        await db.execute(select(Conversation.id).where(Conversation.id == conversation_id).with_for_update())
     res = await db.execute(select(func.max(Message.seq)).where(Message.conversation_id == conversation_id))
     mx = res.scalar_one_or_none()
     return int(mx or 0) + 1
@@ -448,7 +463,19 @@ async def _store_new_conversation(db: AsyncSession, conv: Conversation) -> None:
     if conv.id is None:
         db.add(conv)
         await db.commit()
-        await db.refresh(conv)
+
+
+async def _store_new_conversation_detached(conv: Conversation) -> None:
+    """``_store_new_conversation`` on a session of its own.
+
+    FastAPI closes the request's ``get_db`` session as soon as ``chat`` returns
+    ``StreamingResponse``, before ``stream_gen`` starts. Reusing that closed session would
+    reopen it outside any context manager and keep a pooled DB connection checked out across
+    the whole stream.
+    """
+    if conv.id is None:
+        async with SessionLocal() as db:
+            await _store_new_conversation(db, conv)
 
 
 def _conv_out(c: Conversation) -> ConversationOut:
@@ -610,7 +637,7 @@ async def chat(
                             continue
                         model = cand
                         conv.model = model  # the model that answers, so follow-ups don't re-probe a missing one
-                        await _store_new_conversation(db, conv)
+                        await _store_new_conversation_detached(conv)
                         reply = _stream_reply(base_url, {**payload, "model": model, **ollama_think(model)}, model)
                         try:
                             async for event in reply:
