@@ -71,6 +71,8 @@ release's section is what its GitHub Release shows, so write for the person who 
 
 ### Fixed
 
+- Deleting a conversation while a non-streamed `/chat` reply is generating no longer returns a 500 or discards the
+  generated answer; the save is dropped and the reply is returned with `conversation_id: null`.
 - Concurrent chat turns in the same conversation on SQLite no longer assign duplicate sequence numbers or interleave
   messages in history.
 - Starting a new streaming chat conversation (`/chat`) no longer holds a Postgres connection checked out across the

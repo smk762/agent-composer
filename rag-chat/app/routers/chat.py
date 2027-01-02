@@ -19,6 +19,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from sqlalchemy import delete, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.exc import StaleDataError
 
 from app.config import (
     CHAT_HISTORY_MAX_MSGS, CHAT_MODEL, EMBED_MODEL,
@@ -766,8 +767,10 @@ async def chat(
                   elapsed, r.status_code, tried, (r.text or "")[:500])
         raise HTTPException(502, "Chat backend error")
     data = _json_object(r, "/api/chat")  # parsed before storing, so a bad body leaves no conversation
-    conv.model = model  # the candidate that answered, not the (possibly missing) one requested
-    await _store_new_conversation(db, conv)
+    is_new_conv = conv.id is None
+    if is_new_conv:
+        conv.model = model  # the candidate that answered, not the (possibly missing) one requested
+        await _store_new_conversation(db, conv)
 
     prompt_tok = data.get("prompt_eval_count", 0)
     compl_tok = data.get("eval_count", 0)
@@ -790,23 +793,42 @@ async def chat(
                 function=ToolCallFunction(name=func.get("name", ""), arguments=args_str)
             ))
 
-    next_seq = await _next_seq(db, conv.id)
-    db.add_all([
-        Message(conversation_id=conv.id, role="user", content=last_user_msg, seq=next_seq),
-        Message(conversation_id=conv.id, role="assistant", content=content,
-                tool_calls=json.dumps([tc.model_dump() for tc in tool_calls]) if tool_calls else None,
-                seq=next_seq + 1)
-    ])
+    saved_conv_id: Optional[str] = conv.id
+    live: Optional[Conversation] = conv
+    if not is_new_conv:
+        with db.no_autoflush:
+            live_res = await db.execute(
+                select(Conversation).where(Conversation.id == conv.id).with_for_update()
+            )
+            live = live_res.scalar_one_or_none()
+    if live is None:
+        log.info("chat: conversation %s was deleted; dropping non-stream save", conv.id)
+        await db.rollback()
+        saved_conv_id = None
+    else:
+        try:
+            live.model = model
+            next_seq = await _next_seq(db, live.id)
+            db.add_all([
+                Message(conversation_id=live.id, role="user", content=last_user_msg, seq=next_seq),
+                Message(conversation_id=live.id, role="assistant", content=content,
+                        tool_calls=json.dumps([tc.model_dump() for tc in tool_calls]) if tool_calls else None,
+                        seq=next_seq + 1)
+            ])
 
-    if not conv.title:
-        conv.title = _derive_title(last_user_msg)
-    tail_res = await db.execute(
-        select(Message).where(Message.conversation_id == conv.id).order_by(Message.seq.desc()).limit(6)
-    )
-    conv.summary = _derive_summary(list(reversed(tail_res.scalars().all())))
-    conv.updated_at = datetime.now(tz=UTC)
-    await db.commit()
-    await _prune_messages(db, conv.id)
+            if not live.title:
+                live.title = _derive_title(last_user_msg)
+            tail_res = await db.execute(
+                select(Message).where(Message.conversation_id == live.id).order_by(Message.seq.desc()).limit(6)
+            )
+            live.summary = _derive_summary(list(reversed(tail_res.scalars().all())))
+            live.updated_at = datetime.now(tz=UTC)
+            await db.commit()
+            await _prune_messages(db, live.id)
+        except StaleDataError:
+            await db.rollback()  # first: until then, reading conv.id raises PendingRollbackError
+            log.info("chat: conversation %s was deleted; dropping non-stream save", saved_conv_id)
+            saved_conv_id = None
 
     usage = None
     if "prompt_eval_count" in data or "eval_count" in data:
@@ -827,5 +849,5 @@ async def chat(
             finish_reason=finish_reason,
         )],
         usage=usage,
-        conversation_id=conv.id,
+        conversation_id=saved_conv_id,
     )
