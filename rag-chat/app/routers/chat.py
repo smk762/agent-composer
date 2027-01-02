@@ -826,8 +826,8 @@ async def chat(
             await db.commit()
             await _prune_messages(db, live.id)
         except StaleDataError:
-            log.info("chat: conversation %s was deleted; dropping non-stream save", conv.id)
-            await db.rollback()
+            await db.rollback()  # first: until then, reading conv.id raises PendingRollbackError
+            log.info("chat: conversation %s was deleted; dropping non-stream save", saved_conv_id)
             saved_conv_id = None
 
     usage = None

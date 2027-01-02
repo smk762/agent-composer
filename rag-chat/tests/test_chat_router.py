@@ -507,7 +507,9 @@ class NonStreamingDeletedConversationTests(unittest.IsolatedAsyncioTestCase):
     # pack-agent-composer-4a165a5993: deleting a conversation while a non-streamed reply
     # is generating must not raise StaleDataError (500) or discard the generated answer.
 
-    async def _run_deleted_during_generation(self, initial_model: str, reply_model: str) -> None:
+    async def _run_deleted_during_generation(
+        self, initial_model: str, reply_model: str, *, after_live_check: bool = False
+    ) -> None:
         from sqlalchemy import delete, select
         from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
         from app.models.orm import Base
@@ -523,13 +525,25 @@ class NonStreamingDeletedConversationTests(unittest.IsolatedAsyncioTestCase):
             setup_db.add(conv)
             await setup_db.commit()
 
-        @contextlib.asynccontextmanager
-        async def fake_lease(*a, **kw):
-            # Concurrent DELETE /conversations/{id} commits while Ollama is generating.
+        async def delete_conversation() -> None:
             async with maker() as other_db:
                 await other_db.execute(delete(Conversation).where(Conversation.id == "conv-del"))
                 await other_db.commit()
+
+        @contextlib.asynccontextmanager
+        async def fake_lease(*a, **kw):
+            # Concurrent DELETE /conversations/{id} commits while Ollama is generating.
+            if not after_live_check:
+                await delete_conversation()
             yield "http://ollama.test"
+
+        real_next_seq = chat._next_seq
+
+        async def next_seq(db, conversation_id):
+            # SQLite ignores FOR UPDATE, so a delete can still land after the liveness check.
+            if after_live_check:
+                await delete_conversation()
+            return await real_next_seq(db, conversation_id)
 
         async def resolve(m):
             return reply_model
@@ -555,6 +569,7 @@ class NonStreamingDeletedConversationTests(unittest.IsolatedAsyncioTestCase):
             patch.object(chat, "ollama_lease", fake_lease),
             patch.object(chat, "_resolve_model", resolve),
             patch.object(chat, "rag_context_for", no_ctx),
+            patch.object(chat, "_next_seq", next_seq),
             patch("httpx.AsyncClient", fake_client),
             patch.object(chat, "CHAT_HISTORY_MAX_MSGS", 0),
         ):
@@ -575,6 +590,9 @@ class NonStreamingDeletedConversationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_deleted_conversation_changed_model_returns_answer(self) -> None:
         await self._run_deleted_during_generation("old-m", "new-m")
+
+    async def test_conversation_deleted_after_live_check_returns_answer(self) -> None:
+        await self._run_deleted_during_generation("m", "m", after_live_check=True)
 
 
 if __name__ == "__main__":
