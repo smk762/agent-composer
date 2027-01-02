@@ -63,6 +63,12 @@ class FakeDB:
     async def refresh(self, obj):
         pass
 
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        pass
+
     def conversations(self):
         return [o for o in self.added if isinstance(o, Conversation)]
 
@@ -73,6 +79,7 @@ class ModelFallbackTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.streamed: list[tuple[str, str]] = []
         self.chat_calls: list[str] = []
+        self.store_db = FakeDB()
 
         def handler(request: httpx.Request) -> httpx.Response:
             host = f"{request.url.scheme}://{request.url.host}"
@@ -118,6 +125,7 @@ class ModelFallbackTests(unittest.IsolatedAsyncioTestCase):
             patch.object(chat, "_resolve_model", resolve),
             patch.object(chat, "rag_context_for", no_ctx),
             patch.object(chat, "_save_stream_turn_detached", no_save),
+            patch.object(chat, "SessionLocal", lambda: self.store_db),
             patch("httpx.AsyncClient", client),
             patch.object(chat, "CHAT_HISTORY_MAX_MSGS", 0),
         ):
@@ -131,7 +139,8 @@ class ModelFallbackTests(unittest.IsolatedAsyncioTestCase):
         events = [e async for e in resp.body_iterator]
         self.assertNotIn("Model not found", "".join(events))
         self.assertEqual(self.streamed, [(SPILL, "m:latest")])
-        self.assertEqual(db.conversations()[0].model, "m:latest")
+        self.assertEqual(self.store_db.conversations()[0].model, "m:latest")
+        self.assertEqual(db.conversations(), [])
 
     async def test_non_stream_conversation_stores_the_fallback_model(self) -> None:
         conv = Conversation(id="c1", user_id="u1", model="m")

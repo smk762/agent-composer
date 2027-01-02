@@ -73,6 +73,8 @@ release's section is what its GitHub Release shows, so write for the person who 
 
 - Concurrent chat turns in the same conversation on SQLite no longer assign duplicate sequence numbers or interleave
   messages in history.
+- Starting a new streaming chat conversation (`/chat`) no longer holds a Postgres connection checked out across the
+  stream; it opens and closes its own short-lived session before streaming begins.
 - Streaming TTS fallback (`/api/voice/synthesise/stream`) now moves to the next engine if re-hosting the first chunk's
   audio fails as unreachable, instead of retrying the failed engine.
 - Sidecar admin calls (`/api/runtime/*`, `/api/pipeline/*`) now refuse to send `ARGUS_ADMIN_TOKEN` over plain

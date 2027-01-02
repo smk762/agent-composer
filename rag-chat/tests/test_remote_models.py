@@ -94,6 +94,7 @@ class NoThinkPayloadTests(unittest.IsolatedAsyncioTestCase):
                   patch.object(chat, "ollama_lease", lease), patch.object(pipeline, "ollama_lease", lease),
                   patch.object(multi_model, "ollama_lease", lease), patch.object(chat, "_resolve_model", same),
                   patch.object(chat, "rag_context_for", nothing), patch.object(chat, "CHAT_HISTORY_MAX_MSGS", 0),
+                  patch.object(chat, "SessionLocal", lambda: FakeDB()),
                   patch.object(chat, "_save_stream_turn_detached", nothing)):
             p.start()
             self.addCleanup(p.stop)

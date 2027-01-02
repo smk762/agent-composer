@@ -9,14 +9,16 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import httpx
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
 from sqlalchemy import select
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import AsyncAdaptedQueuePool
 
 from app import streaming
-from app.db import Base
+from app.auth import require_user
+from app.db import Base, get_db
 from app.gpu_lease import OllamaLeaseUnavailable
 from app.models.orm import Conversation, Message
 from app.models.schemas import AuthContext, ChatRequest, Msg, ToolCall, ToolCallFunction
@@ -159,6 +161,8 @@ class StreamingChatTests(unittest.IsolatedAsyncioTestCase):
         await self._settle()
         self.assertEqual([(m.role, m.content) for m in self.save_db.messages()], [("user", "hi"), ("assistant", "Hello")])
         # Saved on a session of its own: the request's session is closed once the response ends.
+        self.assertEqual(db.added, [])
+        self.assertEqual(db.commits, 0)
         self.assertEqual(db.messages(), [])
         self.assertTrue(self.save_db.closed)
 
@@ -171,6 +175,8 @@ class StreamingChatTests(unittest.IsolatedAsyncioTestCase):
         await self._settle()
         self.assertEqual([(m.role, m.content) for m in self.save_db.messages()], [("user", "hi"), ("assistant", "Hel")])
         # Saved on a session of its own: the request's session is closed once the response ends.
+        self.assertEqual(db.added, [])
+        self.assertEqual(db.commits, 0)
         self.assertEqual(db.messages(), [])
         self.assertTrue(self.save_db.closed)
 
@@ -189,12 +195,15 @@ class StreamingChatTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_deleted_conversation_is_not_reinserted_by_the_stream_save(self) -> None:
         # pack-agent-composer-98f624fe2a: merge() of a detached row whose PK is gone INSERTs it.
+        store_db = FakeDB()
         self.save_db.missing = True
+        sessions = iter([store_db, self.save_db])
         db = FakeDB()
-        resp = await self._start(db)
-        async for _ in resp.body_iterator:
-            pass
-        await self._settle()
+        with patch.object(chat, "SessionLocal", lambda: next(sessions)):
+            resp = await self._start(db)
+            async for _ in resp.body_iterator:
+                pass
+            await self._settle()
         self.assertEqual(self.save_db.messages(), [])
         self.assertEqual(self.save_db.commits, 0)
 
@@ -424,6 +433,74 @@ class HealthTests(unittest.TestCase):
             body = chat.health()
         self.assertTrue(body["ok"])
         self.assertNotIn("auth", body)
+
+
+class StreamingPoolLeakTests(unittest.IsolatedAsyncioTestCase):
+    async def test_new_stream_does_not_hold_a_pooled_connection_across_the_stream(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        engine = create_async_engine(
+            f"sqlite+aiosqlite:///{tmp.name}/db.sqlite",
+            poolclass=AsyncAdaptedQueuePool,
+            pool_size=1,
+            max_overflow=0,
+            pool_timeout=0.2,
+        )
+        self.addAsyncCleanup(engine.dispose)
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        sessions = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+        async def db_override():
+            async with sessions() as session:
+                yield session
+
+        checked_out_during_stream = []
+
+        async def fake_stream(base_url, payload, model, conv_id):
+            checked_out_during_stream.append(engine.pool.checkedout())
+            yield _chunk("Hello")
+
+        @contextlib.asynccontextmanager
+        async def fake_lease(*a, **kw):
+            yield "http://ollama.test"
+
+        async def resolve(m):
+            return "m"
+
+        async def no_ctx(msgs):
+            return None
+
+        def client(*args, **kwargs):
+            kwargs["transport"] = httpx.MockTransport(lambda req: httpx.Response(200, json={}))
+            return real_async_client(*args, **kwargs)
+
+        app = FastAPI()
+        app.include_router(chat.router)
+        app.dependency_overrides[get_db] = db_override
+        app.dependency_overrides[require_user] = lambda: AUTH
+        transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+
+        with (
+            patch.object(chat, "SessionLocal", sessions),
+            patch.object(streaming, "stream_ollama_chat", fake_stream),
+            patch.object(chat, "ollama_lease", fake_lease),
+            patch.object(chat, "_resolve_model", resolve),
+            patch.object(chat, "rag_context_for", no_ctx),
+            patch("httpx.AsyncClient", client),
+            patch.object(chat, "CHAT_HISTORY_MAX_MSGS", 0),
+        ):
+            async with real_async_client(transport=transport, base_url="http://test") as http:
+                resp = await http.post("/chat", json={"messages": [{"role": "user", "content": "hi"}], "stream": True})
+
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(checked_out_during_stream, [0])
+        self.assertNotIn("could not be saved", resp.text)
+        self.assertIn("[DONE]", resp.text)
+        self.assertEqual(engine.pool.checkedout(), 0)
+        async with sessions() as verify_db:
+            msgs = (await verify_db.execute(select(Message).order_by(Message.seq))).scalars().all()
+        self.assertEqual([(m.role, m.content) for m in msgs], [("user", "hi"), ("assistant", "Hello")])
 
 
 if __name__ == "__main__":
